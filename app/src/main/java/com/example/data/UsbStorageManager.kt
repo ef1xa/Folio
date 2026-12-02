@@ -13,8 +13,31 @@ import android.provider.Settings
 import com.example.model.StorageDrive
 import java.io.File
 import java.util.Locale
+import java.util.concurrent.CopyOnWriteArraySet
 
 class UsbStorageManager(private val context: Context) {
+
+    private val observedMountPaths = CopyOnWriteArraySet<String>()
+
+    fun registerObservedMountPath(rawPath: String?) {
+        if (rawPath.isNullOrBlank()) return
+        val normalized = if (rawPath.startsWith("/mnt/media_rw/")) {
+            val id = rawPath.removePrefix("/mnt/media_rw/").substringBefore('/')
+            val fuse = File("/storage/$id")
+            if (isListableDirectory(fuse)) fuse.absolutePath else rawPath
+        } else {
+            rawPath
+        }
+        observedMountPaths.add(normalized)
+    }
+
+    fun unregisterObservedMountPath(rawPath: String?) {
+        if (rawPath.isNullOrBlank()) return
+        val name = File(rawPath).name
+        observedMountPaths.removeIf { path ->
+            path == rawPath || (name.isNotBlank() && File(path).name.equals(name, ignoreCase = true))
+        }
+    }
 
     fun listStorageDrives(): List<StorageDrive> {
         val drives = mutableListOf<StorageDrive>()
@@ -203,6 +226,18 @@ class UsbStorageManager(private val context: Context) {
             roots[canonical] = candidate
             if (nameKey.isNotBlank()) seenNames.add(nameKey)
         }
+
+        // Source 0: Any mount paths explicitly observed via ACTION_MEDIA_MOUNTED or folder VIEW intents
+        val staleObserved = mutableListOf<String>()
+        for (raw in observedMountPaths) {
+            val f = File(raw)
+            if (isListableDirectory(f)) {
+                tryAddRoot(f)
+            } else if (!f.exists()) {
+                staleObserved.add(raw)
+            }
+        }
+        if (staleObserved.isNotEmpty()) observedMountPaths.removeAll(staleObserved.toSet())
 
         // Source A: Direct /storage/* FUSE mount directories (most reliable with MANAGE_EXTERNAL_STORAGE)
         runCatching { File("/storage").listFiles() }.getOrNull()?.forEach { child ->

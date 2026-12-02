@@ -483,17 +483,17 @@ fun StorageAndTrashTab(
 
                     if (usbDrives.isEmpty()) {
                         Text(
-                            text = "No USB drive detected. Plug in a USB-C / OTG flash drive or SD card to mount and browse files directly in Folio.",
+                            text = "No USB drive detected. Plug in a USB-C / OTG flash drive or SD card to mount and browse files directly inside Folio.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         OutlinedButton(
-                            onClick = onOpenSystemStorageSettings,
-                            modifier = Modifier.testTag("usb_system_settings_button"),
+                            onClick = onRefreshDrives,
+                            modifier = Modifier.testTag("usb_scan_drives_button"),
                         ) {
-                            Icon(Icons.Rounded.Settings, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text(stringResource(R.string.action_system_format))
+                            Text("Scan for USB Drives")
                         }
                     } else {
                         usbDrives.forEach { drive ->

@@ -2,6 +2,7 @@ package com.example.viewmodel
 
 import android.app.Application
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -204,16 +205,110 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         refreshAll()
     }
 
-    fun onUsbEventReceived() {
+    fun onUsbEventReceived(action: String? = null, dataPath: String? = null) {
+        when (action) {
+            Intent.ACTION_MEDIA_MOUNTED -> {
+                if (!dataPath.isNullOrBlank()) {
+                    repository.usbStorageManager.registerObservedMountPath(dataPath)
+                }
+                refreshDrives(notify = false)
+                val mountedDrives = repository.listStorageDrives()
+                val matched = mountedDrives.firstOrNull { drive ->
+                    drive.isRemovable && drive.isMounted && !drive.rootPath.isNullOrBlank() &&
+                        (dataPath.isNullOrBlank() ||
+                            drive.rootPath == dataPath ||
+                            File(drive.rootPath).name.equals(File(dataPath).name, ignoreCase = true))
+                }
+                if (matched != null) {
+                    openMountedDrive(matched, mountedDrives)
+                    showFeedback("Mounted ${matched.label}")
+                    return
+                }
+            }
+            Intent.ACTION_MEDIA_UNMOUNTED,
+            Intent.ACTION_MEDIA_REMOVED,
+            Intent.ACTION_MEDIA_EJECT,
+            -> {
+                repository.usbStorageManager.unregisterObservedMountPath(dataPath)
+                refreshDrives(notify = false)
+                return
+            }
+        }
+
         refreshDrives(notify = false)
         // Android's vold daemon often finishes mounting a newly attached USB OTG drive
         // 1-2.5 seconds after ACTION_USB_DEVICE_ATTACHED. Re-check briefly so the drive opens seamlessly.
         usbPollJob?.cancel()
         usbPollJob = viewModelScope.launch {
-            delay(1200L)
+            delay(1000L)
             refreshDrives(notify = false)
-            delay(1800L)
+            delay(1600L)
             refreshDrives(notify = false)
+        }
+    }
+
+    fun onExternalUsbAttachIntent() {
+        val drives = repository.listStorageDrives()
+        val mountedUsb = drives.firstOrNull { it.isRemovable && it.isMounted && !it.rootPath.isNullOrBlank() }
+        if (mountedUsb != null) {
+            openMountedDrive(mountedUsb, drives)
+            showFeedback("Opened ${mountedUsb.label}")
+            return
+        }
+        _uiState.update { it.copy(currentTab = AppTab.FILES, drives = drives) }
+        showFeedback("USB drive connected — mounting inside Folio…")
+        usbPollJob?.cancel()
+        usbPollJob = viewModelScope.launch {
+            repeat(6) {
+                delay(750L)
+                val latest = repository.listStorageDrives()
+                val ready = latest.firstOrNull { it.isRemovable && it.isMounted && !it.rootPath.isNullOrBlank() }
+                if (ready != null) {
+                    openMountedDrive(ready, latest)
+                    showFeedback("Opened ${ready.label}")
+                    return@launch
+                }
+                _uiState.update { it.copy(drives = latest) }
+            }
+        }
+    }
+
+    fun onExternalFolderOpenIntent(hintPathOrUuid: String?) {
+        if (hintPathOrUuid.isNullOrBlank()) {
+            onExternalUsbAttachIntent()
+            return
+        }
+
+        val directFile = File(hintPathOrUuid)
+        if (directFile.exists() && directFile.isDirectory) {
+            repository.usbStorageManager.registerObservedMountPath(directFile.absolutePath)
+            val drives = repository.listStorageDrives()
+            _uiState.update { it.copy(drives = drives, currentTab = AppTab.FILES) }
+            if (repository.isInsideAllowedStorage(directFile)) {
+                navigateToDirectory(directFile.absolutePath)
+                return
+            }
+        }
+
+        val uuidCandidate = File("/storage/$hintPathOrUuid")
+        if (uuidCandidate.exists() && uuidCandidate.isDirectory) {
+            repository.usbStorageManager.registerObservedMountPath(uuidCandidate.absolutePath)
+        }
+
+        val latestDrives = repository.listStorageDrives()
+        val matched = latestDrives.firstOrNull { drive ->
+            drive.isMounted && !drive.rootPath.isNullOrBlank() && (
+                drive.id.equals(hintPathOrUuid, ignoreCase = true) ||
+                    File(drive.rootPath).name.equals(hintPathOrUuid, ignoreCase = true) ||
+                    drive.rootPath.equals(hintPathOrUuid, ignoreCase = true)
+                )
+        } ?: latestDrives.firstOrNull { it.isRemovable && it.isMounted && !it.rootPath.isNullOrBlank() }
+
+        if (matched != null) {
+            openMountedDrive(matched, latestDrives)
+            showFeedback("Opened ${matched.label}")
+        } else {
+            onExternalUsbAttachIntent()
         }
     }
 

@@ -174,7 +174,10 @@ fun FolioApp(
     DisposableEffect(context) {
         val usbReceiver = object : BroadcastReceiver() {
             override fun onReceive(ctx: Context?, intent: Intent?) {
-                viewModel.onUsbEventReceived()
+                viewModel.onUsbEventReceived(
+                    action = intent?.action,
+                    dataPath = intent?.data?.path,
+                )
             }
         }
         val mediaFilter = IntentFilter().apply {
