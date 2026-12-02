@@ -74,6 +74,7 @@ import com.example.ui.dragdrop.DropTarget
 import com.example.ui.dragdrop.LocalDragDropController
 import com.example.ui.dragdrop.RegisterDropTargetEffect
 import com.example.ui.dragdrop.dropTargetBounds
+import com.example.ui.theme.LocalThemeConfig
 import kotlin.math.roundToInt
 
 @Composable
@@ -88,8 +89,10 @@ fun DraggableFileListRow(
     onDropComplete: (List<FileItem>, DropTarget) -> Unit,
     modifier: Modifier = Modifier,
     selectionEnabled: Boolean = true,
+    dragEnabled: Boolean = true,
 ) {
     val controller = LocalDragDropController.current
+    val themeConfig = LocalThemeConfig.current
     val haptics = LocalHapticFeedback.current
     val density = LocalDensity.current
     val swipeThresholdPx = remember(density) { with(density) { 44.dp.toPx() } }
@@ -110,8 +113,8 @@ fun DraggableFileListRow(
         label = "row_swipe_x",
     )
 
-    val folderTarget = remember(item.path, item.name, item.isDirectory) {
-        if (item.isDirectory) {
+    val folderTarget = remember(item.path, item.name, item.isDirectory, dragEnabled) {
+        if (dragEnabled && item.isDirectory) {
             DropTarget.FolderTarget(
                 key = "list_folder_${item.path}",
                 folderPath = item.path,
@@ -126,8 +129,8 @@ fun DraggableFileListRow(
         RegisterDropTargetEffect(target = folderTarget)
     }
 
-    val isHovered = folderTarget != null && controller.isTargetHovered(folderTarget.key)
-    val isBeingDragged = controller.isItemBeingDragged(item.path)
+    val isHovered = dragEnabled && folderTarget != null && controller.isTargetHovered(folderTarget.key)
+    val isBeingDragged = dragEnabled && controller.isItemBeingDragged(item.path)
 
     val scale by animateFloatAsState(
         targetValue = if (isHovered) 1.02f else 1f,
@@ -152,7 +155,7 @@ fun DraggableFileListRow(
     )
 
     Surface(
-        shape = RoundedCornerShape(14.dp),
+        shape = MaterialTheme.shapes.medium,
         color = containerColor,
         border = BorderStroke(if (isHovered || isSelected) 1.75.dp else 1.dp, borderColor),
         tonalElevation = if (isHovered) 4.dp else 0.dp,
@@ -204,29 +207,37 @@ fun DraggableFileListRow(
                     Modifier
                 }
             )
-            .pointerInput(item.path) {
-                detectDragGesturesAfterLongPress(
-                    onDragStart = { localOffset ->
-                        val rootPos = rowCoords?.takeIf { it.isAttached }?.localToRoot(localOffset) ?: Offset.Zero
-                        controller.startDrag(currentBatchProvider(), rootPos)
-                    },
-                    onDrag = { change, dragAmount ->
-                        change.consume()
-                        controller.updateDrag(dragAmount)
-                    },
-                    onDragEnd = { controller.endDrag(currentDropCallback) },
-                    onDragCancel = { controller.cancelDrag() },
-                )
-            }
+            .then(
+                if (dragEnabled) {
+                    Modifier.pointerInput(item.path) {
+                        detectDragGesturesAfterLongPress(
+                            onDragStart = { localOffset ->
+                                val rootPos = rowCoords?.takeIf { it.isAttached }?.localToRoot(localOffset) ?: Offset.Zero
+                                controller.startDrag(currentBatchProvider(), rootPos)
+                            },
+                            onDrag = { change, dragAmount ->
+                                change.consume()
+                                controller.updateDrag(dragAmount)
+                            },
+                            onDragEnd = { controller.endDrag(currentDropCallback) },
+                            onDragCancel = { controller.cancelDrag() },
+                        )
+                    }
+                } else {
+                    Modifier
+                }
+            )
             .clickable {
                 if (selectionEnabled && isMultiSelectMode) onToggleSelect() else onClick()
             }
             .testTag("file_row_${item.name}"),
     ) {
+        val verticalPad = if (themeConfig.compactListDensity) 3.dp else 6.dp
+        val badgeSize = if (themeConfig.compactListDensity) 36.dp else 42.dp
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = if (selectionEnabled) 4.dp else 10.dp, end = 2.dp, top = 6.dp, bottom = 6.dp),
+                .padding(start = if (selectionEnabled) 4.dp else 10.dp, end = 2.dp, top = verticalPad, bottom = verticalPad),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             // Always-visible Checkbox right next to file icon & filename for quick multi-selection
@@ -238,7 +249,7 @@ fun DraggableFileListRow(
                 )
             }
 
-            FileThumbnailBadge(item = item, size = 42.dp, cornerRadius = 11.dp)
+            FileThumbnailBadge(item = item, size = badgeSize, cornerRadius = 11.dp)
 
             Spacer(modifier = Modifier.width(10.dp))
 
@@ -282,36 +293,38 @@ fun DraggableFileListRow(
                 }
             }
 
-            // Instant drag handle separated on the right so tapping the checkbox never triggers a drag
-            Box(
-                modifier = Modifier
-                    .minimumInteractiveComponentSize()
-                    .size(40.dp)
-                    .onGloballyPositioned { handleCoords = it }
-                    .pointerInput(item.path) {
-                        detectDragGestures(
-                            onDragStart = { localOffset ->
-                                val rootPos = handleCoords?.takeIf { it.isAttached }
-                                    ?.localToRoot(localOffset) ?: Offset.Zero
-                                controller.startDrag(currentBatchProvider(), rootPos)
-                            },
-                            onDrag = { change, dragAmount ->
-                                change.consume()
-                                controller.updateDrag(dragAmount)
-                            },
-                            onDragEnd = { controller.endDrag(currentDropCallback) },
-                            onDragCancel = { controller.cancelDrag() },
-                        )
-                    }
-                    .testTag("drag_handle_${item.name}"),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.DragIndicator,
-                    contentDescription = "Drag ${item.name}",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
-                    modifier = Modifier.size(20.dp),
-                )
+            // Instant drag handle separated on the right (hidden when Drag & Drop is disabled)
+            if (dragEnabled) {
+                Box(
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .size(40.dp)
+                        .onGloballyPositioned { handleCoords = it }
+                        .pointerInput(item.path) {
+                            detectDragGestures(
+                                onDragStart = { localOffset ->
+                                    val rootPos = handleCoords?.takeIf { it.isAttached }
+                                        ?.localToRoot(localOffset) ?: Offset.Zero
+                                    controller.startDrag(currentBatchProvider(), rootPos)
+                                },
+                                onDrag = { change, dragAmount ->
+                                    change.consume()
+                                    controller.updateDrag(dragAmount)
+                                },
+                                onDragEnd = { controller.endDrag(currentDropCallback) },
+                                onDragCancel = { controller.cancelDrag() },
+                            )
+                        }
+                        .testTag("drag_handle_${item.name}"),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.DragIndicator,
+                        contentDescription = "Drag ${item.name}",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
             }
 
             IconButton(
@@ -339,6 +352,7 @@ fun DraggableFileGridCard(
     onMoreClick: () -> Unit,
     onDropComplete: (List<FileItem>, DropTarget) -> Unit,
     modifier: Modifier = Modifier,
+    dragEnabled: Boolean = true,
 ) {
     val controller = LocalDragDropController.current
     val currentBatchProvider by rememberUpdatedState(dragBatchProvider)
@@ -346,8 +360,8 @@ fun DraggableFileGridCard(
     var cardCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
     var handleCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
 
-    val folderTarget = remember(item.path, item.name, item.isDirectory) {
-        if (item.isDirectory) {
+    val folderTarget = remember(item.path, item.name, item.isDirectory, dragEnabled) {
+        if (dragEnabled && item.isDirectory) {
             DropTarget.FolderTarget(
                 key = "grid_folder_${item.path}",
                 folderPath = item.path,
@@ -362,8 +376,8 @@ fun DraggableFileGridCard(
         RegisterDropTargetEffect(target = folderTarget)
     }
 
-    val isHovered = folderTarget != null && controller.isTargetHovered(folderTarget.key)
-    val isBeingDragged = controller.isItemBeingDragged(item.path)
+    val isHovered = dragEnabled && folderTarget != null && controller.isTargetHovered(folderTarget.key)
+    val isBeingDragged = dragEnabled && controller.isItemBeingDragged(item.path)
 
     val scale by animateFloatAsState(
         targetValue = if (isHovered) 1.04f else 1f,
@@ -388,7 +402,7 @@ fun DraggableFileGridCard(
     )
 
     Surface(
-        shape = RoundedCornerShape(16.dp),
+        shape = MaterialTheme.shapes.medium,
         color = containerColor,
         border = BorderStroke(if (isHovered || isSelected) 2.dp else 1.dp, borderColor),
         tonalElevation = if (isHovered) 5.dp else 0.dp,
@@ -404,20 +418,26 @@ fun DraggableFileGridCard(
                     Modifier
                 }
             )
-            .pointerInput(item.path) {
-                detectDragGesturesAfterLongPress(
-                    onDragStart = { localOffset ->
-                        val rootPos = cardCoords?.takeIf { it.isAttached }?.localToRoot(localOffset) ?: Offset.Zero
-                        controller.startDrag(currentBatchProvider(), rootPos)
-                    },
-                    onDrag = { change, dragAmount ->
-                        change.consume()
-                        controller.updateDrag(dragAmount)
-                    },
-                    onDragEnd = { controller.endDrag(currentDropCallback) },
-                    onDragCancel = { controller.cancelDrag() },
-                )
-            }
+            .then(
+                if (dragEnabled) {
+                    Modifier.pointerInput(item.path) {
+                        detectDragGesturesAfterLongPress(
+                            onDragStart = { localOffset ->
+                                val rootPos = cardCoords?.takeIf { it.isAttached }?.localToRoot(localOffset) ?: Offset.Zero
+                                controller.startDrag(currentBatchProvider(), rootPos)
+                            },
+                            onDrag = { change, dragAmount ->
+                                change.consume()
+                                controller.updateDrag(dragAmount)
+                            },
+                            onDragEnd = { controller.endDrag(currentDropCallback) },
+                            onDragCancel = { controller.cancelDrag() },
+                        )
+                    }
+                } else {
+                    Modifier
+                }
+            )
             .clickable {
                 if (isMultiSelectMode) onToggleSelect() else onClick()
             }
@@ -448,38 +468,40 @@ fun DraggableFileGridCard(
                     )
                 }
 
-                // Top-left drag handle pill
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .padding(6.dp)
-                        .size(34.dp)
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.88f))
-                        .onGloballyPositioned { handleCoords = it }
-                        .pointerInput(item.path) {
-                            detectDragGestures(
-                                onDragStart = { localOffset ->
-                                    val rootPos = handleCoords?.takeIf { it.isAttached }
-                                        ?.localToRoot(localOffset) ?: Offset.Zero
-                                    controller.startDrag(currentBatchProvider(), rootPos)
-                                },
-                                onDrag = { change, dragAmount ->
-                                    change.consume()
-                                    controller.updateDrag(dragAmount)
-                                },
-                                onDragEnd = { controller.endDrag(currentDropCallback) },
-                                onDragCancel = { controller.cancelDrag() },
-                            )
-                        },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.DragIndicator,
-                        contentDescription = "Drag ${item.name}",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(18.dp),
-                    )
+                // Top-left drag handle pill (hidden when Drag & Drop is disabled)
+                if (dragEnabled) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(6.dp)
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.88f))
+                            .onGloballyPositioned { handleCoords = it }
+                            .pointerInput(item.path) {
+                                detectDragGestures(
+                                    onDragStart = { localOffset ->
+                                        val rootPos = handleCoords?.takeIf { it.isAttached }
+                                            ?.localToRoot(localOffset) ?: Offset.Zero
+                                        controller.startDrag(currentBatchProvider(), rootPos)
+                                    },
+                                    onDrag = { change, dragAmount ->
+                                        change.consume()
+                                        controller.updateDrag(dragAmount)
+                                    },
+                                    onDragEnd = { controller.endDrag(currentDropCallback) },
+                                    onDragCancel = { controller.cancelDrag() },
+                                )
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.DragIndicator,
+                            contentDescription = "Drag ${item.name}",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
                 }
 
                 // Top-right always-visible selection checkbox pill for instant multi-select in grid view

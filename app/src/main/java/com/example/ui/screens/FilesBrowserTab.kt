@@ -113,7 +113,7 @@ fun FilesBrowserTab(
                 }
 
                 // Quick Drop Shelf for effortless cross-folder drag-and-drop on handheld screens
-                AnimatedVisibility(visible = !showSidebar && state.showQuickShelf && !state.isSearchActive) {
+                AnimatedVisibility(visible = state.dragAndDropEnabled && !showSidebar && state.showQuickShelf && !state.isSearchActive) {
                     QuickDropShelf(
                         folders = state.allFolders,
                         currentDirPath = state.currentDirPath,
@@ -124,7 +124,7 @@ fun FilesBrowserTab(
                 }
 
                 // First-run dismissible drag-and-drop tip banner
-                AnimatedVisibility(visible = state.showDragTip && !state.isSearchActive) {
+                AnimatedVisibility(visible = state.dragAndDropEnabled && state.showDragTip && !state.isSearchActive) {
                     Surface(
                         shape = RoundedCornerShape(12.dp),
                         color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f),
@@ -201,7 +201,7 @@ fun FilesBrowserTab(
                                 .fillMaxWidth()
                                 .testTag("files_list_view"),
                             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 104.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(if (state.themeConfig.compactListDensity) 5.dp else 8.dp),
                         ) {
                             items(state.items, key = { it.path }) { item ->
                                 DraggableFileListRow(
@@ -213,6 +213,7 @@ fun FilesBrowserTab(
                                     onToggleSelect = { onToggleSelect(item.path) },
                                     onMoreClick = { onOpenOptions(item) },
                                     onDropComplete = onDropComplete,
+                                    dragEnabled = state.dragAndDropEnabled,
                                 )
                             }
                         }
@@ -237,6 +238,7 @@ fun FilesBrowserTab(
                                     onToggleSelect = { onToggleSelect(item.path) },
                                     onMoreClick = { onOpenOptions(item) },
                                     onDropComplete = onDropComplete,
+                                    dragEnabled = state.dragAndDropEnabled,
                                 )
                             }
                         }

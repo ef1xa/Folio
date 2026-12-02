@@ -42,6 +42,7 @@ enum class AppTab {
     RECENT,
     RECYCLE_BIN,
     STORAGE,
+    SETTINGS,
 }
 
 enum class ClipboardMode {

@@ -39,6 +39,7 @@ import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.PieChart
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CleaningServices
@@ -56,6 +57,7 @@ import androidx.compose.material.icons.rounded.PieChart
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SelectAll
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Usb
 import androidx.compose.material.icons.rounded.ViewCarousel
 import androidx.compose.material3.AlertDialog
@@ -97,6 +99,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
@@ -133,6 +136,7 @@ import com.example.ui.screens.AppLogsScreen
 import com.example.ui.screens.FilesBrowserTab
 import com.example.ui.screens.RecentFilesTab
 import com.example.ui.screens.RecycleBinTab
+import com.example.ui.screens.SettingsTab
 import com.example.ui.screens.StorageAndTrashTab
 import com.example.ui.screens.UsbPartitionManagerScreen
 import com.example.ui.viewer.FileViewerScreen
@@ -455,12 +459,19 @@ fun FolioApp(
         }
     }
 
+    LaunchedEffect(state.dragAndDropEnabled) {
+        if (!state.dragAndDropEnabled) {
+            dragController.cancelDrag()
+        }
+    }
+
     val destinations = remember {
         listOf(
             NavDestination(AppTab.FILES, R.string.nav_files, Icons.Rounded.Folder, Icons.Outlined.Folder),
             NavDestination(AppTab.RECENT, R.string.nav_recent, Icons.Rounded.History, Icons.Outlined.History),
-            NavDestination(AppTab.RECYCLE_BIN, R.string.nav_recycle_bin, Icons.Rounded.Delete, Icons.Outlined.Delete),
+            NavDestination(AppTab.RECYCLE_BIN, R.string.nav_recycle_bin_short, Icons.Rounded.Delete, Icons.Outlined.Delete),
             NavDestination(AppTab.STORAGE, R.string.nav_storage, Icons.Rounded.PieChart, Icons.Outlined.PieChart),
+            NavDestination(AppTab.SETTINGS, R.string.nav_settings, Icons.Rounded.Settings, Icons.Outlined.Settings),
         )
     }
 
@@ -610,6 +621,7 @@ fun FolioApp(
                                             AppTab.RECENT -> stringResource(R.string.nav_recent)
                                             AppTab.RECYCLE_BIN -> stringResource(R.string.nav_recycle_bin)
                                             AppTab.STORAGE -> stringResource(R.string.nav_storage)
+                                            AppTab.SETTINGS -> stringResource(R.string.nav_settings)
                                         }
                                         Text(
                                             text = titleText,
@@ -624,7 +636,7 @@ fun FolioApp(
                                             ) {
                                                 Icon(Icons.Rounded.Search, contentDescription = "Search files")
                                             }
-                                            if (!useNavRail) {
+                                            if (!useNavRail && state.dragAndDropEnabled) {
                                                 IconButton(
                                                     onClick = viewModel::toggleQuickShelf,
                                                     modifier = Modifier.testTag("toggle_quick_shelf_button"),
@@ -787,7 +799,13 @@ fun FolioApp(
                                                             )
                                                         }
                                                     },
-                                                    label = { Text(stringResource(dest.labelRes), maxLines = 1) },
+                                                    label = {
+                                                        Text(
+                                                            text = stringResource(dest.labelRes),
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                        )
+                                                    },
                                                     modifier = Modifier.testTag("nav_bar_${dest.tab.name.lowercase()}"),
                                                 )
                                             }
@@ -823,6 +841,7 @@ fun FolioApp(
                                 onOpenItem = viewModel::openItem,
                                 onOpenOptions = { optionsSheetItem = it },
                                 onDropComplete = ::handleDrop,
+                                dragAndDropEnabled = state.dragAndDropEnabled,
                                 modifier = bodyModifier,
                             )
                             AppTab.RECYCLE_BIN -> RecycleBinTab(
@@ -850,16 +869,34 @@ fun FolioApp(
                                 onOpenAppLogs = viewModel::openAppLogs,
                                 modifier = bodyModifier,
                             )
+                            AppTab.SETTINGS -> SettingsTab(
+                                themeConfig = state.themeConfig,
+                                dragAndDropEnabled = state.dragAndDropEnabled,
+                                showQuickShelf = state.showQuickShelf,
+                                recycleBinEnabled = state.recycleBinEnabled,
+                                appLoggingEnabled = state.appLoggingEnabled,
+                                appLogCount = state.appLogEntries.size,
+                                onUpdateTheme = viewModel::updateThemeConfig,
+                                onResetTheme = viewModel::resetThemeConfig,
+                                onToggleDragAndDrop = viewModel::setDragAndDropEnabled,
+                                onToggleQuickShelf = viewModel::toggleQuickShelf,
+                                onToggleRecycleBin = viewModel::setRecycleBinEnabled,
+                                onToggleAppLogging = viewModel::setAppLoggingEnabled,
+                                onOpenAppLogs = viewModel::openAppLogs,
+                                modifier = bodyModifier,
+                            )
                         }
                     }
                 }
             }
 
             // Global Floating Drag Preview & Quick-Action Drop Dock Overlay
-            DragDropOverlay(
-                controller = dragController,
-                canMoveUp = state.currentTab == AppTab.FILES && state.canNavigateUp,
-            )
+            if (state.dragAndDropEnabled) {
+                DragDropOverlay(
+                    controller = dragController,
+                    canMoveUp = state.currentTab == AppTab.FILES && state.canNavigateUp,
+                )
+            }
 
             // Full-Screen Built-In Multi-Format File Viewer
             AnimatedVisibility(

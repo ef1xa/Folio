@@ -92,6 +92,7 @@ fun RecentFilesTab(
     onOpenItem: (FileItem) -> Unit,
     onOpenOptions: (FileItem) -> Unit,
     onDropComplete: (List<FileItem>, DropTarget) -> Unit,
+    dragAndDropEnabled: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     val filters = listOf(
@@ -156,6 +157,7 @@ fun RecentFilesTab(
                         onMoreClick = { onOpenOptions(item) },
                         onDropComplete = onDropComplete,
                         selectionEnabled = false,
+                        dragEnabled = dragAndDropEnabled,
                     )
                 }
             }

@@ -27,6 +27,7 @@ import com.example.model.FileType
 import com.example.model.SortOption
 import com.example.model.StorageCategoryStats
 import com.example.model.StorageDrive
+import com.example.model.ThemeConfig
 import com.example.model.TransferConflict
 import com.example.model.TransferProgressState
 import com.example.model.TrashEntry
@@ -85,6 +86,7 @@ data class FileManagerUiState(
     val sortOption: SortOption = SortOption.NAME_ASC,
     val showDragTip: Boolean = true,
     val showQuickShelf: Boolean = true,
+    val dragAndDropEnabled: Boolean = true,
     val searchQuery: String = "",
     val isSearchActive: Boolean = false,
     val recentFilter: FileType? = null,
@@ -107,6 +109,7 @@ data class FileManagerUiState(
     val appLogEntries: List<AppLogEntry> = emptyList(),
     val showAppLogs: Boolean = false,
     val recycleBinEnabled: Boolean = true,
+    val themeConfig: ThemeConfig = ThemeConfig(),
     val isLoading: Boolean = true,
     val feedback: SnackFeedback? = null,
 ) {
@@ -161,8 +164,10 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                         sortOption = prefs.sortOption,
                         showDragTip = prefs.showDragTip,
                         showQuickShelf = prefs.showQuickShelf,
+                        dragAndDropEnabled = prefs.dragAndDropEnabled,
                         appLoggingEnabled = prefs.appLoggingEnabled,
                         recycleBinEnabled = prefs.recycleBinEnabled,
+                        themeConfig = prefs.themeConfig,
                     )
                 }
                 val needsFullReload = !hasInitializedOnce ||
@@ -178,6 +183,30 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                 _uiState.update { it.copy(appLogEntries = entries) }
             }
         }
+    }
+
+    fun setDragAndDropEnabled(enabled: Boolean) {
+        _uiState.update { it.copy(dragAndDropEnabled = enabled) }
+        viewModelScope.launch { preferences.setDragAndDropEnabled(enabled) }
+        appLogger.log(
+            AppLogCategory.APP,
+            if (enabled) "Drag and drop files enabled" else "Drag and drop files disabled",
+        )
+        showFeedback(if (enabled) "Drag and drop enabled" else "Drag and drop disabled")
+    }
+
+    fun updateThemeConfig(transform: (ThemeConfig) -> ThemeConfig) {
+        val next = transform(_uiState.value.themeConfig)
+        _uiState.update { it.copy(themeConfig = next) }
+        viewModelScope.launch { preferences.saveThemeConfig(next) }
+    }
+
+    fun resetThemeConfig() {
+        val defaults = ThemeConfig()
+        _uiState.update { it.copy(themeConfig = defaults) }
+        viewModelScope.launch { preferences.saveThemeConfig(defaults) }
+        appLogger.log(AppLogCategory.APP, "Theme settings reset to defaults")
+        showFeedback("Theme reset to defaults")
     }
 
     fun setRecycleBinEnabled(enabled: Boolean) {
