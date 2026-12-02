@@ -402,7 +402,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun selectDrive(drive: StorageDrive) {
-        repository.usbStorageManager.logEvent("selectDrive: id=${drive.id} label=${drive.label} mounted=${drive.isMounted} path=${drive.rootPath} saf=${drive.safTreeUri}")
+        repository.usbStorageManager.logEvent("selectDrive: id=${drive.id} label=${drive.label} state=${drive.stateLabel} mounted=${drive.isMounted} path=${drive.rootPath} saf=${drive.safTreeUri}")
         val latestDrives = repository.listStorageDrives()
         val resolved = latestDrives.firstOrNull { it.id == drive.id && it.isMounted && it.isDirectlyAccessible }
             ?: latestDrives.firstOrNull { !drive.rootPath.isNullOrBlank() && it.rootPath == drive.rootPath && it.isMounted }

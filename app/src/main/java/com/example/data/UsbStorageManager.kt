@@ -360,6 +360,26 @@ class UsbStorageManager(private val context: Context) {
         }
         appendLine()
 
+        appendLine("-- Kernel Storage Filesystems (/proc/filesystems) --")
+        val fsFile = File("/proc/filesystems").takeIf { it.canRead() }
+        if (fsFile == null) {
+            appendLine("(unreadable)")
+        } else {
+            val supported = runCatching {
+                fsFile.readLines()
+                    .map { it.trim().substringAfterLast('\t').substringAfterLast(' ') }
+                    .filter {
+                        it.contains("fat", ignoreCase = true) ||
+                            it.contains("ntfs", ignoreCase = true) ||
+                            it.contains("fuse", ignoreCase = true) ||
+                            it.contains("ext", ignoreCase = true)
+                    }
+                    .distinct()
+            }.getOrDefault(emptyList())
+            appendLine(if (supported.isEmpty()) "(none matched)" else "  ${supported.joinToString(", ")}")
+        }
+        appendLine()
+
         appendLine("-- UsbManager.deviceList --")
         val usbMgr = context.getSystemService(Context.USB_SERVICE) as? UsbManager
         val devs = runCatching { usbMgr?.deviceList?.values.orEmpty() }.getOrDefault(emptyList())
