@@ -68,6 +68,17 @@ android {
     includeInApk = false
     includeInBundle = true
   }
+  packaging {
+    resources {
+      excludes += "/META-INF/{AL2.0,LGPL2.1}"
+      excludes += "/META-INF/DEPENDENCIES"
+      excludes += "/META-INF/LICENSE*"
+      excludes += "/META-INF/NOTICE*"
+      excludes += "/META-INF/versions/9/OSGI-INF/MANIFEST.MF"
+      excludes += "/META-INF/BCKEY.DSA"
+      excludes += "/META-INF/BCKEY.SF"
+    }
+  }
 }
 
 // Configure the Secrets Gradle Plugin to use .env and .env.example files
@@ -126,6 +137,9 @@ dependencies {
   implementation(libs.junrar)
   implementation(libs.androidx.media3.exoplayer)
   implementation(libs.androidx.media3.common)
+  implementation(libs.commons.net)
+  implementation(libs.smbj)
+  implementation(libs.zxing.core)
   // implementation(libs.logging.interceptor)
   // implementation(libs.moshi.kotlin)
   // implementation(libs.okhttp)

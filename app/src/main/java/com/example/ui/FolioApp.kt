@@ -40,6 +40,7 @@ import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.PieChart
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Wifi
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CleaningServices
@@ -60,6 +61,7 @@ import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Usb
 import androidx.compose.material.icons.rounded.ViewCarousel
+import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
@@ -135,6 +137,7 @@ import com.example.ui.dragdrop.LocalDragDropController
 import com.example.ui.dragdrop.rememberDragDropController
 import com.example.ui.screens.AppLogsScreen
 import com.example.ui.screens.FilesBrowserTab
+import com.example.ui.screens.NetworkingTab
 import com.example.ui.screens.RecentFilesTab
 import com.example.ui.screens.RecycleBinTab
 import com.example.ui.screens.SettingsTab
@@ -145,6 +148,7 @@ import com.example.ui.viewer.FileViewerScreen
 import com.example.usb.UsbBlockDevice
 import com.example.usb.UsbHardwareDeviceInfo
 import com.example.viewmodel.FileManagerViewModel
+import com.example.viewmodel.NetworkViewModel
 
 private data class NavDestination(
     val tab: AppTab,
@@ -173,9 +177,11 @@ private data class PendingDeleteRequest(
 @Composable
 fun FolioApp(
     viewModel: FileManagerViewModel = viewModel(),
+    networkViewModel: NetworkViewModel = viewModel(),
 ) {
     val context = LocalContext.current
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val networkState by networkViewModel.uiState.collectAsStateWithLifecycle()
     val dragController = rememberDragDropController()
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -451,6 +457,18 @@ fun FolioApp(
         viewModel.clearFeedback()
     }
 
+    LaunchedEffect(networkState.feedbackMessage?.first) {
+        val msg = networkState.feedbackMessage?.second ?: return@LaunchedEffect
+        viewModel.notifyFeedback(msg)
+        networkViewModel.clearFeedback()
+    }
+
+    LaunchedEffect(networkState.localFilesChangedNonce) {
+        if (networkState.localFilesChangedNonce > 0L) {
+            viewModel.refreshAll()
+        }
+    }
+
     // Back navigation hierarchy
     BackHandler(
         enabled = state.viewingFile == null && !state.showPartitionManager && !state.showAppLogs && !state.showStorageCleaner &&
@@ -487,6 +505,7 @@ fun FolioApp(
         listOf(
             NavDestination(AppTab.FILES, R.string.nav_files, Icons.Rounded.Folder, Icons.Outlined.Folder),
             NavDestination(AppTab.RECENT, R.string.nav_recent, Icons.Rounded.History, Icons.Outlined.History),
+            NavDestination(AppTab.NETWORK, R.string.nav_network, Icons.Rounded.Wifi, Icons.Outlined.Wifi),
             NavDestination(AppTab.RECYCLE_BIN, R.string.nav_recycle_bin_short, Icons.Rounded.Delete, Icons.Outlined.Delete),
             NavDestination(AppTab.STORAGE, R.string.nav_storage, Icons.Rounded.PieChart, Icons.Outlined.PieChart),
             NavDestination(AppTab.SETTINGS, R.string.nav_settings, Icons.Rounded.Settings, Icons.Outlined.Settings),
@@ -516,6 +535,13 @@ fun FolioApp(
                                                     Badge { Text("${state.trashEntries.size}") }
                                                 },
                                             ) {
+                                                Icon(
+                                                    imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
+                                                    contentDescription = stringResource(dest.labelRes),
+                                                )
+                                            }
+                                        } else if (dest.tab == AppTab.NETWORK && networkState.wifiTransfer.isRunning) {
+                                            BadgedBox(badge = { Badge() }) {
                                                 Icon(
                                                     imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
                                                     contentDescription = stringResource(dest.labelRes),
@@ -644,6 +670,7 @@ fun FolioApp(
                                                 if (it.isRoot) stringResource(R.string.app_name) else it.name
                                             } ?: stringResource(R.string.app_name)
                                             AppTab.RECENT -> stringResource(R.string.nav_recent)
+                                            AppTab.NETWORK -> stringResource(R.string.nav_network)
                                             AppTab.RECYCLE_BIN -> stringResource(R.string.nav_recycle_bin)
                                             AppTab.STORAGE -> stringResource(R.string.nav_storage)
                                             AppTab.SETTINGS -> if (showThemeSubmenu) {
@@ -821,6 +848,13 @@ fun FolioApp(
                                                                     contentDescription = stringResource(dest.labelRes),
                                                                 )
                                                             }
+                                                        } else if (dest.tab == AppTab.NETWORK && networkState.wifiTransfer.isRunning) {
+                                                            BadgedBox(badge = { Badge() }) {
+                                                                Icon(
+                                                                    imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
+                                                                    contentDescription = stringResource(dest.labelRes),
+                                                                )
+                                                            }
                                                         } else {
                                                             Icon(
                                                                 imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
@@ -878,6 +912,14 @@ fun FolioApp(
                                 onDropComplete = ::handleDrop,
                                 dragAndDropEnabled = state.dragAndDropEnabled,
                                 showFileTimestamps = state.showFileTimestamps,
+                                modifier = bodyModifier,
+                            )
+                            AppTab.NETWORK -> NetworkingTab(
+                                state = networkState,
+                                networkViewModel = networkViewModel,
+                                currentBrowsedPath = state.currentDirPath.takeUnless { it.startsWith("content://") }
+                                    ?: viewModel.activeRootPath(),
+                                onNotify = viewModel::notifyFeedback,
                                 modifier = bodyModifier,
                             )
                             AppTab.RECYCLE_BIN -> RecycleBinTab(

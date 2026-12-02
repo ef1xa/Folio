@@ -40,6 +40,7 @@ enum class ViewMode {
 enum class AppTab {
     FILES,
     RECENT,
+    NETWORK,
     RECYCLE_BIN,
     STORAGE,
     SETTINGS,
