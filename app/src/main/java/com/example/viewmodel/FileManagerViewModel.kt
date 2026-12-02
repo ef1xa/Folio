@@ -13,6 +13,9 @@ import com.example.data.AppLogger
 import com.example.data.ArchiveManager
 import com.example.data.FileRepository
 import com.example.data.SafUsbRepository
+import com.example.data.StorageCleaner
+import com.example.data.StorageCleanerProgress
+import com.example.data.StorageCleanerReport
 import com.example.data.UserPrefsState
 import com.example.data.WorkspacePreferences
 import com.example.model.AppTab
@@ -87,7 +90,9 @@ data class FileManagerUiState(
     val showDragTip: Boolean = true,
     val showQuickShelf: Boolean = true,
     val quickShelfHeightDp: Float = 64f,
+    val quickShelfSizeLocked: Boolean = false,
     val recentTabsHeightDp: Float = 56f,
+    val recentTabsSizeLocked: Boolean = false,
     val dragAndDropEnabled: Boolean = true,
     val searchQuery: String = "",
     val isSearchActive: Boolean = false,
@@ -111,6 +116,18 @@ data class FileManagerUiState(
     val appLogEntries: List<AppLogEntry> = emptyList(),
     val showAppLogs: Boolean = false,
     val recycleBinEnabled: Boolean = true,
+    val pinnedFoldersEnabled: Boolean = true,
+    val pinnedFolders: List<FileItem> = emptyList(),
+    val pinnedFolderPaths: Set<String> = emptySet(),
+    val storageCleanerEnabled: Boolean = true,
+    val showStorageCleaner: Boolean = false,
+    val isScanningCleaner: Boolean = false,
+    val cleanerProgress: StorageCleanerProgress? = null,
+    val cleanerReport: StorageCleanerReport? = null,
+    val fileInspectorEnabled: Boolean = true,
+    val showHiddenFiles: Boolean = false,
+    val showFolderSizes: Boolean = true,
+    val showFileTimestamps: Boolean = false,
     val themeConfig: ThemeConfig = ThemeConfig(),
     val isLoading: Boolean = true,
     val feedback: SnackFeedback? = null,
@@ -132,6 +149,8 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     private var latestPrefs = UserPrefsState()
     private var hadAllFilesAccessBefore: Boolean = repository.hasAllFilesAccess()
     private var refreshJob: Job? = null
+    private var folderSizeJob: Job? = null
+    private var cleanerScanJob: Job? = null
     private var usbPollJob: Job? = null
     private var usbFormatJob: Job? = null
     private var transferJob: Job? = null
@@ -167,15 +186,28 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                         showDragTip = prefs.showDragTip,
                         showQuickShelf = prefs.showQuickShelf,
                         quickShelfHeightDp = prefs.quickShelfHeightDp,
+                        quickShelfSizeLocked = prefs.quickShelfSizeLocked,
                         recentTabsHeightDp = prefs.recentTabsHeightDp,
+                        recentTabsSizeLocked = prefs.recentTabsSizeLocked,
                         dragAndDropEnabled = prefs.dragAndDropEnabled,
                         appLoggingEnabled = prefs.appLoggingEnabled,
                         recycleBinEnabled = prefs.recycleBinEnabled,
+                        pinnedFoldersEnabled = prefs.pinnedFoldersEnabled,
+                        pinnedFolderPaths = prefs.pinnedFolderPaths.toSet(),
+                        storageCleanerEnabled = prefs.storageCleanerEnabled,
+                        showStorageCleaner = if (prefs.storageCleanerEnabled) it.showStorageCleaner else false,
+                        fileInspectorEnabled = prefs.fileInspectorEnabled,
+                        showHiddenFiles = prefs.showHiddenFiles,
+                        showFolderSizes = prefs.showFolderSizes,
+                        showFileTimestamps = prefs.showFileTimestamps,
                         themeConfig = prefs.themeConfig,
                     )
                 }
                 val needsFullReload = !hasInitializedOnce ||
-                    prev.sortOption != prefs.sortOption
+                    prev.sortOption != prefs.sortOption ||
+                    prev.showHiddenFiles != prefs.showHiddenFiles ||
+                    prev.showFolderSizes != prefs.showFolderSizes ||
+                    prev.pinnedFolderPaths != prefs.pinnedFolderPaths
                 hasInitializedOnce = true
                 if (needsFullReload) {
                     refreshAll()
@@ -195,10 +227,22 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         viewModelScope.launch { preferences.setQuickShelfHeightDp(clamped) }
     }
 
+    fun toggleQuickShelfSizeLocked() {
+        val next = !_uiState.value.quickShelfSizeLocked
+        _uiState.update { it.copy(quickShelfSizeLocked = next) }
+        viewModelScope.launch { preferences.setQuickShelfSizeLocked(next) }
+    }
+
     fun setRecentTabsHeightDp(heightDp: Float) {
         val clamped = heightDp.coerceIn(48f, 240f)
         _uiState.update { it.copy(recentTabsHeightDp = clamped) }
         viewModelScope.launch { preferences.setRecentTabsHeightDp(clamped) }
+    }
+
+    fun toggleRecentTabsSizeLocked() {
+        val next = !_uiState.value.recentTabsSizeLocked
+        _uiState.update { it.copy(recentTabsSizeLocked = next) }
+        viewModelScope.launch { preferences.setRecentTabsSizeLocked(next) }
     }
 
     fun setDragAndDropEnabled(enabled: Boolean) {
@@ -250,6 +294,136 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
 
     fun closeAppLogs() {
         _uiState.update { it.copy(showAppLogs = false) }
+    }
+
+    fun setPinnedFoldersEnabled(enabled: Boolean) {
+        _uiState.update { it.copy(pinnedFoldersEnabled = enabled) }
+        viewModelScope.launch { preferences.setPinnedFoldersEnabled(enabled) }
+        appLogger.log(AppLogCategory.APP, if (enabled) "Pinned folders enabled" else "Pinned folders disabled")
+        showFeedback(if (enabled) "Pinned folders enabled" else "Pinned folders disabled")
+    }
+
+    fun togglePinFolder(item: FileItem) {
+        if (!item.isDirectory || item.isSafUri) return
+        viewModelScope.launch {
+            val nowPinned = preferences.togglePinnedFolder(item.path)
+            appLogger.log(
+                AppLogCategory.FILES,
+                if (nowPinned) "Pinned folder: ${item.name}" else "Unpinned folder: ${item.name}",
+            )
+            showFeedback(if (nowPinned) "Pinned \"${item.name}\"" else "Unpinned \"${item.name}\"")
+        }
+    }
+
+    fun setStorageCleanerEnabled(enabled: Boolean) {
+        if (!enabled) {
+            cleanerScanJob?.cancel()
+            cleanerScanJob = null
+        }
+        _uiState.update {
+            it.copy(
+                storageCleanerEnabled = enabled,
+                showStorageCleaner = if (enabled) it.showStorageCleaner else false,
+                isScanningCleaner = if (enabled) it.isScanningCleaner else false,
+            )
+        }
+        viewModelScope.launch { preferences.setStorageCleanerEnabled(enabled) }
+        appLogger.log(AppLogCategory.APP, if (enabled) "Storage Cleaner enabled" else "Storage Cleaner disabled")
+        showFeedback(if (enabled) "Storage Cleaner enabled" else "Storage Cleaner disabled")
+    }
+
+    fun openStorageCleaner() {
+        if (!_uiState.value.storageCleanerEnabled) return
+        _uiState.update { it.copy(showStorageCleaner = true) }
+    }
+
+    fun closeStorageCleaner() {
+        cleanerScanJob?.cancel()
+        cleanerScanJob = null
+        _uiState.update { it.copy(showStorageCleaner = false, isScanningCleaner = false) }
+    }
+
+    fun startCleanerScan(drive: StorageDrive) {
+        val rootPath = drive.rootPath ?: return
+        cleanerScanJob?.cancel()
+        cleanerScanJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isScanningCleaner = true,
+                    cleanerProgress = StorageCleanerProgress(0, "Scanning ${drive.label}…", ""),
+                )
+            }
+            try {
+                val report = StorageCleaner.scan(
+                    rootDir = File(rootPath),
+                    rootLabel = drive.label,
+                    showHiddenFiles = _uiState.value.showHiddenFiles,
+                    onProgress = { prog ->
+                        _uiState.update { it.copy(cleanerProgress = prog) }
+                    },
+                )
+                appLogger.log(
+                    AppLogCategory.FILES,
+                    "Cleaner scan finished (${drive.label}): ${report.duplicateGroups.size} dup groups, ${report.largeFiles.size} large files, ${report.emptyFolders.size} empty folders",
+                )
+                _uiState.update {
+                    it.copy(
+                        isScanningCleaner = false,
+                        cleanerProgress = null,
+                        cleanerReport = report,
+                    )
+                }
+            } catch (ce: CancellationException) {
+                _uiState.update { it.copy(isScanningCleaner = false, cleanerProgress = null) }
+                throw ce
+            } catch (err: Exception) {
+                _uiState.update { it.copy(isScanningCleaner = false, cleanerProgress = null) }
+                showFeedback(err.message ?: "Storage scan failed")
+            }
+        }
+    }
+
+    fun cancelCleanerScan() {
+        cleanerScanJob?.cancel()
+        cleanerScanJob = null
+        _uiState.update { it.copy(isScanningCleaner = false, cleanerProgress = null) }
+        showFeedback("Storage scan cancelled")
+    }
+
+    fun setFileInspectorEnabled(enabled: Boolean) {
+        _uiState.update { it.copy(fileInspectorEnabled = enabled) }
+        viewModelScope.launch { preferences.setFileInspectorEnabled(enabled) }
+        appLogger.log(AppLogCategory.APP, if (enabled) "Details & Checksum Inspector enabled" else "Details & Checksum Inspector disabled")
+        showFeedback(if (enabled) "Details & Checksum Inspector enabled" else "Details & Checksum Inspector disabled")
+    }
+
+    fun setShowHiddenFiles(show: Boolean) {
+        _uiState.update { it.copy(showHiddenFiles = show) }
+        viewModelScope.launch { preferences.setShowHiddenFiles(show) }
+        appLogger.log(AppLogCategory.APP, if (show) "Show hidden files enabled" else "Show hidden files disabled")
+        showFeedback(if (show) "Hidden files visible" else "Hidden files hidden")
+    }
+
+    fun setShowFolderSizes(show: Boolean) {
+        if (!show) {
+            folderSizeJob?.cancel()
+            folderSizeJob = null
+        }
+        _uiState.update { it.copy(showFolderSizes = show) }
+        viewModelScope.launch { preferences.setShowFolderSizes(show) }
+        appLogger.log(AppLogCategory.APP, if (show) "Show folder sizes enabled" else "Show folder sizes disabled")
+        showFeedback(if (show) "Folder sizes enabled" else "Folder sizes hidden")
+    }
+
+    fun setShowFileTimestamps(show: Boolean) {
+        _uiState.update { it.copy(showFileTimestamps = show) }
+        viewModelScope.launch { preferences.setShowFileTimestamps(show) }
+        appLogger.log(AppLogCategory.APP, if (show) "File list timestamps enabled" else "File list timestamps disabled")
+        showFeedback(if (show) "Timestamps shown in lists" else "Timestamps moved to Properties only")
+    }
+
+    fun notifyFeedback(message: String) {
+        showFeedback(message)
     }
 
     fun clearAppLogs() {
@@ -1729,9 +1903,13 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
 
     fun refreshAll() {
         refreshJob?.cancel()
+        folderSizeJob?.cancel()
         refreshJob = viewModelScope.launch {
             val snapshot = _uiState.value
             val sort = latestPrefs.sortOption
+            val showHidden = latestPrefs.showHiddenFiles
+            val showFolderSizes = latestPrefs.showFolderSizes
+            val pinnedPaths = latestPrefs.pinnedFolderPaths
             val allFilesGranted = repository.hasAllFilesAccess()
             val drives = repository.listStorageDrives()
 
@@ -1744,8 +1922,10 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
             val resolvedBreadcrumbs: List<BreadcrumbSegment>
             val dirItems: List<FileItem>
             val topFolders: List<FileItem>
+            val activeRootForPins: File
 
             if (activeDrive?.isSafDrive == true && !activeDrive.safTreeUri.isNullOrBlank()) {
+                activeRootForPins = repository.internalStorageRoot
                 val treeUri = Uri.parse(activeDrive.safTreeUri)
                 val rootUriStr = safUsb.rootDocUriString(treeUri)
                 val currentUriStr = if (snapshot.currentDirPath.startsWith("content://")) {
@@ -1757,13 +1937,14 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                 resolvedCanNavigateUp = currentUriStr != rootUriStr
                 resolvedBreadcrumbs = safUsb.buildBreadcrumbs(treeUri, currentUriStr, rootLabel)
                 dirItems = if (snapshot.isSearchActive && snapshot.searchQuery.isNotBlank()) {
-                    safUsb.searchDirectory(treeUri, snapshot.searchQuery, sort)
+                    safUsb.searchDirectory(treeUri, snapshot.searchQuery, sort, showHiddenFiles = showHidden)
                 } else {
-                    safUsb.listDirectory(treeUri, currentUriStr, sort)
+                    safUsb.listDirectory(treeUri, currentUriStr, sort, showHiddenFiles = showHidden)
                 }
-                topFolders = safUsb.listTopFolders(treeUri)
+                topFolders = safUsb.listTopFolders(treeUri, showHiddenFiles = showHidden)
             } else {
                 val root = File(activeDrive?.rootPath ?: repository.internalStorageRoot.absolutePath)
+                activeRootForPins = root
                 val rootCanonical = runCatching { root.canonicalPath }.getOrDefault(root.absolutePath)
                 val currentDir = File(snapshot.currentDirPath)
                     .takeIf { allFilesGranted && !snapshot.currentDirPath.startsWith("content://") && it.exists() && it.isDirectory && repository.isInsideRoot(it, root) }
@@ -1776,15 +1957,21 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                 dirItems = if (!allFilesGranted) {
                     emptyList()
                 } else if (snapshot.isSearchActive && snapshot.searchQuery.isNotBlank()) {
-                    repository.searchDirectory(root, snapshot.searchQuery, sort)
+                    repository.searchDirectory(root, snapshot.searchQuery, sort, showHiddenFiles = showHidden)
                 } else {
-                    repository.listDirectory(currentDir, root, sort)
+                    repository.listDirectory(currentDir, root, sort, showHiddenFiles = showHidden)
                 }
                 topFolders = if (allFilesGranted) {
-                    repository.listTopFolders(root)
+                    repository.listTopFolders(root, showHiddenFiles = showHidden)
                 } else {
                     emptyList()
                 }
+            }
+
+            val resolvedPinnedFolders = if (allFilesGranted && pinnedPaths.isNotEmpty()) {
+                repository.resolvePinnedFolders(pinnedPaths, activeRootForPins, showHiddenFiles = showHidden)
+            } else {
+                emptyList()
             }
 
             val recentSourceFiles = if (allFilesGranted) {
@@ -1812,7 +1999,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                 0L to emptyList()
             }
 
-            // Compute updatedViewing against LIVE state inside update{} so we NEVER close a viewer opened mid-refresh!
+            // Compute updatedViewing and prune any deleted files from an open cleanerReport inside update{}
             _uiState.update { current ->
                 val updatedViewing = current.viewingFile?.let { viewing ->
                     if (viewing.file.exists()) {
@@ -1820,6 +2007,16 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                     } else {
                         null
                     }
+                }
+                val updatedCleanerReport = current.cleanerReport?.let { rep ->
+                    rep.copy(
+                        duplicateGroups = rep.duplicateGroups.mapNotNull { grp ->
+                            val existing = grp.files.filter { it.file.exists() }
+                            if (existing.size >= 2) grp.copy(files = existing) else null
+                        },
+                        largeFiles = rep.largeFiles.filter { it.file.exists() },
+                        emptyFolders = rep.emptyFolders.filter { it.file.exists() },
+                    )
                 }
                 current.copy(
                     hasAllFilesAccess = allFilesGranted,
@@ -1830,13 +2027,38 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                     breadcrumbs = resolvedBreadcrumbs,
                     items = dirItems,
                     allFolders = topFolders,
+                    pinnedFolders = resolvedPinnedFolders,
                     recentFiles = recentOrdered,
                     trashEntries = trash,
                     storageTotalBytes = totalBytes,
                     storageBreakdown = breakdown,
                     viewingFile = updatedViewing,
+                    cleanerReport = updatedCleanerReport,
                     isLoading = false,
                 )
+            }
+
+            // Asynchronously populate inline recursive folder sizes when enabled
+            if (showFolderSizes && allFilesGranted) {
+                val localFolders = dirItems.filter { it.isDirectory && !it.isSafUri }
+                if (localFolders.isNotEmpty()) {
+                    folderSizeJob = viewModelScope.launch {
+                        val sizes = repository.computeFolderSizes(localFolders, showHiddenFiles = showHidden)
+                        if (sizes.isNotEmpty()) {
+                            _uiState.update { current ->
+                                if (current.currentDirPath != resolvedCurrentPath || !current.showFolderSizes) {
+                                    current
+                                } else {
+                                    val updatedItems = current.items.map { item ->
+                                        val computed = sizes[item.path]
+                                        if (computed != null) item.copy(sizeBytes = computed) else item
+                                    }
+                                    current.copy(items = updatedItems)
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }

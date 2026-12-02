@@ -34,10 +34,12 @@ import androidx.compose.material.icons.rounded.FileUpload
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.FolderZip
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.InstallMobile
 import androidx.compose.material.icons.rounded.NoteAdd
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Print
+import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Storage
@@ -224,8 +226,13 @@ private fun ActionGridTile(
 fun FileOptionsSheet(
     item: FileItem,
     recycleBinEnabled: Boolean = true,
+    pinnedFoldersEnabled: Boolean = true,
+    isPinned: Boolean = false,
+    fileInspectorEnabled: Boolean = true,
     onDismiss: () -> Unit,
     onOpen: () -> Unit,
+    onTogglePin: () -> Unit = {},
+    onInspectDetails: () -> Unit = {},
     onMoveTo: () -> Unit,
     onCopyTo: () -> Unit,
     onCutTo: () -> Unit,
@@ -269,7 +276,12 @@ fun FileOptionsSheet(
                     )
                     Text(
                         text = if (item.isDirectory) {
-                            if (item.childCount == 1) "1 item" else "${item.childCount} items"
+                            val countText = if (item.childCount == 1) "1 item" else "${item.childCount} items"
+                            when {
+                                item.sizeBytes > 0L -> "$countText · ${formatFileSize(item.sizeBytes)}"
+                                item.childCount == 0 -> "$countText · 0 B"
+                                else -> countText
+                            }
                         } else {
                             "${item.type.label} · ${formatFileSize(item.sizeBytes)}"
                         },
@@ -354,6 +366,26 @@ fun FileOptionsSheet(
                 },
             ) {
                 onDismiss(); onOpen()
+            }
+            if (pinnedFoldersEnabled && item.isDirectory && !item.isSafUri) {
+                SheetMenuRow(
+                    icon = Icons.Rounded.PushPin,
+                    label = if (isPinned) "Unpin Folder" else "Pin Folder to Quick Access",
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.testTag("sheet_toggle_pin_folder"),
+                ) {
+                    onDismiss(); onTogglePin()
+                }
+            }
+            if (fileInspectorEnabled) {
+                SheetMenuRow(
+                    icon = Icons.Rounded.Info,
+                    label = if (item.isDirectory) "Folder Properties" else "Properties & Checksums",
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.testTag("sheet_inspect_details"),
+                ) {
+                    onDismiss(); onInspectDetails()
+                }
             }
             SheetMenuRow(Icons.Rounded.FolderZip, stringResource(R.string.action_compress)) {
                 onDismiss(); onCompress()

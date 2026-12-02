@@ -55,6 +55,7 @@ import com.example.ui.components.DraggableFileGridCard
 import com.example.ui.components.DraggableFileListRow
 import com.example.ui.components.DriveSelectorBar
 import com.example.ui.components.FolderTreeSidebar
+import com.example.ui.components.PinnedFoldersBar
 import com.example.ui.components.QuickDropShelf
 import com.example.ui.dragdrop.DropTarget
 import com.example.viewmodel.FileManagerUiState
@@ -73,6 +74,7 @@ fun FilesBrowserTab(
     onDismissDragTip: () -> Unit,
     onRequestCreateFolder: () -> Unit,
     onQuickShelfHeightChange: (Float) -> Unit,
+    onToggleQuickShelfSizeLocked: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val rootLabel = state.activeRootLabel
@@ -95,11 +97,45 @@ fun FilesBrowserTab(
                     rootLabel = rootLabel,
                     currentDirPath = state.currentDirPath,
                     folders = state.allFolders,
+                    pinnedFolders = state.pinnedFolders,
+                    pinnedFoldersEnabled = state.pinnedFoldersEnabled,
                     onFolderClick = onNavigateFolder,
                 )
             }
 
             Column(modifier = Modifier.weight(1f).fillMaxSize()) {
+                // Quick Drop Shelf for effortless cross-folder drag-and-drop on handheld screens
+                AnimatedVisibility(visible = state.dragAndDropEnabled && !showSidebar && state.showQuickShelf && !state.isSearchActive) {
+                    QuickDropShelf(
+                        folders = state.allFolders,
+                        pinnedFolders = state.pinnedFolders,
+                        pinnedFoldersEnabled = state.pinnedFoldersEnabled,
+                        currentDirPath = state.currentDirPath,
+                        activeRootPath = activeRootPath,
+                        rootLabel = rootLabel,
+                        shelfHeightDp = state.quickShelfHeightDp,
+                        isSizeLocked = state.quickShelfSizeLocked,
+                        onShelfHeightChange = onQuickShelfHeightChange,
+                        onToggleSizeLocked = onToggleQuickShelfSizeLocked,
+                        onFolderClick = onNavigateFolder,
+                    )
+                }
+
+                // Standalone Pinned Folders quick-access strip when Quick Drop Shelf is hidden or Drag & Drop is off
+                AnimatedVisibility(
+                    visible = state.pinnedFoldersEnabled &&
+                        state.pinnedFolders.isNotEmpty() &&
+                        (!state.dragAndDropEnabled || !state.showQuickShelf) &&
+                        !showSidebar &&
+                        !state.isSearchActive,
+                ) {
+                    PinnedFoldersBar(
+                        pinnedFolders = state.pinnedFolders,
+                        currentDirPath = state.currentDirPath,
+                        onFolderClick = onNavigateFolder,
+                    )
+                }
+
                 if (!state.isSearchActive) {
                     DriveSelectorBar(
                         drives = state.drives,
@@ -110,19 +146,6 @@ fun FilesBrowserTab(
                     BreadcrumbDropBar(
                         segments = state.breadcrumbs,
                         onSegmentClick = onNavigateFolder,
-                    )
-                }
-
-                // Quick Drop Shelf for effortless cross-folder drag-and-drop on handheld screens
-                AnimatedVisibility(visible = state.dragAndDropEnabled && !showSidebar && state.showQuickShelf && !state.isSearchActive) {
-                    QuickDropShelf(
-                        folders = state.allFolders,
-                        currentDirPath = state.currentDirPath,
-                        activeRootPath = activeRootPath,
-                        rootLabel = rootLabel,
-                        shelfHeightDp = state.quickShelfHeightDp,
-                        onShelfHeightChange = onQuickShelfHeightChange,
-                        onFolderClick = onNavigateFolder,
                     )
                 }
 
@@ -217,6 +240,8 @@ fun FilesBrowserTab(
                                     onMoreClick = { onOpenOptions(item) },
                                     onDropComplete = onDropComplete,
                                     dragEnabled = state.dragAndDropEnabled,
+                                    isPinned = state.pinnedFoldersEnabled && item.path in state.pinnedFolderPaths,
+                                    showTimestamp = state.showFileTimestamps,
                                 )
                             }
                         }
@@ -242,6 +267,8 @@ fun FilesBrowserTab(
                                     onMoreClick = { onOpenOptions(item) },
                                     onDropComplete = onDropComplete,
                                     dragEnabled = state.dragAndDropEnabled,
+                                    isPinned = state.pinnedFoldersEnabled && item.path in state.pinnedFolderPaths,
+                                    showTimestamp = state.showFileTimestamps,
                                 )
                             }
                         }

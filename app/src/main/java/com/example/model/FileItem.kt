@@ -306,3 +306,8 @@ fun formatTimestamp(epochMs: Long): String {
         else -> SimpleDateFormat("MMM d, yyyy", Locale.US).format(Date(epochMs))
     }
 }
+
+fun formatFullTimestamp(epochMs: Long): String {
+    if (epochMs <= 0L) return "—"
+    return SimpleDateFormat("MMM d, yyyy · h:mm a", Locale.US).format(Date(epochMs))
+}

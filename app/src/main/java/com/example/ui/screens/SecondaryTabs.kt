@@ -30,12 +30,14 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Apps
+import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.DeleteForever
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.ReceiptLong
@@ -107,12 +109,15 @@ fun RecentFilesTab(
     files: List<FileItem>,
     selectedFilter: FileType?,
     tabsHeightDp: Float,
+    isTabsSizeLocked: Boolean,
     onTabsHeightChange: (Float) -> Unit,
+    onToggleTabsSizeLocked: () -> Unit,
     onSelectFilter: (FileType?) -> Unit,
     onOpenItem: (FileItem) -> Unit,
     onOpenOptions: (FileItem) -> Unit,
     onDropComplete: (List<FileItem>, DropTarget) -> Unit,
     dragAndDropEnabled: Boolean = true,
+    showFileTimestamps: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val filters = remember {
@@ -148,7 +153,9 @@ fun RecentFilesTab(
             countsByType = countsByType,
             selectedFilter = selectedFilter,
             tabsHeightDp = tabsHeightDp,
+            isSizeLocked = isTabsSizeLocked,
             onTabsHeightChange = onTabsHeightChange,
+            onToggleSizeLocked = onToggleTabsSizeLocked,
             onSelectFilter = onSelectFilter,
         )
 
@@ -180,6 +187,7 @@ fun RecentFilesTab(
                         onDropComplete = onDropComplete,
                         selectionEnabled = false,
                         dragEnabled = dragAndDropEnabled,
+                        showTimestamp = showFileTimestamps,
                     )
                 }
             }
@@ -194,7 +202,9 @@ private fun RecentFilterTabsTray(
     countsByType: Map<FileType, Int>,
     selectedFilter: FileType?,
     tabsHeightDp: Float,
+    isSizeLocked: Boolean,
     onTabsHeightChange: (Float) -> Unit,
+    onToggleSizeLocked: () -> Unit,
     onSelectFilter: (FileType?) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -210,7 +220,14 @@ private fun RecentFilterTabsTray(
         }
     }
 
+    LaunchedEffect(isSizeLocked) {
+        if (isSizeLocked) {
+            isResizing = false
+        }
+    }
+
     fun cyclePresetHeight() {
+        if (isSizeLocked) return
         val next = when {
             liveHeightDp < 88f -> 122f
             liveHeightDp < 176f -> 228f
@@ -263,35 +280,90 @@ private fun RecentFilterTabsTray(
                     fontWeight = FontWeight.SemiBold,
                 )
 
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.75f),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable { cyclePresetHeight() }
-                        .testTag("recent_tabs_resize_cycle_button"),
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(3.dp),
-                    ) {
-                        Icon(
-                            imageVector = if (liveHeightDp >= 176f) Icons.Rounded.UnfoldLess else Icons.Rounded.UnfoldMore,
-                            contentDescription = "Resize Recent Tabs",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(14.dp),
-                        )
-                        Text(
-                            text = when {
-                                liveHeightDp < 88f -> "Expand"
-                                liveHeightDp < 176f -> "All"
-                                else -> "Compact"
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = if (isSizeLocked) {
+                            MaterialTheme.colorScheme.primaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.surface.copy(alpha = 0.75f)
+                        },
+                        border = BorderStroke(
+                            width = 1.dp,
+                            color = if (isSizeLocked) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.outlineVariant
                             },
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                        ),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(onClick = onToggleSizeLocked)
+                            .testTag("recent_tabs_lock_size_button"),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        ) {
+                            Icon(
+                                imageVector = if (isSizeLocked) Icons.Rounded.Lock else Icons.Rounded.LockOpen,
+                                contentDescription = if (isSizeLocked) "Unlock Recent Tabs size" else "Lock Recent Tabs size",
+                                tint = if (isSizeLocked) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                modifier = Modifier.size(13.dp),
+                            )
+                            Text(
+                                text = if (isSizeLocked) "Locked" else "Lock Size",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = if (isSizeLocked) FontWeight.SemiBold else FontWeight.Normal,
+                                color = if (isSizeLocked) {
+                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                            )
+                        }
+                    }
+
+                    if (!isSizeLocked) {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.75f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { cyclePresetHeight() }
+                                .testTag("recent_tabs_resize_cycle_button"),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                            ) {
+                                Icon(
+                                    imageVector = if (liveHeightDp >= 176f) Icons.Rounded.UnfoldLess else Icons.Rounded.UnfoldMore,
+                                    contentDescription = "Resize Recent Tabs",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                                Text(
+                                    text = when {
+                                        liveHeightDp < 88f -> "Expand"
+                                        liveHeightDp < 176f -> "All"
+                                        else -> "Compact"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -327,50 +399,54 @@ private fun RecentFilterTabsTray(
                 }
             }
 
-            // Full-Width Draggable Resize Handle Bar
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(24.dp)
-                    .pointerInput(Unit) {
-                        detectTapGestures(
-                            onDoubleTap = { cyclePresetHeight() },
-                        )
-                    }
-                    .pointerInput(density) {
-                        detectVerticalDragGestures(
-                            onDragStart = { isResizing = true },
-                            onVerticalDrag = { change, dragAmountPx ->
-                                change.consume()
-                                val deltaDp = with(density) { dragAmountPx.toDp().value }
-                                liveHeightDp = (liveHeightDp + deltaDp).coerceIn(minHeightDp, maxHeightDp)
-                            },
-                            onDragEnd = {
-                                isResizing = false
-                                onTabsHeightChange(liveHeightDp)
-                            },
-                            onDragCancel = {
-                                isResizing = false
-                                onTabsHeightChange(liveHeightDp)
-                            },
-                        )
-                    }
-                    .testTag("recent_tabs_resize_handle"),
-                contentAlignment = Alignment.Center,
-            ) {
+            // Full-Width Draggable Resize Handle Bar (hidden while size is locked)
+            if (!isSizeLocked) {
                 Box(
                     modifier = Modifier
-                        .width(if (isResizing) 56.dp else 40.dp)
-                        .height(4.dp)
-                        .clip(RoundedCornerShape(2.dp))
-                        .background(
-                            if (isResizing) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
-                            }
-                        ),
-                )
+                        .fillMaxWidth()
+                        .height(24.dp)
+                        .pointerInput(Unit) {
+                            detectTapGestures(
+                                onDoubleTap = { cyclePresetHeight() },
+                            )
+                        }
+                        .pointerInput(density) {
+                            detectVerticalDragGestures(
+                                onDragStart = { isResizing = true },
+                                onVerticalDrag = { change, dragAmountPx ->
+                                    change.consume()
+                                    val deltaDp = with(density) { dragAmountPx.toDp().value }
+                                    liveHeightDp = (liveHeightDp + deltaDp).coerceIn(minHeightDp, maxHeightDp)
+                                },
+                                onDragEnd = {
+                                    isResizing = false
+                                    onTabsHeightChange(liveHeightDp)
+                                },
+                                onDragCancel = {
+                                    isResizing = false
+                                    onTabsHeightChange(liveHeightDp)
+                                },
+                            )
+                        }
+                        .testTag("recent_tabs_resize_handle"),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .width(if (isResizing) 56.dp else 40.dp)
+                            .height(4.dp)
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(
+                                if (isResizing) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
+                                }
+                            ),
+                    )
+                }
+            } else {
+                Spacer(modifier = Modifier.height(6.dp))
             }
         }
     }
@@ -778,6 +854,8 @@ fun StorageAndTrashTab(
     onOpenPartitionManager: () -> Unit,
     onToggleAppLogging: (Boolean) -> Unit,
     onOpenAppLogs: () -> Unit,
+    storageCleanerEnabled: Boolean = true,
+    onOpenStorageCleaner: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val usbDrives = remember(drives) { drives.filter { it.isRemovable } }
@@ -967,6 +1045,68 @@ fun StorageAndTrashTab(
                                         )
                                     }
                                 }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (storageCleanerEnabled) {
+                item(key = "storage_cleaner_card") {
+                    Surface(
+                        shape = RoundedCornerShape(20.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier
+                            .widthIn(max = 640.dp)
+                            .fillMaxWidth()
+                            .testTag("storage_cleaner_card"),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(20.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(40.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(MaterialTheme.colorScheme.primaryContainer),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.AutoFixHigh,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(22.dp),
+                                    )
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Storage Cleaner",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                    Text(
+                                        text = "Find exact duplicate files, large files & empty folders",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                            FilledTonalButton(
+                                onClick = onOpenStorageCleaner,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("open_storage_cleaner_button"),
+                            ) {
+                                Icon(Icons.Rounded.AutoFixHigh, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Open Storage Cleaner")
                             }
                         }
                     }

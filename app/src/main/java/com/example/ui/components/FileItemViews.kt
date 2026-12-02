@@ -30,6 +30,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DragIndicator
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
@@ -90,6 +91,8 @@ fun DraggableFileListRow(
     modifier: Modifier = Modifier,
     selectionEnabled: Boolean = true,
     dragEnabled: Boolean = true,
+    isPinned: Boolean = false,
+    showTimestamp: Boolean = false,
 ) {
     val controller = LocalDragDropController.current
     val themeConfig = LocalThemeConfig.current
@@ -257,23 +260,46 @@ fun DraggableFileListRow(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
-                Text(
-                    text = item.name,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Text(
+                        text = item.name,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (isPinned) {
+                        Icon(
+                            imageVector = Icons.Rounded.PushPin,
+                            contentDescription = "Pinned folder",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(14.dp),
+                        )
+                    }
+                }
 
                 val subtitle = if (item.isDirectory) {
                     val countText = if (item.childCount == 1) "1 item" else "${item.childCount} items"
-                    if (item.sizeBytes > 0L) {
-                        "$countText · ${formatFileSize(item.sizeBytes)}"
-                    } else {
-                        "$countText · ${formatTimestamp(item.lastModified)}"
+                    val sizePart = when {
+                        item.sizeBytes > 0L -> formatFileSize(item.sizeBytes)
+                        item.childCount == 0 -> "0 B"
+                        else -> null
                     }
+                    buildList {
+                        add(countText)
+                        if (sizePart != null) add(sizePart)
+                        if (showTimestamp) add(formatTimestamp(item.lastModified))
+                    }.joinToString(" · ")
                 } else {
-                    "${item.type.label.uppercase()} · ${formatFileSize(item.sizeBytes)} · ${formatTimestamp(item.lastModified)}"
+                    buildList {
+                        add(item.type.label.uppercase())
+                        add(formatFileSize(item.sizeBytes))
+                        if (showTimestamp) add(formatTimestamp(item.lastModified))
+                    }.joinToString(" · ")
                 }
                 Text(
                     text = subtitle,
@@ -353,6 +379,8 @@ fun DraggableFileGridCard(
     onDropComplete: (List<FileItem>, DropTarget) -> Unit,
     modifier: Modifier = Modifier,
     dragEnabled: Boolean = true,
+    isPinned: Boolean = false,
+    showTimestamp: Boolean = false,
 ) {
     val controller = LocalDragDropController.current
     val currentBatchProvider by rememberUpdatedState(dragBatchProvider)
@@ -549,17 +577,45 @@ fun DraggableFileGridCard(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = item.name,
-                        style = MaterialTheme.typography.titleSmall,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            text = item.name,
+                            style = MaterialTheme.typography.titleSmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        if (isPinned) {
+                            Icon(
+                                imageVector = Icons.Rounded.PushPin,
+                                contentDescription = "Pinned folder",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(13.dp),
+                            )
+                        }
+                    }
                     Spacer(modifier = Modifier.height(2.dp))
                     val meta = if (item.isDirectory) {
-                        if (item.childCount == 1) "1 item" else "${item.childCount} items"
+                        val countText = if (item.childCount == 1) "1 item" else "${item.childCount} items"
+                        val sizePart = when {
+                            item.sizeBytes > 0L -> formatFileSize(item.sizeBytes)
+                            item.childCount == 0 -> "0 B"
+                            else -> null
+                        }
+                        buildList {
+                            add(countText)
+                            if (sizePart != null) add(sizePart)
+                            if (showTimestamp) add(formatTimestamp(item.lastModified))
+                        }.joinToString(" · ")
                     } else {
-                        "${item.type.label.uppercase()} · ${formatFileSize(item.sizeBytes)}"
+                        buildList {
+                            add(item.type.label.uppercase())
+                            add(formatFileSize(item.sizeBytes))
+                            if (showTimestamp) add(formatTimestamp(item.lastModified))
+                        }.joinToString(" · ")
                     }
                     Text(
                         text = meta,

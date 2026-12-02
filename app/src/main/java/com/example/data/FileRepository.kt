@@ -106,23 +106,87 @@ class FileRepository(private val context: Context) {
         directory: File,
         rootDir: File,
         sortOption: SortOption,
+        showHiddenFiles: Boolean = false,
     ): List<FileItem> = withContext(Dispatchers.IO) {
         if (!hasAllFilesAccess()) return@withContext emptyList()
         val safeDir = if (isInsideRoot(directory, rootDir) && directory.exists()) directory else rootDir
-        val children = safeDir.listFiles()?.filter { !it.name.startsWith(".") } ?: emptyList()
-        val mapped = children.map { file -> file.toFileItem(rootDir) }
+        val children = safeDir.listFiles()?.filter { child ->
+            val name = child.name
+            name != ".folio_trash" && (showHiddenFiles || !name.startsWith("."))
+        } ?: emptyList()
+        val mapped = children.map { file -> file.toFileItem(rootDir, showHiddenFiles) }
         sortItems(mapped, sortOption)
     }
 
     suspend fun listTopFolders(
         rootDir: File,
+        showHiddenFiles: Boolean = false,
     ): List<FileItem> = withContext(Dispatchers.IO) {
         if (!hasAllFilesAccess()) return@withContext emptyList()
         rootDir.listFiles()
-            ?.filter { it.isDirectory && !it.name.startsWith(".") && it.name != "Android" && it.name != "System Volume Information" }
+            ?.filter {
+                it.isDirectory &&
+                    it.name != ".folio_trash" &&
+                    (showHiddenFiles || !it.name.startsWith(".")) &&
+                    it.name != "Android" &&
+                    it.name != "System Volume Information"
+            }
             ?.sortedBy { it.name.lowercase(Locale.ROOT) }
-            ?.map { it.toFileItem(rootDir) }
+            ?.map { it.toFileItem(rootDir, showHiddenFiles) }
             ?: emptyList()
+    }
+
+    suspend fun resolvePinnedFolders(
+        pinnedPaths: List<String>,
+        rootDir: File,
+        showHiddenFiles: Boolean = false,
+    ): List<FileItem> = withContext(Dispatchers.IO) {
+        if (!hasAllFilesAccess() || pinnedPaths.isEmpty()) return@withContext emptyList()
+        pinnedPaths.mapNotNull { path ->
+            if (path.startsWith("content://")) return@mapNotNull null
+            val dir = File(path)
+            if (dir.exists() && dir.isDirectory && isInsideAllowedStorage(dir)) {
+                dir.toFileItem(rootDir, showHiddenFiles)
+            } else {
+                null
+            }
+        }
+    }
+
+    suspend fun computeFolderSizes(
+        folders: List<FileItem>,
+        showHiddenFiles: Boolean,
+        maxEntriesPerFolder: Int = 5_000,
+    ): Map<String, Long> = withContext(Dispatchers.IO) {
+        val result = HashMap<String, Long>()
+        for (folder in folders) {
+            ensureActive()
+            if (!folder.isDirectory || folder.isSafUri) continue
+            val root = folder.file
+            if (!root.exists() || !root.isDirectory) continue
+            var total = 0L
+            var visited = 0
+            fun walk(dir: File) {
+                if (visited >= maxEntriesPerFolder) return
+                ensureActive()
+                val children = dir.listFiles() ?: return
+                for (child in children) {
+                    if (visited >= maxEntriesPerFolder) break
+                    val name = child.name
+                    if (name == ".folio_trash") continue
+                    if (!showHiddenFiles && name.startsWith(".")) continue
+                    visited++
+                    if (child.isDirectory) {
+                        walk(child)
+                    } else {
+                        total += child.length().coerceAtLeast(0L)
+                    }
+                }
+            }
+            walk(root)
+            result[folder.path] = total
+        }
+        result
     }
 
     suspend fun listRecentFiles(
@@ -136,7 +200,7 @@ class FileRepository(private val context: Context) {
                 if (child.isDirectory) {
                     walk(child, rootDir, depth + 1)
                 } else {
-                    collected.add(child.toFileItem(rootDir))
+                    collected.add(child.toFileItem(rootDir, showHiddenFiles = false))
                 }
             }
         }
@@ -150,6 +214,7 @@ class FileRepository(private val context: Context) {
         rootDir: File,
         query: String,
         sortOption: SortOption,
+        showHiddenFiles: Boolean = false,
         maxDepth: Int = 4,
         maxResults: Int = 120,
     ): List<FileItem> = withContext(Dispatchers.IO) {
@@ -160,10 +225,15 @@ class FileRepository(private val context: Context) {
 
         fun walk(dir: File, depth: Int) {
             if (depth > maxDepth || matches.size >= maxResults) return
-            dir.listFiles()?.filter { !it.name.startsWith(".") && it.name != "Android" && it.name != "System Volume Information" }?.forEach { child ->
+            dir.listFiles()?.filter {
+                it.name != ".folio_trash" &&
+                    (showHiddenFiles || !it.name.startsWith(".")) &&
+                    it.name != "Android" &&
+                    it.name != "System Volume Information"
+            }?.forEach { child ->
                 if (matches.size >= maxResults) return@forEach
                 if (child.name.lowercase(Locale.ROOT).contains(trimmed)) {
-                    matches.add(child.toFileItem(rootDir))
+                    matches.add(child.toFileItem(rootDir, showHiddenFiles))
                 }
                 if (child.isDirectory) walk(child, depth + 1)
             }
@@ -935,10 +1005,14 @@ class FileRepository(private val context: Context) {
         }
     }
 
-    private fun File.toFileItem(rootDir: File): FileItem {
+    private fun File.toFileItem(rootDir: File, showHiddenFiles: Boolean = false): FileItem {
         val canonical = runCatching { canonicalPath }.getOrDefault(absolutePath)
         val isDir = isDirectory
-        val children = if (isDir) listFiles()?.count { !it.name.startsWith(".") } ?: 0 else 0
+        val children = if (isDir) {
+            listFiles()?.count { it.name != ".folio_trash" && (showHiddenFiles || !it.name.startsWith(".")) } ?: 0
+        } else {
+            0
+        }
         return FileItem(
             path = canonical,
             relativePath = relativePathOf(this, rootDir),

@@ -29,10 +29,19 @@ data class UserPrefsState(
     val showDragTip: Boolean = true,
     val showQuickShelf: Boolean = true,
     val quickShelfHeightDp: Float = 64f,
+    val quickShelfSizeLocked: Boolean = false,
     val recentTabsHeightDp: Float = 56f,
+    val recentTabsSizeLocked: Boolean = false,
     val dragAndDropEnabled: Boolean = true,
     val appLoggingEnabled: Boolean = false,
     val recycleBinEnabled: Boolean = true,
+    val pinnedFoldersEnabled: Boolean = true,
+    val pinnedFolderPaths: List<String> = emptyList(),
+    val storageCleanerEnabled: Boolean = true,
+    val fileInspectorEnabled: Boolean = true,
+    val showHiddenFiles: Boolean = false,
+    val showFolderSizes: Boolean = true,
+    val showFileTimestamps: Boolean = false,
     val themeConfig: ThemeConfig = ThemeConfig(),
 )
 
@@ -45,10 +54,19 @@ class WorkspacePreferences(private val context: Context) {
         val SHOW_DRAG_TIP = booleanPreferencesKey("show_drag_tip")
         val SHOW_QUICK_SHELF = booleanPreferencesKey("show_quick_shelf")
         val QUICK_SHELF_HEIGHT_DP = floatPreferencesKey("quick_shelf_height_dp")
+        val QUICK_SHELF_SIZE_LOCKED = booleanPreferencesKey("quick_shelf_size_locked")
         val RECENT_TABS_HEIGHT_DP = floatPreferencesKey("recent_tabs_height_dp")
+        val RECENT_TABS_SIZE_LOCKED = booleanPreferencesKey("recent_tabs_size_locked")
         val DRAG_AND_DROP_ENABLED = booleanPreferencesKey("drag_and_drop_enabled")
         val APP_LOGGING_ENABLED = booleanPreferencesKey("app_logging_enabled")
         val RECYCLE_BIN_ENABLED = booleanPreferencesKey("recycle_bin_enabled")
+        val PINNED_FOLDERS_ENABLED = booleanPreferencesKey("pinned_folders_enabled")
+        val PINNED_FOLDER_PATHS = stringPreferencesKey("pinned_folder_paths_joined")
+        val STORAGE_CLEANER_ENABLED = booleanPreferencesKey("storage_cleaner_enabled")
+        val FILE_INSPECTOR_ENABLED = booleanPreferencesKey("file_inspector_enabled")
+        val SHOW_HIDDEN_FILES = booleanPreferencesKey("show_hidden_files")
+        val SHOW_FOLDER_SIZES = booleanPreferencesKey("show_folder_sizes")
+        val SHOW_FILE_TIMESTAMPS = booleanPreferencesKey("show_file_timestamps")
 
         // Theme customization keys
         val THEME_MODE = stringPreferencesKey("theme_mode")
@@ -72,6 +90,10 @@ class WorkspacePreferences(private val context: Context) {
             SortOption.valueOf(prefs[Keys.SORT_OPTION] ?: SortOption.NAME_ASC.name)
         }.getOrDefault(SortOption.NAME_ASC)
         val recents = prefs[Keys.RECENT]
+            ?.split("\n")
+            ?.filter { it.isNotBlank() }
+            ?: emptyList()
+        val pinned = prefs[Keys.PINNED_FOLDER_PATHS]
             ?.split("\n")
             ?.filter { it.isNotBlank() }
             ?: emptyList()
@@ -113,10 +135,19 @@ class WorkspacePreferences(private val context: Context) {
             showDragTip = prefs[Keys.SHOW_DRAG_TIP] ?: true,
             showQuickShelf = prefs[Keys.SHOW_QUICK_SHELF] ?: true,
             quickShelfHeightDp = (prefs[Keys.QUICK_SHELF_HEIGHT_DP] ?: 64f).coerceIn(52f, 280f),
+            quickShelfSizeLocked = prefs[Keys.QUICK_SHELF_SIZE_LOCKED] ?: false,
             recentTabsHeightDp = (prefs[Keys.RECENT_TABS_HEIGHT_DP] ?: 56f).coerceIn(48f, 240f),
+            recentTabsSizeLocked = prefs[Keys.RECENT_TABS_SIZE_LOCKED] ?: false,
             dragAndDropEnabled = prefs[Keys.DRAG_AND_DROP_ENABLED] ?: true,
             appLoggingEnabled = prefs[Keys.APP_LOGGING_ENABLED] ?: false,
             recycleBinEnabled = prefs[Keys.RECYCLE_BIN_ENABLED] ?: true,
+            pinnedFoldersEnabled = prefs[Keys.PINNED_FOLDERS_ENABLED] ?: true,
+            pinnedFolderPaths = pinned,
+            storageCleanerEnabled = prefs[Keys.STORAGE_CLEANER_ENABLED] ?: true,
+            fileInspectorEnabled = prefs[Keys.FILE_INSPECTOR_ENABLED] ?: true,
+            showHiddenFiles = prefs[Keys.SHOW_HIDDEN_FILES] ?: false,
+            showFolderSizes = prefs[Keys.SHOW_FOLDER_SIZES] ?: true,
+            showFileTimestamps = prefs[Keys.SHOW_FILE_TIMESTAMPS] ?: false,
             themeConfig = themeConfig,
         )
     }
@@ -129,6 +160,11 @@ class WorkspacePreferences(private val context: Context) {
                 .map { old -> remapSinglePath(old, map) }
                 .distinct()
             prefs[Keys.RECENT] = updatedRecents.joinToString("\n")
+
+            val updatedPinned = (prefs[Keys.PINNED_FOLDER_PATHS]?.split("\n")?.filter { it.isNotBlank() } ?: emptyList())
+                .map { old -> remapSinglePath(old, map) }
+                .distinct()
+            prefs[Keys.PINNED_FOLDER_PATHS] = updatedPinned.joinToString("\n")
         }
     }
 
@@ -172,8 +208,16 @@ class WorkspacePreferences(private val context: Context) {
         context.folioDataStore.edit { it[Keys.QUICK_SHELF_HEIGHT_DP] = heightDp.coerceIn(52f, 280f) }
     }
 
+    suspend fun setQuickShelfSizeLocked(locked: Boolean) {
+        context.folioDataStore.edit { it[Keys.QUICK_SHELF_SIZE_LOCKED] = locked }
+    }
+
     suspend fun setRecentTabsHeightDp(heightDp: Float) {
         context.folioDataStore.edit { it[Keys.RECENT_TABS_HEIGHT_DP] = heightDp.coerceIn(48f, 240f) }
+    }
+
+    suspend fun setRecentTabsSizeLocked(locked: Boolean) {
+        context.folioDataStore.edit { it[Keys.RECENT_TABS_SIZE_LOCKED] = locked }
     }
 
     suspend fun setDragAndDropEnabled(enabled: Boolean) {
@@ -186,6 +230,50 @@ class WorkspacePreferences(private val context: Context) {
 
     suspend fun setRecycleBinEnabled(enabled: Boolean) {
         context.folioDataStore.edit { it[Keys.RECYCLE_BIN_ENABLED] = enabled }
+    }
+
+    suspend fun setPinnedFoldersEnabled(enabled: Boolean) {
+        context.folioDataStore.edit { it[Keys.PINNED_FOLDERS_ENABLED] = enabled }
+    }
+
+    suspend fun togglePinnedFolder(path: String): Boolean {
+        var nowPinned = false
+        context.folioDataStore.edit { prefs ->
+            val current = prefs[Keys.PINNED_FOLDER_PATHS]
+                ?.split("\n")
+                ?.filter { it.isNotBlank() }
+                ?.toMutableList()
+                ?: mutableListOf()
+            if (path in current) {
+                current.removeAll { it == path }
+                nowPinned = false
+            } else {
+                current.add(0, path)
+                nowPinned = true
+            }
+            prefs[Keys.PINNED_FOLDER_PATHS] = current.take(24).joinToString("\n")
+        }
+        return nowPinned
+    }
+
+    suspend fun setStorageCleanerEnabled(enabled: Boolean) {
+        context.folioDataStore.edit { it[Keys.STORAGE_CLEANER_ENABLED] = enabled }
+    }
+
+    suspend fun setFileInspectorEnabled(enabled: Boolean) {
+        context.folioDataStore.edit { it[Keys.FILE_INSPECTOR_ENABLED] = enabled }
+    }
+
+    suspend fun setShowHiddenFiles(show: Boolean) {
+        context.folioDataStore.edit { it[Keys.SHOW_HIDDEN_FILES] = show }
+    }
+
+    suspend fun setShowFolderSizes(show: Boolean) {
+        context.folioDataStore.edit { it[Keys.SHOW_FOLDER_SIZES] = show }
+    }
+
+    suspend fun setShowFileTimestamps(show: Boolean) {
+        context.folioDataStore.edit { it[Keys.SHOW_FILE_TIMESTAMPS] = show }
     }
 
     suspend fun saveThemeConfig(config: ThemeConfig) {

@@ -122,6 +122,7 @@ import com.example.ui.components.CreateTextFileDialog
 import com.example.ui.components.DeleteConfirmationDialog
 import com.example.ui.components.DropActionDialog
 import com.example.ui.components.FileConflictDialog
+import com.example.ui.components.FileDetailsInspectorSheet
 import com.example.ui.components.FileOptionsSheet
 import com.example.ui.components.FolioNotificationHost
 import com.example.ui.components.FormatUsbDriveDialog
@@ -138,6 +139,7 @@ import com.example.ui.screens.RecentFilesTab
 import com.example.ui.screens.RecycleBinTab
 import com.example.ui.screens.SettingsTab
 import com.example.ui.screens.StorageAndTrashTab
+import com.example.ui.screens.StorageCleanerScreen
 import com.example.ui.screens.UsbPartitionManagerScreen
 import com.example.ui.viewer.FileViewerScreen
 import com.example.usb.UsbBlockDevice
@@ -182,6 +184,7 @@ fun FolioApp(
     var showCreateFolderDialog by remember { mutableStateOf(false) }
     var showCreateFileDialog by remember { mutableStateOf(false) }
     var optionsSheetItem by remember { mutableStateOf<FileItem?>(null) }
+    var inspectingItem by remember { mutableStateOf<FileItem?>(null) }
     var renameDialogItem by remember { mutableStateOf<FileItem?>(null) }
     var transferRequest by remember { mutableStateOf<PendingTransferRequest?>(null) }
     var pendingFolderDrop by remember { mutableStateOf<PendingFolderDrop?>(null) }
@@ -192,6 +195,7 @@ fun FolioApp(
     var pendingDeleteRequest by remember { mutableStateOf<PendingDeleteRequest?>(null) }
     var showSortMenu by remember { mutableStateOf(false) }
     var showUsbOptionsMenu by remember { mutableStateOf(false) }
+    var showThemeSubmenu by remember { mutableStateOf(false) }
 
     val usbHostPermissionAction = remember(context.packageName) {
         "${context.packageName}.ACTION_USB_HOST_PERMISSION"
@@ -449,7 +453,8 @@ fun FolioApp(
 
     // Back navigation hierarchy
     BackHandler(
-        enabled = state.viewingFile == null && !state.showPartitionManager && !state.showAppLogs &&
+        enabled = state.viewingFile == null && !state.showPartitionManager && !state.showAppLogs && !state.showStorageCleaner &&
+            !(state.currentTab == AppTab.SETTINGS && showThemeSubmenu) &&
             (state.isMultiSelectMode || state.isSearchActive || state.canNavigateUp || state.currentTab != AppTab.FILES),
     ) {
         when {
@@ -460,9 +465,21 @@ fun FolioApp(
         }
     }
 
+    LaunchedEffect(state.currentTab) {
+        if (state.currentTab != AppTab.SETTINGS) {
+            showThemeSubmenu = false
+        }
+    }
+
     LaunchedEffect(state.dragAndDropEnabled) {
         if (!state.dragAndDropEnabled) {
             dragController.cancelDrag()
+        }
+    }
+
+    LaunchedEffect(state.fileInspectorEnabled) {
+        if (!state.fileInspectorEnabled) {
+            inspectingItem = null
         }
     }
 
@@ -612,6 +629,13 @@ fun FolioApp(
                                             ) {
                                                 Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Parent folder")
                                             }
+                                        } else if (state.currentTab == AppTab.SETTINGS && showThemeSubmenu) {
+                                            IconButton(
+                                                onClick = { showThemeSubmenu = false },
+                                                modifier = Modifier.testTag("settings_theme_back_button"),
+                                            ) {
+                                                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back to Settings")
+                                            }
                                         }
                                     },
                                     title = {
@@ -622,7 +646,11 @@ fun FolioApp(
                                             AppTab.RECENT -> stringResource(R.string.nav_recent)
                                             AppTab.RECYCLE_BIN -> stringResource(R.string.nav_recycle_bin)
                                             AppTab.STORAGE -> stringResource(R.string.nav_storage)
-                                            AppTab.SETTINGS -> stringResource(R.string.nav_settings)
+                                            AppTab.SETTINGS -> if (showThemeSubmenu) {
+                                                "Theme & Appearance"
+                                            } else {
+                                                stringResource(R.string.nav_settings)
+                                            }
                                         }
                                         Text(
                                             text = titleText,
@@ -834,18 +862,22 @@ fun FolioApp(
                                 onDismissDragTip = viewModel::dismissDragTip,
                                 onRequestCreateFolder = { showCreateFolderDialog = true },
                                 onQuickShelfHeightChange = viewModel::setQuickShelfHeightDp,
+                                onToggleQuickShelfSizeLocked = viewModel::toggleQuickShelfSizeLocked,
                                 modifier = bodyModifier,
                             )
                             AppTab.RECENT -> RecentFilesTab(
                                 files = state.recentFiles,
                                 selectedFilter = state.recentFilter,
                                 tabsHeightDp = state.recentTabsHeightDp,
+                                isTabsSizeLocked = state.recentTabsSizeLocked,
                                 onTabsHeightChange = viewModel::setRecentTabsHeightDp,
+                                onToggleTabsSizeLocked = viewModel::toggleRecentTabsSizeLocked,
                                 onSelectFilter = viewModel::setRecentFilter,
                                 onOpenItem = viewModel::openItem,
                                 onOpenOptions = { optionsSheetItem = it },
                                 onDropComplete = ::handleDrop,
                                 dragAndDropEnabled = state.dragAndDropEnabled,
+                                showFileTimestamps = state.showFileTimestamps,
                                 modifier = bodyModifier,
                             )
                             AppTab.RECYCLE_BIN -> RecycleBinTab(
@@ -871,15 +903,26 @@ fun FolioApp(
                                 onOpenPartitionManager = viewModel::openPartitionManager,
                                 onToggleAppLogging = viewModel::setAppLoggingEnabled,
                                 onOpenAppLogs = viewModel::openAppLogs,
+                                storageCleanerEnabled = state.storageCleanerEnabled,
+                                onOpenStorageCleaner = viewModel::openStorageCleaner,
                                 modifier = bodyModifier,
                             )
                             AppTab.SETTINGS -> SettingsTab(
                                 themeConfig = state.themeConfig,
+                                isThemeSubmenuOpen = showThemeSubmenu,
+                                onOpenThemeSubmenu = { showThemeSubmenu = true },
+                                onCloseThemeSubmenu = { showThemeSubmenu = false },
                                 dragAndDropEnabled = state.dragAndDropEnabled,
                                 showQuickShelf = state.showQuickShelf,
                                 recycleBinEnabled = state.recycleBinEnabled,
                                 appLoggingEnabled = state.appLoggingEnabled,
                                 appLogCount = state.appLogEntries.size,
+                                pinnedFoldersEnabled = state.pinnedFoldersEnabled,
+                                storageCleanerEnabled = state.storageCleanerEnabled,
+                                fileInspectorEnabled = state.fileInspectorEnabled,
+                                showHiddenFiles = state.showHiddenFiles,
+                                showFolderSizes = state.showFolderSizes,
+                                showFileTimestamps = state.showFileTimestamps,
                                 onUpdateTheme = viewModel::updateThemeConfig,
                                 onResetTheme = viewModel::resetThemeConfig,
                                 onToggleDragAndDrop = viewModel::setDragAndDropEnabled,
@@ -887,6 +930,12 @@ fun FolioApp(
                                 onToggleRecycleBin = viewModel::setRecycleBinEnabled,
                                 onToggleAppLogging = viewModel::setAppLoggingEnabled,
                                 onOpenAppLogs = viewModel::openAppLogs,
+                                onTogglePinnedFolders = viewModel::setPinnedFoldersEnabled,
+                                onToggleStorageCleaner = viewModel::setStorageCleanerEnabled,
+                                onToggleFileInspector = viewModel::setFileInspectorEnabled,
+                                onToggleShowHiddenFiles = viewModel::setShowHiddenFiles,
+                                onToggleShowFolderSizes = viewModel::setShowFolderSizes,
+                                onToggleShowFileTimestamps = viewModel::setShowFileTimestamps,
                                 modifier = bodyModifier,
                             )
                         }
@@ -950,6 +999,32 @@ fun FolioApp(
                     onDismissError = viewModel::dismissUsbPartitionError,
                 )
             }
+            // Full-Screen Storage Cleaner (Duplicates, Large Files & Empty Folders)
+            AnimatedVisibility(
+                visible = state.showStorageCleaner && state.storageCleanerEnabled,
+                enter = slideInVertically(initialOffsetY = { it / 6 }) + fadeIn(),
+                exit = slideOutVertically(targetOffsetY = { it / 6 }) + fadeOut(),
+            ) {
+                StorageCleanerScreen(
+                    drives = state.drives,
+                    isScanning = state.isScanningCleaner,
+                    progress = state.cleanerProgress,
+                    report = state.cleanerReport,
+                    recycleBinEnabled = state.recycleBinEnabled,
+                    onStartScan = viewModel::startCleanerScan,
+                    onCancelScan = viewModel::cancelCleanerScan,
+                    onOpenItem = { item ->
+                        if (item.isDirectory) {
+                            viewModel.closeStorageCleaner()
+                        }
+                        viewModel.openItem(item)
+                    },
+                    onRequestDelete = { items ->
+                        pendingDeleteRequest = PendingDeleteRequest(items)
+                    },
+                    onClose = viewModel::closeStorageCleaner,
+                )
+            }
             // Full-Screen Whole-App Logs Viewer & Toggle
             AnimatedVisibility(
                 visible = state.showAppLogs,
@@ -1004,8 +1079,13 @@ fun FolioApp(
         FileOptionsSheet(
             item = item,
             recycleBinEnabled = state.recycleBinEnabled,
+            pinnedFoldersEnabled = state.pinnedFoldersEnabled,
+            isPinned = item.path in state.pinnedFolderPaths,
+            fileInspectorEnabled = state.fileInspectorEnabled,
             onDismiss = { optionsSheetItem = null },
             onOpen = { viewModel.openItem(item) },
+            onTogglePin = { viewModel.togglePinFolder(item) },
+            onInspectDetails = { inspectingItem = item },
             onMoveTo = { transferRequest = PendingTransferRequest(listOf(item), FileTransferOperation.MOVE) },
             onCopyTo = { viewModel.stageClipboard(listOf(item), ClipboardMode.COPY) },
             onCutTo = { viewModel.stageClipboard(listOf(item), ClipboardMode.CUT) },
@@ -1021,6 +1101,16 @@ fun FolioApp(
             onDelete = { pendingDeleteRequest = PendingDeleteRequest(listOf(item), forcePermanent = false) },
             onDeletePermanently = { pendingDeleteRequest = PendingDeleteRequest(listOf(item), forcePermanent = true) },
         )
+    }
+
+    inspectingItem?.let { item ->
+        if (state.fileInspectorEnabled) {
+            FileDetailsInspectorSheet(
+                item = item,
+                onDismiss = { inspectingItem = null },
+                onCopiedFeedback = viewModel::notifyFeedback,
+            )
+        }
     }
 
     pendingDeleteRequest?.let { req ->

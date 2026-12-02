@@ -145,22 +145,24 @@ class SafUsbRepository(private val context: Context) {
         treeUri: Uri,
         parentDocUriString: String,
         sortOption: SortOption,
+        showHiddenFiles: Boolean = false,
     ): List<FileItem> = withContext(Dispatchers.IO) {
         val parentDocId = extractDocId(parentDocUriString, treeUri)
         val children = queryChildren(treeUri, parentDocId)
-            .filter { !it.name.startsWith(".") }
+            .filter { showHiddenFiles || !it.name.startsWith(".") }
         val items = children.map { it.toFileItem(treeUri) }
         sortItems(items, sortOption)
     }
 
     suspend fun listTopFolders(
         treeUri: Uri,
+        showHiddenFiles: Boolean = false,
     ): List<FileItem> = withContext(Dispatchers.IO) {
         val rootId = rootDocId(treeUri)
         queryChildren(treeUri, rootId)
             .filter {
                 it.isDirectory &&
-                    !it.name.startsWith(".") &&
+                    (showHiddenFiles || !it.name.startsWith(".")) &&
                     it.name != "Android" &&
                     it.name != "System Volume Information" &&
                     it.name != "LOST.DIR"
@@ -173,6 +175,7 @@ class SafUsbRepository(private val context: Context) {
         treeUri: Uri,
         query: String,
         sortOption: SortOption,
+        showHiddenFiles: Boolean = false,
         maxDepth: Int = 3,
         maxResults: Int = 100,
     ): List<FileItem> = withContext(Dispatchers.IO) {
@@ -183,7 +186,7 @@ class SafUsbRepository(private val context: Context) {
         fun walk(docId: String, depth: Int) {
             if (depth > maxDepth || matches.size >= maxResults) return
             val children = queryChildren(treeUri, docId)
-                .filter { !it.name.startsWith(".") && it.name != "Android" && it.name != "System Volume Information" }
+                .filter { (showHiddenFiles || !it.name.startsWith(".")) && it.name != "Android" && it.name != "System Volume Information" }
             for (child in children) {
                 if (matches.size >= maxResults) break
                 if (child.name.lowercase(Locale.ROOT).contains(trimmed)) {

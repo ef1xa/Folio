@@ -38,6 +38,9 @@ import androidx.compose.material.icons.rounded.ContentCut
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.LockOpen
+import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.UnfoldLess
 import androidx.compose.material.icons.rounded.UnfoldMore
@@ -354,25 +357,103 @@ private data class ShelfFolderEntry(
     val path: String,
     val label: String,
     val isHome: Boolean,
+    val isPinned: Boolean = false,
 )
+
+@Composable
+fun PinnedFoldersBar(
+    pinnedFolders: List<FileItem>,
+    currentDirPath: String,
+    onFolderClick: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    if (pinnedFolders.isEmpty()) return
+
+    LazyRow(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("pinned_folders_bar"),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        items(pinnedFolders, key = { "pin_bar_${it.path}" }) { folder ->
+            val isCurrent = folder.path == currentDirPath
+            Surface(
+                shape = MaterialTheme.shapes.small,
+                color = if (isCurrent) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerLow,
+                border = BorderStroke(
+                    width = 1.dp,
+                    color = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                ),
+                modifier = Modifier
+                    .clip(MaterialTheme.shapes.small)
+                    .clickable { onFolderClick(folder.path) }
+                    .testTag("pinned_bar_${folder.name}"),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.PushPin,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(14.dp),
+                    )
+                    Text(
+                        text = folder.name,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = if (isCurrent) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+    }
+}
 
 @Composable
 fun QuickDropShelf(
     folders: List<FileItem>,
+    pinnedFolders: List<FileItem>,
+    pinnedFoldersEnabled: Boolean,
     currentDirPath: String,
     activeRootPath: String,
     rootLabel: String,
     shelfHeightDp: Float,
+    isSizeLocked: Boolean,
     onShelfHeightChange: (Float) -> Unit,
+    onToggleSizeLocked: () -> Unit,
     onFolderClick: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val controller = LocalDragDropController.current
     val density = LocalDensity.current
 
-    val entries = remember(folders, currentDirPath, activeRootPath, rootLabel) {
+    val entries = remember(folders, pinnedFolders, pinnedFoldersEnabled, currentDirPath, activeRootPath, rootLabel) {
         buildList {
-            if (currentDirPath != activeRootPath) {
+            val seenPaths = mutableSetOf<String>()
+            if (pinnedFoldersEnabled) {
+                pinnedFolders
+                    .filter { it.path != currentDirPath }
+                    .forEach { pinned ->
+                        if (seenPaths.add(pinned.path)) {
+                            add(
+                                ShelfFolderEntry(
+                                    key = "shelf_pin_${pinned.path}",
+                                    path = pinned.path,
+                                    label = pinned.name,
+                                    isHome = false,
+                                    isPinned = true,
+                                )
+                            )
+                        }
+                    }
+            }
+            if (currentDirPath != activeRootPath && seenPaths.add(activeRootPath)) {
                 add(
                     ShelfFolderEntry(
                         key = "shelf_root_target",
@@ -383,9 +464,10 @@ fun QuickDropShelf(
                 )
             }
             folders
-                .filter { it.path != currentDirPath }
+                .filter { it.path != currentDirPath && it.path !in seenPaths }
                 .take(24)
                 .forEach { folder ->
+                    seenPaths.add(folder.path)
                     add(
                         ShelfFolderEntry(
                             key = "shelf_${folder.path}",
@@ -410,7 +492,14 @@ fun QuickDropShelf(
         }
     }
 
+    LaunchedEffect(isSizeLocked) {
+        if (isSizeLocked) {
+            isResizing = false
+        }
+    }
+
     fun cyclePresetHeight() {
+        if (isSizeLocked) return
         val next = when {
             liveHeightDp < 92f -> 124f
             liveHeightDp < 168f -> 204f
@@ -463,35 +552,90 @@ fun QuickDropShelf(
                     fontWeight = FontWeight.SemiBold,
                 )
 
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.75f),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable { cyclePresetHeight() }
-                        .testTag("quick_shelf_resize_cycle_button"),
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(3.dp),
-                    ) {
-                        Icon(
-                            imageVector = if (liveHeightDp >= 168f) Icons.Rounded.UnfoldLess else Icons.Rounded.UnfoldMore,
-                            contentDescription = "Resize Quick Drop Shelf",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(14.dp),
-                        )
-                        Text(
-                            text = when {
-                                liveHeightDp < 92f -> "Expand"
-                                liveHeightDp < 168f -> "More"
-                                else -> "Compact"
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = if (isSizeLocked) {
+                            MaterialTheme.colorScheme.primaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.surface.copy(alpha = 0.75f)
+                        },
+                        border = BorderStroke(
+                            width = 1.dp,
+                            color = if (isSizeLocked) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.outlineVariant
                             },
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                        ),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(onClick = onToggleSizeLocked)
+                            .testTag("quick_shelf_lock_size_button"),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        ) {
+                            Icon(
+                                imageVector = if (isSizeLocked) Icons.Rounded.Lock else Icons.Rounded.LockOpen,
+                                contentDescription = if (isSizeLocked) "Unlock Quick Drop Shelf size" else "Lock Quick Drop Shelf size",
+                                tint = if (isSizeLocked) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                modifier = Modifier.size(13.dp),
+                            )
+                            Text(
+                                text = if (isSizeLocked) "Locked" else "Lock Size",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = if (isSizeLocked) FontWeight.SemiBold else FontWeight.Normal,
+                                color = if (isSizeLocked) {
+                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                            )
+                        }
+                    }
+
+                    if (!isSizeLocked) {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.75f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { cyclePresetHeight() }
+                                .testTag("quick_shelf_resize_cycle_button"),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                            ) {
+                                Icon(
+                                    imageVector = if (liveHeightDp >= 168f) Icons.Rounded.UnfoldLess else Icons.Rounded.UnfoldMore,
+                                    contentDescription = "Resize Quick Drop Shelf",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                                Text(
+                                    text = when {
+                                        liveHeightDp < 92f -> "Expand"
+                                        liveHeightDp < 168f -> "More"
+                                        else -> "Compact"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -521,6 +665,7 @@ fun QuickDropShelf(
                             folderPath = entry.path,
                             label = entry.label,
                             isHome = entry.isHome,
+                            isPinned = entry.isPinned,
                             onClick = { onFolderClick(entry.path) },
                             modifier = Modifier.fillMaxWidth(),
                         )
@@ -528,50 +673,54 @@ fun QuickDropShelf(
                 }
             }
 
-            // Full-Width Draggable Resize Handle Bar
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(24.dp)
-                    .pointerInput(Unit) {
-                        detectTapGestures(
-                            onDoubleTap = { cyclePresetHeight() },
-                        )
-                    }
-                    .pointerInput(density) {
-                        detectVerticalDragGestures(
-                            onDragStart = { isResizing = true },
-                            onVerticalDrag = { change, dragAmountPx ->
-                                change.consume()
-                                val deltaDp = with(density) { dragAmountPx.toDp().value }
-                                liveHeightDp = (liveHeightDp + deltaDp).coerceIn(minHeightDp, maxHeightDp)
-                            },
-                            onDragEnd = {
-                                isResizing = false
-                                onShelfHeightChange(liveHeightDp)
-                            },
-                            onDragCancel = {
-                                isResizing = false
-                                onShelfHeightChange(liveHeightDp)
-                            },
-                        )
-                    }
-                    .testTag("quick_shelf_resize_handle"),
-                contentAlignment = Alignment.Center,
-            ) {
+            // Full-Width Draggable Resize Handle Bar (hidden while size is locked)
+            if (!isSizeLocked) {
                 Box(
                     modifier = Modifier
-                        .width(if (isResizing) 56.dp else 40.dp)
-                        .height(4.dp)
-                        .clip(RoundedCornerShape(2.dp))
-                        .background(
-                            if (isResizing) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
-                            }
-                        ),
-                )
+                        .fillMaxWidth()
+                        .height(24.dp)
+                        .pointerInput(Unit) {
+                            detectTapGestures(
+                                onDoubleTap = { cyclePresetHeight() },
+                            )
+                        }
+                        .pointerInput(density) {
+                            detectVerticalDragGestures(
+                                onDragStart = { isResizing = true },
+                                onVerticalDrag = { change, dragAmountPx ->
+                                    change.consume()
+                                    val deltaDp = with(density) { dragAmountPx.toDp().value }
+                                    liveHeightDp = (liveHeightDp + deltaDp).coerceIn(minHeightDp, maxHeightDp)
+                                },
+                                onDragEnd = {
+                                    isResizing = false
+                                    onShelfHeightChange(liveHeightDp)
+                                },
+                                onDragCancel = {
+                                    isResizing = false
+                                    onShelfHeightChange(liveHeightDp)
+                                },
+                            )
+                        }
+                        .testTag("quick_shelf_resize_handle"),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .width(if (isResizing) 56.dp else 40.dp)
+                            .height(4.dp)
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(
+                                if (isResizing) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
+                                }
+                            ),
+                    )
+                }
+            } else {
+                Spacer(modifier = Modifier.height(6.dp))
             }
         }
     }
@@ -583,6 +732,7 @@ private fun QuickShelfPill(
     folderPath: String,
     label: String,
     isHome: Boolean,
+    isPinned: Boolean = false,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -608,6 +758,7 @@ private fun QuickShelfPill(
         targetValue = when {
             isHovered -> MaterialTheme.colorScheme.primary
             isDragging -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+            isPinned -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.32f)
             else -> MaterialTheme.colorScheme.surface
         },
         label = "shelf_pill_bg",
@@ -616,6 +767,7 @@ private fun QuickShelfPill(
         targetValue = when {
             isHovered -> MaterialTheme.colorScheme.primary
             isDragging -> MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
+            isPinned -> MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
             else -> MaterialTheme.colorScheme.outlineVariant
         },
         label = "shelf_pill_border",
@@ -639,9 +791,18 @@ private fun QuickShelfPill(
             horizontalArrangement = Arrangement.spacedBy(7.dp),
         ) {
             Icon(
-                imageVector = if (isHome) Icons.Rounded.Storage else if (isHovered) Icons.Rounded.FolderOpen else Icons.Rounded.Folder,
+                imageVector = when {
+                    isPinned -> Icons.Rounded.PushPin
+                    isHome -> Icons.Rounded.Storage
+                    isHovered -> Icons.Rounded.FolderOpen
+                    else -> Icons.Rounded.Folder
+                },
                 contentDescription = null,
-                tint = if (isHovered) MaterialTheme.colorScheme.onPrimary else if (isHome) MaterialTheme.colorScheme.primary else FolderAmber,
+                tint = when {
+                    isHovered -> MaterialTheme.colorScheme.onPrimary
+                    isPinned || isHome -> MaterialTheme.colorScheme.primary
+                    else -> FolderAmber
+                },
                 modifier = Modifier.size(18.dp),
             )
             Text(
@@ -662,6 +823,8 @@ fun FolderTreeSidebar(
     rootLabel: String,
     currentDirPath: String,
     folders: List<FileItem>,
+    pinnedFolders: List<FileItem> = emptyList(),
+    pinnedFoldersEnabled: Boolean = true,
     onFolderClick: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -690,6 +853,35 @@ fun FolderTreeSidebar(
                 contentPadding = PaddingValues(10.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
+                if (pinnedFoldersEnabled && pinnedFolders.isNotEmpty()) {
+                    item(key = "sidebar_pinned_header") {
+                        Text(
+                            text = "PINNED",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        )
+                    }
+                    items(pinnedFolders, key = { "sidebar_pin_${it.path}" }) { pinned ->
+                        SidebarFolderItem(
+                            key = "sidebar_target_pin_${pinned.path}",
+                            path = pinned.path,
+                            name = pinned.name,
+                            depth = 0,
+                            isActive = currentDirPath == pinned.path,
+                            isHome = false,
+                            isPinned = true,
+                            onClick = { onFolderClick(pinned.path) },
+                        )
+                    }
+                    item(key = "sidebar_pinned_divider") {
+                        HorizontalDivider(
+                            color = MaterialTheme.colorScheme.outlineVariant,
+                            modifier = Modifier.padding(vertical = 6.dp),
+                        )
+                    }
+                }
                 item(key = "sidebar_root") {
                     SidebarFolderItem(
                         key = "sidebar_target_root",
@@ -727,6 +919,7 @@ private fun SidebarFolderItem(
     depth: Int,
     isActive: Boolean,
     isHome: Boolean,
+    isPinned: Boolean = false,
     onClick: () -> Unit,
 ) {
     val controller = LocalDragDropController.current
@@ -761,11 +954,16 @@ private fun SidebarFolderItem(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Icon(
-                imageVector = if (isHome) Icons.Rounded.Storage else if (isActive || isHovered) Icons.Rounded.FolderOpen else Icons.Rounded.Folder,
+                imageVector = when {
+                    isPinned -> Icons.Rounded.PushPin
+                    isHome -> Icons.Rounded.Storage
+                    isActive || isHovered -> Icons.Rounded.FolderOpen
+                    else -> Icons.Rounded.Folder
+                },
                 contentDescription = null,
                 tint = when {
                     isHovered -> MaterialTheme.colorScheme.onPrimary
-                    isHome -> MaterialTheme.colorScheme.primary
+                    isPinned || isHome -> MaterialTheme.colorScheme.primary
                     else -> FolderAmber
                 },
                 modifier = Modifier.size(18.dp),
