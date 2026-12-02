@@ -17,7 +17,6 @@ enum class UsbFilesystem(
 ) {
     FAT32("FAT32", 0x0C.toByte(), "Max 4 GB file · Universal (Android, TVs, cars, PC)"),
     EXFAT("exFAT", 0x07.toByte(), "No 4 GB limit · Best for Android OTG, Windows & macOS"),
-    NTFS("NTFS", 0x07.toByte(), "No 4 GB limit · Best for Windows PCs & large media"),
 }
 
 enum class UsbFormatMode(val label: String, val description: String) {

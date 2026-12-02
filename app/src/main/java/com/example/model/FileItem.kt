@@ -39,7 +39,6 @@ enum class ViewMode {
 enum class AppTab {
     FILES,
     RECENT,
-    STARRED,
     STORAGE,
 }
 
@@ -154,7 +153,6 @@ data class FileItem(
     val lastModified: Long,
     val type: FileType,
     val childCount: Int = 0,
-    val isStarred: Boolean = false,
     val safTreeUri: String? = null,
     val safDocumentId: String? = null,
 ) {

@@ -105,30 +105,27 @@ class FileRepository(private val context: Context) {
     suspend fun listDirectory(
         directory: File,
         rootDir: File,
-        starredPaths: Set<String>,
         sortOption: SortOption,
     ): List<FileItem> = withContext(Dispatchers.IO) {
         if (!hasAllFilesAccess()) return@withContext emptyList()
         val safeDir = if (isInsideRoot(directory, rootDir) && directory.exists()) directory else rootDir
         val children = safeDir.listFiles()?.filter { !it.name.startsWith(".") } ?: emptyList()
-        val mapped = children.map { file -> file.toFileItem(rootDir, starredPaths) }
+        val mapped = children.map { file -> file.toFileItem(rootDir) }
         sortItems(mapped, sortOption)
     }
 
     suspend fun listTopFolders(
         rootDir: File,
-        starredPaths: Set<String>,
     ): List<FileItem> = withContext(Dispatchers.IO) {
         if (!hasAllFilesAccess()) return@withContext emptyList()
         rootDir.listFiles()
             ?.filter { it.isDirectory && !it.name.startsWith(".") && it.name != "Android" && it.name != "System Volume Information" }
             ?.sortedBy { it.name.lowercase(Locale.ROOT) }
-            ?.map { it.toFileItem(rootDir, starredPaths) }
+            ?.map { it.toFileItem(rootDir) }
             ?: emptyList()
     }
 
     suspend fun listRecentFiles(
-        starredPaths: Set<String>,
         maxFiles: Int = 80,
     ): List<FileItem> = withContext(Dispatchers.IO) {
         if (!hasAllFilesAccess()) return@withContext emptyList()
@@ -139,7 +136,7 @@ class FileRepository(private val context: Context) {
                 if (child.isDirectory) {
                     walk(child, rootDir, depth + 1)
                 } else {
-                    collected.add(child.toFileItem(rootDir, starredPaths))
+                    collected.add(child.toFileItem(rootDir))
                 }
             }
         }
@@ -149,24 +146,9 @@ class FileRepository(private val context: Context) {
         collected.sortedByDescending { it.lastModified }.take(maxFiles)
     }
 
-    suspend fun listStarredItems(starredPaths: Set<String>): List<FileItem> = withContext(Dispatchers.IO) {
-        if (!hasAllFilesAccess()) return@withContext emptyList()
-        val roots = allowedDriveRoots()
-        starredPaths.mapNotNull { path ->
-            val file = File(path)
-            val matchingRoot = roots.firstOrNull { isInsideRoot(file, it) }
-            if (file.exists() && matchingRoot != null) {
-                file.toFileItem(matchingRoot, starredPaths)
-            } else {
-                null
-            }
-        }.sortedWith(compareByDescending<FileItem> { it.isDirectory }.thenBy { it.name.lowercase(Locale.ROOT) })
-    }
-
     suspend fun searchDirectory(
         rootDir: File,
         query: String,
-        starredPaths: Set<String>,
         sortOption: SortOption,
         maxDepth: Int = 4,
         maxResults: Int = 120,
@@ -181,7 +163,7 @@ class FileRepository(private val context: Context) {
             dir.listFiles()?.filter { !it.name.startsWith(".") && it.name != "Android" && it.name != "System Volume Information" }?.forEach { child ->
                 if (matches.size >= maxResults) return@forEach
                 if (child.name.lowercase(Locale.ROOT).contains(trimmed)) {
-                    matches.add(child.toFileItem(rootDir, starredPaths))
+                    matches.add(child.toFileItem(rootDir))
                 }
                 if (child.isDirectory) walk(child, depth + 1)
             }
@@ -713,7 +695,46 @@ class FileRepository(private val context: Context) {
         }
     }
 
+    suspend fun deleteFilesPermanently(files: List<File>): Result<Int> = withContext(Dispatchers.IO) {
+        runCatching {
+            require(hasAllFilesAccess()) { "Storage access is required." }
+            var deletedCount = 0
+            for (file in files) {
+                if (!file.exists() || !isInsideAllowedStorage(file)) continue
+                val ok = if (file.isDirectory) file.deleteRecursively() else file.delete()
+                if (ok) deletedCount++
+            }
+            deletedCount
+        }
+    }
+
+    suspend fun purgeExpiredTrash(retentionDays: Int = TRASH_RETENTION_DAYS): Int = withContext(Dispatchers.IO) {
+        val loaded = loadTrashIndex()
+        if (loaded.isEmpty()) return@withContext 0
+        val now = System.currentTimeMillis()
+        val maxAgeMs = retentionDays * MILLIS_PER_DAY
+        val kept = mutableListOf<TrashEntry>()
+        var purgedCount = 0
+
+        for (entry in loaded) {
+            val trashedFile = File(entry.trashPath)
+            if (!trashedFile.exists()) continue
+            val isExpired = entry.deletedAt > 0L && (now - entry.deletedAt) >= maxAgeMs
+            if (isExpired) {
+                if (trashedFile.isDirectory) trashedFile.deleteRecursively() else trashedFile.delete()
+                purgedCount++
+            } else {
+                kept.add(entry)
+            }
+        }
+        if (kept.size != loaded.size) {
+            saveTrashIndex(kept)
+        }
+        purgedCount
+    }
+
     suspend fun listTrash(): List<TrashEntry> = withContext(Dispatchers.IO) {
+        purgeExpiredTrash()
         val loaded = loadTrashIndex().filter { File(it.trashPath).exists() }
         saveTrashIndex(loaded)
         loaded
@@ -913,7 +934,7 @@ class FileRepository(private val context: Context) {
         }
     }
 
-    private fun File.toFileItem(rootDir: File, starredPaths: Set<String>): FileItem {
+    private fun File.toFileItem(rootDir: File): FileItem {
         val canonical = runCatching { canonicalPath }.getOrDefault(absolutePath)
         val isDir = isDirectory
         val children = if (isDir) listFiles()?.count { !it.name.startsWith(".") } ?: 0 else 0
@@ -926,7 +947,6 @@ class FileRepository(private val context: Context) {
             lastModified = lastModified(),
             type = classifyFileType(this),
             childCount = children,
-            isStarred = canonical in starredPaths,
         )
     }
 
@@ -1012,5 +1032,10 @@ class FileRepository(private val context: Context) {
             ).joinToString("\t")
         }
         trashIndexFile.writeText(text)
+    }
+
+    companion object {
+        const val TRASH_RETENTION_DAYS = 30
+        const val MILLIS_PER_DAY = 86_400_000L
     }
 }

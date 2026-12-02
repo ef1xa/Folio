@@ -38,7 +38,6 @@ import androidx.compose.material.icons.automirrored.rounded.ViewList
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.PieChart
-import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CleaningServices
@@ -55,7 +54,6 @@ import androidx.compose.material.icons.rounded.PieChart
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SelectAll
-import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.Usb
 import androidx.compose.material.icons.rounded.ViewCarousel
 import androidx.compose.material3.AlertDialog
@@ -115,6 +113,7 @@ import com.example.ui.components.CompressArchiveDialog
 import com.example.ui.components.CreateActionSheet
 import com.example.ui.components.CreateFolderDialog
 import com.example.ui.components.CreateTextFileDialog
+import com.example.ui.components.DeleteConfirmationDialog
 import com.example.ui.components.DropActionDialog
 import com.example.ui.components.FileConflictDialog
 import com.example.ui.components.FileOptionsSheet
@@ -126,9 +125,9 @@ import com.example.ui.dragdrop.DragDropOverlay
 import com.example.ui.dragdrop.DropTarget
 import com.example.ui.dragdrop.LocalDragDropController
 import com.example.ui.dragdrop.rememberDragDropController
+import com.example.ui.screens.AppLogsScreen
 import com.example.ui.screens.FilesBrowserTab
 import com.example.ui.screens.RecentFilesTab
-import com.example.ui.screens.StarredItemsTab
 import com.example.ui.screens.StorageAndTrashTab
 import com.example.ui.screens.UsbPartitionManagerScreen
 import com.example.ui.viewer.FileViewerScreen
@@ -176,6 +175,7 @@ fun FolioApp(
     var pendingExportItem by remember { mutableStateOf<FileItem?>(null) }
     var pendingInstallApkItem by remember { mutableStateOf<FileItem?>(null) }
     var compressDialogItems by remember { mutableStateOf<List<FileItem>?>(null) }
+    var pendingDeleteItems by remember { mutableStateOf<List<FileItem>?>(null) }
     var showSortMenu by remember { mutableStateOf(false) }
     var showUsbOptionsMenu by remember { mutableStateOf(false) }
 
@@ -345,6 +345,17 @@ fun FolioApp(
         }
     }
 
+    fun shareAppLogReport(reportText: String) {
+        runCatching {
+            val intent = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_SUBJECT, "Folio App Log")
+                putExtra(Intent.EXTRA_TEXT, reportText)
+            }
+            context.startActivity(Intent.createChooser(intent, "Share Folio App Log"))
+        }
+    }
+
     fun exportFile(item: FileItem) {
         if (item.isDirectory) return
         pendingExportItem = item
@@ -403,8 +414,7 @@ fun FolioApp(
             DropTarget.MoveUpDock -> viewModel.moveItemsToParent(items)
             DropTarget.CutDock -> viewModel.stageClipboard(items, ClipboardMode.CUT)
             DropTarget.CopyDock -> viewModel.stageClipboard(items, ClipboardMode.COPY)
-            DropTarget.StarDock -> viewModel.toggleStarItems(items)
-            DropTarget.TrashDock -> viewModel.moveItemsToTrash(items)
+            DropTarget.TrashDock -> pendingDeleteItems = items
         }
     }
 
@@ -424,7 +434,7 @@ fun FolioApp(
 
     // Back navigation hierarchy
     BackHandler(
-        enabled = state.viewingFile == null && !state.showPartitionManager &&
+        enabled = state.viewingFile == null && !state.showPartitionManager && !state.showAppLogs &&
             (state.isMultiSelectMode || state.isSearchActive || state.canNavigateUp || state.currentTab != AppTab.FILES),
     ) {
         when {
@@ -439,7 +449,6 @@ fun FolioApp(
         listOf(
             NavDestination(AppTab.FILES, R.string.nav_files, Icons.Rounded.Folder, Icons.Outlined.Folder),
             NavDestination(AppTab.RECENT, R.string.nav_recent, Icons.Rounded.History, Icons.Outlined.History),
-            NavDestination(AppTab.STARRED, R.string.nav_starred, Icons.Rounded.Star, Icons.Outlined.StarOutline),
             NavDestination(AppTab.STORAGE, R.string.nav_storage, Icons.Rounded.PieChart, Icons.Outlined.PieChart),
         )
     }
@@ -516,10 +525,10 @@ fun FolioApp(
                                         ) {
                                             Icon(Icons.Rounded.FolderZip, contentDescription = "Compress selected")
                                         }
-                                        IconButton(onClick = { viewModel.moveItemsToTrash(selectedItems) }) {
+                                        IconButton(onClick = { pendingDeleteItems = selectedItems }) {
                                             Icon(
                                                 Icons.Rounded.DeleteOutline,
-                                                contentDescription = "Trash selected",
+                                                contentDescription = "Delete selected",
                                                 tint = MaterialTheme.colorScheme.error,
                                             )
                                         }
@@ -575,7 +584,6 @@ fun FolioApp(
                                                 if (it.isRoot) stringResource(R.string.app_name) else it.name
                                             } ?: stringResource(R.string.app_name)
                                             AppTab.RECENT -> stringResource(R.string.nav_recent)
-                                            AppTab.STARRED -> stringResource(R.string.nav_starred)
                                             AppTab.STORAGE -> stringResource(R.string.nav_storage)
                                         }
                                         Text(
@@ -779,26 +787,23 @@ fun FolioApp(
                                 onDropComplete = ::handleDrop,
                                 modifier = bodyModifier,
                             )
-                            AppTab.STARRED -> StarredItemsTab(
-                                items = state.starredItems,
-                                onOpenItem = viewModel::openItem,
-                                onOpenOptions = { optionsSheetItem = it },
-                                onDropComplete = ::handleDrop,
-                                modifier = bodyModifier,
-                            )
                             AppTab.STORAGE -> StorageAndTrashTab(
                                 totalBytes = state.storageTotalBytes,
                                 breakdown = state.storageBreakdown,
                                 hasAllFilesAccess = state.hasAllFilesAccess,
                                 drives = state.drives,
                                 trashEntries = state.trashEntries,
+                                recycleBinEnabled = state.recycleBinEnabled,
+                                appLoggingEnabled = state.appLoggingEnabled,
+                                appLogCount = state.appLogEntries.size,
                                 onRequestAllFilesAccess = ::requestAllFilesAccess,
                                 onRefreshDrives = { viewModel.refreshDrives(notify = true) },
                                 onOpenDrive = viewModel::selectDrive,
                                 onFormatDrive = { viewModel.openPartitionManager() },
                                 onOpenPartitionManager = viewModel::openPartitionManager,
-                                onReadUsbLog = viewModel::getUsbDiagnosticLog,
-                                onOpenSystemStorageSettings = ::openSystemStorageSettings,
+                                onToggleRecycleBin = viewModel::setRecycleBinEnabled,
+                                onToggleAppLogging = viewModel::setAppLoggingEnabled,
+                                onOpenAppLogs = viewModel::openAppLogs,
                                 onRestoreTrash = viewModel::restoreTrashEntry,
                                 onDeleteForever = viewModel::deleteTrashEntryPermanently,
                                 onEmptyTrash = viewModel::emptyTrash,
@@ -828,19 +833,18 @@ fun FolioApp(
                         repository = viewModel.repository,
                         onBack = viewModel::closeViewer,
                         onSwitchImage = viewModel::switchViewerFile,
-                        onToggleStar = { viewModel.toggleStarItems(listOf(it)) },
                         onInstallApk = ::installApk,
                         onExtractHere = { viewModel.extractArchive(it, extractToSubfolder = false) },
                         onExtractToFolder = { viewModel.extractArchive(it, extractToSubfolder = true) },
                         onPrint = { viewModel.printFile(context, it) },
                         onShare = ::shareFile,
                         onExport = ::exportFile,
-                        onDelete = { viewModel.moveItemsToTrash(listOf(it)) },
+                        onDelete = { pendingDeleteItems = listOf(it) },
                         onFileModified = viewModel::onViewerFileModified,
                     )
                 }
             }
-            // Full-Screen USB Partition & Format Manager (MBR/GPT · FAT32/exFAT/NTFS · Quick/Full Format)
+            // Full-Screen USB Partition & Format Manager (MBR/GPT · FAT32 & exFAT · Quick Format)
             AnimatedVisibility(
                 visible = state.showPartitionManager,
                 enter = slideInVertically(initialOffsetY = { it / 6 }) + fadeIn(),
@@ -861,6 +865,22 @@ fun FolioApp(
                     onCancelFormat = viewModel::cancelUsbFormat,
                     onDismissCompleted = viewModel::dismissUsbFormatSummary,
                     onDismissError = viewModel::dismissUsbPartitionError,
+                )
+            }
+            // Full-Screen Whole-App Logs Viewer & Toggle
+            AnimatedVisibility(
+                visible = state.showAppLogs,
+                enter = slideInVertically(initialOffsetY = { it / 6 }) + fadeIn(),
+                exit = slideOutVertically(targetOffsetY = { it / 6 }) + fadeOut(),
+            ) {
+                AppLogsScreen(
+                    loggingEnabled = state.appLoggingEnabled,
+                    entries = state.appLogEntries,
+                    onToggleLogging = viewModel::setAppLoggingEnabled,
+                    onClearLogs = viewModel::clearAppLogs,
+                    onBuildLogReport = viewModel::buildFullAppLogReport,
+                    onShareLogReport = ::shareAppLogReport,
+                    onClose = viewModel::closeAppLogs,
                 )
             }
         }
@@ -900,6 +920,7 @@ fun FolioApp(
     optionsSheetItem?.let { item ->
         FileOptionsSheet(
             item = item,
+            recycleBinEnabled = state.recycleBinEnabled,
             onDismiss = { optionsSheetItem = null },
             onOpen = { viewModel.openItem(item) },
             onMoveTo = { transferRequest = PendingTransferRequest(listOf(item), FileTransferOperation.MOVE) },
@@ -907,7 +928,6 @@ fun FolioApp(
             onCutTo = { viewModel.stageClipboard(listOf(item), ClipboardMode.CUT) },
             onRename = { renameDialogItem = item },
             onDuplicate = { viewModel.duplicateItem(item) },
-            onToggleStar = { viewModel.toggleStarItems(listOf(item)) },
             onInstallApk = { installApk(item) },
             onExtractHere = { viewModel.extractArchive(item, extractToSubfolder = false) },
             onExtractToFolder = { viewModel.extractArchive(item, extractToSubfolder = true) },
@@ -915,7 +935,16 @@ fun FolioApp(
             onPrint = { viewModel.printFile(context, item) },
             onShare = { shareFile(item) },
             onExport = { exportFile(item) },
-            onDelete = { viewModel.moveItemsToTrash(listOf(item)) },
+            onDelete = { pendingDeleteItems = listOf(item) },
+        )
+    }
+
+    pendingDeleteItems?.let { itemsToDelete ->
+        DeleteConfirmationDialog(
+            items = itemsToDelete,
+            recycleBinEnabled = state.recycleBinEnabled,
+            onConfirm = { viewModel.deleteItems(itemsToDelete) },
+            onDismiss = { pendingDeleteItems = null },
         )
     }
 

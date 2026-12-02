@@ -6,7 +6,6 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
-import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.model.SortOption
 import com.example.model.ViewMode
@@ -16,23 +15,25 @@ import kotlinx.coroutines.flow.map
 private val Context.folioDataStore: DataStore<Preferences> by preferencesDataStore(name = "folio_prefs")
 
 data class UserPrefsState(
-    val starredPaths: Set<String> = emptySet(),
     val recentPaths: List<String> = emptyList(),
     val viewMode: ViewMode = ViewMode.LIST,
     val sortOption: SortOption = SortOption.NAME_ASC,
     val showDragTip: Boolean = true,
     val showQuickShelf: Boolean = true,
+    val appLoggingEnabled: Boolean = false,
+    val recycleBinEnabled: Boolean = true,
 )
 
 class WorkspacePreferences(private val context: Context) {
 
     private object Keys {
-        val STARRED = stringSetPreferencesKey("starred_paths")
         val RECENT = stringPreferencesKey("recent_paths_joined")
         val VIEW_MODE = stringPreferencesKey("view_mode")
         val SORT_OPTION = stringPreferencesKey("sort_option")
         val SHOW_DRAG_TIP = booleanPreferencesKey("show_drag_tip")
         val SHOW_QUICK_SHELF = booleanPreferencesKey("show_quick_shelf")
+        val APP_LOGGING_ENABLED = booleanPreferencesKey("app_logging_enabled")
+        val RECYCLE_BIN_ENABLED = booleanPreferencesKey("recycle_bin_enabled")
     }
 
     val prefsFlow: Flow<UserPrefsState> = context.folioDataStore.data.map { prefs ->
@@ -48,32 +49,20 @@ class WorkspacePreferences(private val context: Context) {
             ?: emptyList()
 
         UserPrefsState(
-            starredPaths = prefs[Keys.STARRED] ?: emptySet(),
             recentPaths = recents,
             viewMode = viewMode,
             sortOption = sortOption,
             showDragTip = prefs[Keys.SHOW_DRAG_TIP] ?: true,
             showQuickShelf = prefs[Keys.SHOW_QUICK_SHELF] ?: true,
+            appLoggingEnabled = prefs[Keys.APP_LOGGING_ENABLED] ?: false,
+            recycleBinEnabled = prefs[Keys.RECYCLE_BIN_ENABLED] ?: true,
         )
-    }
-
-    suspend fun setStarred(paths: Collection<String>, starred: Boolean) {
-        context.folioDataStore.edit { prefs ->
-            val current = prefs[Keys.STARRED]?.toMutableSet() ?: mutableSetOf()
-            if (starred) current.addAll(paths) else current.removeAll(paths.toSet())
-            prefs[Keys.STARRED] = current
-        }
     }
 
     suspend fun remapPaths(remappings: List<Pair<String, String>>) {
         if (remappings.isEmpty()) return
         context.folioDataStore.edit { prefs ->
             val map = remappings.toMap()
-            val updatedStars = (prefs[Keys.STARRED] ?: emptySet()).map { old ->
-                remapSinglePath(old, map)
-            }.toSet()
-            prefs[Keys.STARRED] = updatedStars
-
             val updatedRecents = (prefs[Keys.RECENT]?.split("\n")?.filter { it.isNotBlank() } ?: emptyList())
                 .map { old -> remapSinglePath(old, map) }
                 .distinct()
@@ -115,5 +104,13 @@ class WorkspacePreferences(private val context: Context) {
 
     suspend fun setShowQuickShelf(show: Boolean) {
         context.folioDataStore.edit { it[Keys.SHOW_QUICK_SHELF] = show }
+    }
+
+    suspend fun setAppLoggingEnabled(enabled: Boolean) {
+        context.folioDataStore.edit { it[Keys.APP_LOGGING_ENABLED] = enabled }
+    }
+
+    suspend fun setRecycleBinEnabled(enabled: Boolean) {
+        context.folioDataStore.edit { it[Keys.RECYCLE_BIN_ENABLED] = enabled }
     }
 }

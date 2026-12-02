@@ -144,19 +144,17 @@ class SafUsbRepository(private val context: Context) {
     suspend fun listDirectory(
         treeUri: Uri,
         parentDocUriString: String,
-        starredPaths: Set<String>,
         sortOption: SortOption,
     ): List<FileItem> = withContext(Dispatchers.IO) {
         val parentDocId = extractDocId(parentDocUriString, treeUri)
         val children = queryChildren(treeUri, parentDocId)
             .filter { !it.name.startsWith(".") }
-        val items = children.map { it.toFileItem(treeUri, starredPaths) }
+        val items = children.map { it.toFileItem(treeUri) }
         sortItems(items, sortOption)
     }
 
     suspend fun listTopFolders(
         treeUri: Uri,
-        starredPaths: Set<String>,
     ): List<FileItem> = withContext(Dispatchers.IO) {
         val rootId = rootDocId(treeUri)
         queryChildren(treeUri, rootId)
@@ -168,13 +166,12 @@ class SafUsbRepository(private val context: Context) {
                     it.name != "LOST.DIR"
             }
             .sortedBy { it.name.lowercase(Locale.ROOT) }
-            .map { it.toFileItem(treeUri, starredPaths) }
+            .map { it.toFileItem(treeUri) }
     }
 
     suspend fun searchDirectory(
         treeUri: Uri,
         query: String,
-        starredPaths: Set<String>,
         sortOption: SortOption,
         maxDepth: Int = 3,
         maxResults: Int = 100,
@@ -190,7 +187,7 @@ class SafUsbRepository(private val context: Context) {
             for (child in children) {
                 if (matches.size >= maxResults) break
                 if (child.name.lowercase(Locale.ROOT).contains(trimmed)) {
-                    matches.add(child.toFileItem(treeUri, starredPaths))
+                    matches.add(child.toFileItem(treeUri))
                 }
                 if (child.isDirectory) walk(child.docId, depth + 1)
             }
@@ -802,7 +799,7 @@ class SafUsbRepository(private val context: Context) {
         return results
     }
 
-    private fun SafChild.toFileItem(treeUri: Uri, starredPaths: Set<String>): FileItem {
+    private fun SafChild.toFileItem(treeUri: Uri): FileItem {
         val uriStr = uri.toString()
         val rel = docId.substringAfter(':', name)
         val type = if (isDirectory) FileType.FOLDER else classifyExtension(name.substringAfterLast('.', ""))
@@ -815,7 +812,6 @@ class SafUsbRepository(private val context: Context) {
             lastModified = lastModified,
             type = type,
             childCount = 0,
-            isStarred = uriStr in starredPaths,
             safTreeUri = treeUri.toString(),
             safDocumentId = docId,
         )

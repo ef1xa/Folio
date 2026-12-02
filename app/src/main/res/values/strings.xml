@@ -2,18 +2,16 @@
     <string name="app_name">Folio</string>
     <string name="nav_files">Files</string>
     <string name="nav_recent">Recent</string>
-    <string name="nav_starred">Starred</string>
     <string name="nav_storage">Storage</string>
 
     <string name="internal_storage_label">Internal Storage</string>
     <string name="usb_drives_title">USB &amp; External Drives</string>
     <string name="search_placeholder">Search files &amp; folders…</string>
-    <string name="drag_tip_banner">Drag any handle or long-press an item to Move, Copy, Cut, Star, or Trash</string>
+    <string name="drag_tip_banner">Drag any handle or long-press an item to Move, Copy, Cut, or Trash</string>
     <string name="drop_into_folder">Drop into %1$s</string>
     <string name="drop_move_up">Parent</string>
     <string name="drop_cut_dock">Cut</string>
     <string name="drop_copy_dock">Copy</string>
-    <string name="drop_star_toggle">Star</string>
     <string name="drop_move_trash">Trash</string>
     <string name="drop_to_parent_breadcrumb">Drop here</string>
 
@@ -40,12 +38,11 @@
     <string name="archive_compress_title">Pack Archive</string>
     <string name="action_share">Share</string>
     <string name="action_export">Export Copy</string>
-    <string name="action_star">Star</string>
-    <string name="action_unstar">Remove Star</string>
-    <string name="action_delete">Move to Trash</string>
+    <string name="action_delete">Delete</string>
+    <string name="action_move_to_recycle_bin">Move to Recycle Bin</string>
     <string name="action_restore">Restore</string>
     <string name="action_delete_forever">Delete Forever</string>
-    <string name="action_empty_trash">Empty Trash</string>
+    <string name="action_empty_trash">Empty Recycle Bin</string>
     <string name="action_undo">Undo</string>
     <string name="action_cancel">Cancel</string>
     <string name="action_create">Create</string>
@@ -72,13 +69,17 @@
     <string name="empty_folder_subtitle">Create a new folder, write a document, paste files, or import content here.</string>
     <string name="empty_recent_title">No matching files</string>
     <string name="empty_recent_subtitle">Try clearing your filter or enable Internal Storage access.</string>
-    <string name="empty_starred_title">No starred items yet</string>
-    <string name="empty_starred_subtitle">Drag a file onto the Star dock or tap the star icon to pin quick favorites here.</string>
-    <string name="empty_trash_title">Trash is spotless</string>
-    <string name="empty_trash_subtitle">Deleted files rest here safely until you restore or clear them.</string>
+    <string name="empty_trash_title">Recycle Bin is empty</string>
+    <string name="empty_trash_subtitle">Deleted files rest here for 30 days before being automatically removed.</string>
 
     <string name="storage_overview_title">Internal Storage</string>
     <string name="trash_section_title">Recycle Bin</string>
+    <string name="recycle_bin_toggle_title">Keep Deleted Files in Recycle Bin</string>
+    <string name="recycle_bin_toggle_subtitle_on">Deleted files are kept for 30 days, then automatically deleted forever.</string>
+    <string name="recycle_bin_toggle_subtitle_off">Recycle Bin is off. Deleted files will be permanently erased right away.</string>
+    <string name="app_logging_title">App Logging</string>
+    <string name="app_logging_subtitle">Record activity, file transfers, archives, USB events &amp; errors across the entire app</string>
+    <string name="action_view_app_logs">View Logs</string>
     <string name="quick_folders_label">Quick Drop Shelf</string>
     <string name="viewer_page_indicator">Page %1$d of %2$d</string>
     <string name="viewer_unsaved_changes">Unsaved edits</string>

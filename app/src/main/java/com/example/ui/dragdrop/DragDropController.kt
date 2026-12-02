@@ -30,7 +30,6 @@ import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ContentCut
 import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.StarOutline
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -92,11 +91,6 @@ sealed interface DropTarget {
 
     data object CopyDock : DropTarget {
         override val key: String = "dock_copy"
-        override val priority: Int = 3
-    }
-
-    data object StarDock : DropTarget {
-        override val key: String = "dock_star"
         override val priority: Int = 3
     }
 
@@ -313,16 +307,6 @@ fun DragDropOverlay(
                     )
                     DockZoneTile(
                         controller = controller,
-                        target = DropTarget.StarDock,
-                        icon = Icons.Rounded.StarOutline,
-                        label = stringResource(R.string.drop_star_toggle),
-                        accentColor = MaterialTheme.colorScheme.secondary,
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("drop_zone_star"),
-                    )
-                    DockZoneTile(
-                        controller = controller,
                         target = DropTarget.TrashDock,
                         icon = Icons.Rounded.DeleteOutline,
                         label = stringResource(R.string.drop_move_trash),
@@ -362,7 +346,6 @@ fun DragDropOverlay(
                         width = 2.dp,
                         color = when (hovered) {
                             is DropTarget.TrashDock -> MaterialTheme.colorScheme.error
-                            is DropTarget.StarDock -> MaterialTheme.colorScheme.secondary
                             null -> MaterialTheme.colorScheme.primary
                             else -> MaterialTheme.colorScheme.primary
                         },
@@ -423,13 +406,12 @@ fun DragDropOverlay(
                                 DropTarget.MoveUpDock -> "Move to Parent Folder"
                                 DropTarget.CutDock -> "Cut to Clipboard"
                                 DropTarget.CopyDock -> "Copy to Clipboard"
-                                DropTarget.StarDock -> "Toggle Star"
                                 DropTarget.TrashDock -> "Move to Trash"
                             }
                             val hintColor = when (hovered) {
                                 DropTarget.TrashDock -> MaterialTheme.colorScheme.error
                                 DropTarget.CopyDock -> MaterialTheme.colorScheme.tertiary
-                                DropTarget.CutDock, DropTarget.StarDock -> MaterialTheme.colorScheme.secondary
+                                DropTarget.CutDock -> MaterialTheme.colorScheme.secondary
                                 else -> MaterialTheme.colorScheme.primary
                             }
                             Text(

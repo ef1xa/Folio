@@ -21,13 +21,8 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.CleaningServices
-import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteForever
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DeleteSweep
@@ -35,10 +30,9 @@ import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.RestoreFromTrash
-import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material.icons.rounded.StarOutline
 import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.Usb
 import androidx.compose.material3.AlertDialog
@@ -55,6 +49,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -69,17 +64,14 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.data.FileRepository
 import com.example.model.FileItem
 import com.example.model.FileType
 import com.example.model.StorageCategoryStats
@@ -171,111 +163,62 @@ fun RecentFilesTab(
 }
 
 @Composable
-fun StarredItemsTab(
-    items: List<FileItem>,
-    onOpenItem: (FileItem) -> Unit,
-    onOpenOptions: (FileItem) -> Unit,
-    onDropComplete: (List<FileItem>, DropTarget) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    if (items.isEmpty()) {
-        CenteredEmptyMessage(
-            icon = Icons.Rounded.StarOutline,
-            title = stringResource(R.string.empty_starred_title),
-            subtitle = stringResource(R.string.empty_starred_subtitle),
-            modifier = modifier.fillMaxSize(),
-        )
-    } else {
-        LazyColumn(
-            modifier = modifier
-                .fillMaxSize()
-                .testTag("starred_items_list"),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 100.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            items(items, key = { it.path }) { item ->
-                DraggableFileListRow(
-                    item = item,
-                    isSelected = false,
-                    isMultiSelectMode = false,
-                    dragBatchProvider = { listOf(item) },
-                    onClick = { onOpenItem(item) },
-                    onToggleSelect = {},
-                    onMoreClick = { onOpenOptions(item) },
-                    onDropComplete = onDropComplete,
-                    selectionEnabled = false,
-                )
-            }
-        }
-    }
-}
-
-@Composable
 fun StorageAndTrashTab(
     totalBytes: Long,
     breakdown: List<StorageCategoryStats>,
     hasAllFilesAccess: Boolean,
     drives: List<StorageDrive>,
     trashEntries: List<TrashEntry>,
+    recycleBinEnabled: Boolean,
+    appLoggingEnabled: Boolean,
+    appLogCount: Int,
     onRequestAllFilesAccess: () -> Unit,
     onRefreshDrives: () -> Unit,
     onOpenDrive: (StorageDrive) -> Unit,
     onFormatDrive: (StorageDrive) -> Unit,
     onOpenPartitionManager: () -> Unit,
-    onReadUsbLog: () -> String,
-    onOpenSystemStorageSettings: () -> Unit,
+    onToggleRecycleBin: (Boolean) -> Unit,
+    onToggleAppLogging: (Boolean) -> Unit,
+    onOpenAppLogs: () -> Unit,
     onRestoreTrash: (TrashEntry) -> Unit,
     onDeleteForever: (TrashEntry) -> Unit,
     onEmptyTrash: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var confirmEmptyTrash by remember { mutableStateOf(false) }
-    var usbLogText by remember { mutableStateOf<String?>(null) }
-    val clipboardManager = LocalClipboardManager.current
+    var pendingPurgeEntry by remember { mutableStateOf<TrashEntry?>(null) }
     val usbDrives = remember(drives) { drives.filter { it.isRemovable } }
 
-    usbLogText?.let { logText ->
+    pendingPurgeEntry?.let { entry ->
         AlertDialog(
-            onDismissRequest = { usbLogText = null },
-            title = { Text("USB Drive Diagnostic Log") },
+            onDismissRequest = { pendingPurgeEntry = null },
+            icon = {
+                Icon(
+                    imageVector = Icons.Rounded.DeleteForever,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.size(28.dp),
+                )
+            },
+            title = { Text(stringResource(R.string.action_delete_forever)) },
             text = {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .verticalScroll(rememberScrollState()),
-                ) {
-                    SelectionContainer {
-                        Text(
-                            text = logText,
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 11.sp,
-                            lineHeight = 15.sp,
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
-                    }
-                }
+                Text("Permanently delete \"${entry.displayName}\" from the Recycle Bin? This cannot be undone.")
             },
             confirmButton = {
                 Button(
                     onClick = {
-                        clipboardManager.setText(AnnotatedString(logText))
-                        usbLogText = null
+                        pendingPurgeEntry = null
+                        onDeleteForever(entry)
                     },
-                    modifier = Modifier.testTag("copy_usb_log_button"),
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                    modifier = Modifier.testTag("confirm_purge_trash_item"),
                 ) {
-                    Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Copy Log")
+                    Text(stringResource(R.string.action_delete_forever))
                 }
             },
             dismissButton = {
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    TextButton(onClick = { usbLogText = onReadUsbLog() }) {
-                        Text("Refresh")
-                    }
-                    TextButton(onClick = { usbLogText = null }) {
-                        Text("Close")
-                    }
+                TextButton(onClick = { pendingPurgeEntry = null }) {
+                    Text(stringResource(R.string.action_cancel))
                 }
             },
         )
@@ -285,7 +228,7 @@ fun StorageAndTrashTab(
         AlertDialog(
             onDismissRequest = { confirmEmptyTrash = false },
             title = { Text(stringResource(R.string.action_empty_trash)) },
-            text = { Text("Permanently remove all ${trashEntries.size} item(s) in Trash? This cannot be undone.") },
+            text = { Text("Permanently remove all ${trashEntries.size} item(s) in the Recycle Bin? This cannot be undone.") },
             confirmButton = {
                 Button(
                     onClick = {
@@ -531,23 +474,13 @@ fun StorageAndTrashTab(
                                 style = MaterialTheme.typography.titleMedium,
                             )
                         }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            TextButton(
-                                onClick = { usbLogText = onReadUsbLog() },
-                                modifier = Modifier.testTag("usb_diagnostic_log_button"),
-                            ) {
-                                Icon(Icons.Rounded.BugReport, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text("USB Log")
-                            }
-                            TextButton(
-                                onClick = onRefreshDrives,
-                                modifier = Modifier.testTag("refresh_usb_drives_button"),
-                            ) {
-                                Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text(stringResource(R.string.action_refresh_drives))
-                            }
+                        TextButton(
+                            onClick = onRefreshDrives,
+                            modifier = Modifier.testTag("refresh_usb_drives_button"),
+                        ) {
+                            Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(stringResource(R.string.action_refresh_drives))
                         }
                     }
 
@@ -687,7 +620,7 @@ fun StorageAndTrashTab(
                         )
                     }
 
-                    // Dedicated separate Partition & Format Manager section (also works for raw/NTFS unmounted USB drives)
+                    // Dedicated separate Partition & Format Manager section
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -699,7 +632,7 @@ fun StorageAndTrashTab(
                                 style = MaterialTheme.typography.labelLarge,
                             )
                             Text(
-                                text = "Quick Format · FAT32, exFAT & NTFS partitions",
+                                text = "Quick Format · FAT32 & exFAT partitions",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -714,6 +647,80 @@ fun StorageAndTrashTab(
                             Icon(Icons.Rounded.CleaningServices, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(stringResource(R.string.action_partition_format))
+                        }
+                    }
+                }
+            }
+        }
+
+        // Whole-App Logging Option Card
+        item(key = "app_logging_card") {
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier
+                    .widthIn(max = 640.dp)
+                    .fillMaxWidth()
+                    .testTag("app_logging_card"),
+            ) {
+                Column(
+                    modifier = Modifier.padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.ReceiptLong,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(R.string.app_logging_title),
+                                style = MaterialTheme.typography.titleMedium,
+                            )
+                            Text(
+                                text = stringResource(R.string.app_logging_subtitle),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Switch(
+                            checked = appLoggingEnabled,
+                            onCheckedChange = onToggleAppLogging,
+                            modifier = Modifier.testTag("storage_app_logging_switch"),
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = if (appLoggingEnabled) {
+                                "Recording · $appLogCount event(s)"
+                            } else {
+                                "Off · $appLogCount saved event(s)"
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (appLoggingEnabled) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                        )
+                        FilledTonalButton(
+                            onClick = onOpenAppLogs,
+                            modifier = Modifier.testTag("open_app_logs_button"),
+                        ) {
+                            Icon(Icons.Rounded.ReceiptLong, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(stringResource(R.string.action_view_app_logs))
                         }
                     }
                 }
@@ -766,6 +773,53 @@ fun StorageAndTrashTab(
             }
         }
 
+        // Recycle Bin On/Off Toggle & 30-Day Retention Card
+        item(key = "recycle_bin_toggle_card") {
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier
+                    .widthIn(max = 640.dp)
+                    .fillMaxWidth()
+                    .testTag("recycle_bin_toggle_card"),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.recycle_bin_toggle_title),
+                            style = MaterialTheme.typography.titleSmall,
+                        )
+                        Text(
+                            text = stringResource(
+                                if (recycleBinEnabled) {
+                                    R.string.recycle_bin_toggle_subtitle_on
+                                } else {
+                                    R.string.recycle_bin_toggle_subtitle_off
+                                }
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(
+                        checked = recycleBinEnabled,
+                        onCheckedChange = onToggleRecycleBin,
+                        modifier = Modifier.testTag("recycle_bin_toggle_switch"),
+                    )
+                }
+            }
+        }
+
         if (trashEntries.isEmpty()) {
             item(key = "empty_trash_card") {
                 Surface(
@@ -782,11 +836,19 @@ fun StorageAndTrashTab(
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         Text(
-                            text = stringResource(R.string.empty_trash_title),
+                            text = if (recycleBinEnabled) {
+                                stringResource(R.string.empty_trash_title)
+                            } else {
+                                "Recycle Bin is turned off"
+                            },
                             style = MaterialTheme.typography.titleMedium,
                         )
                         Text(
-                            text = stringResource(R.string.empty_trash_subtitle),
+                            text = if (recycleBinEnabled) {
+                                stringResource(R.string.empty_trash_subtitle)
+                            } else {
+                                "Turn on the switch above to keep deleted files for 30 days before automatic removal."
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             textAlign = TextAlign.Center,
@@ -796,6 +858,15 @@ fun StorageAndTrashTab(
             }
         } else {
             items(trashEntries, key = { it.id }) { entry ->
+                val elapsedDays = ((System.currentTimeMillis() - entry.deletedAt).coerceAtLeast(0L) /
+                    FileRepository.MILLIS_PER_DAY).toInt()
+                val daysLeft = (FileRepository.TRASH_RETENTION_DAYS - elapsedDays).coerceAtLeast(0)
+                val retentionLabel = when {
+                    daysLeft <= 0 -> "Deletes today"
+                    daysLeft == 1 -> "1 day left"
+                    else -> "$daysLeft days left"
+                }
+
                 Surface(
                     shape = RoundedCornerShape(14.dp),
                     color = MaterialTheme.colorScheme.surface,
@@ -834,7 +905,7 @@ fun StorageAndTrashTab(
                                 overflow = TextOverflow.Ellipsis,
                             )
                             Text(
-                                text = "${formatFileSize(entry.sizeBytes)} · Deleted ${formatTimestamp(entry.deletedAt)}",
+                                text = "${formatFileSize(entry.sizeBytes)} · Deleted ${formatTimestamp(entry.deletedAt)} · $retentionLabel",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -850,7 +921,7 @@ fun StorageAndTrashTab(
                             )
                         }
                         IconButton(
-                            onClick = { onDeleteForever(entry) },
+                            onClick = { pendingPurgeEntry = entry },
                             modifier = Modifier.testTag("purge_trash_${entry.displayName}"),
                         ) {
                             Icon(

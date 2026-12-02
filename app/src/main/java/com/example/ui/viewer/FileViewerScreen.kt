@@ -12,8 +12,6 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.FileDownload
 import androidx.compose.material.icons.rounded.Print
 import androidx.compose.material.icons.rounded.Share
-import androidx.compose.material.icons.rounded.Star
-import androidx.compose.material.icons.rounded.StarOutline
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -40,7 +38,6 @@ fun FileViewerScreen(
     repository: FileRepository,
     onBack: () -> Unit,
     onSwitchImage: (FileItem) -> Unit,
-    onToggleStar: (FileItem) -> Unit,
     onInstallApk: (FileItem) -> Unit,
     onExtractHere: (FileItem) -> Unit,
     onExtractToFolder: (FileItem) -> Unit,
@@ -97,16 +94,6 @@ fun FileViewerScreen(
                         ) {
                             Icon(Icons.Rounded.Print, contentDescription = "Print file")
                         }
-                    }
-                    IconButton(
-                        onClick = { onToggleStar(file) },
-                        modifier = Modifier.testTag("viewer_star_button"),
-                    ) {
-                        Icon(
-                            imageVector = if (file.isStarred) Icons.Rounded.Star else Icons.Rounded.StarOutline,
-                            contentDescription = if (file.isStarred) "Unstar file" else "Star file",
-                            tint = if (file.isStarred) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
                     }
                     IconButton(
                         onClick = { onShare(file) },

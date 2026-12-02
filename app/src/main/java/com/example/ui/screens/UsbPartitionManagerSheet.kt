@@ -130,10 +130,10 @@ fun UsbPartitionManagerScreen(
         drafts.clear()
         if (info.partitions.isNotEmpty()) {
             info.partitions.take(if (selectedScheme == PartitionScheme.MBR) 4 else 8).forEachIndexed { idx, existing ->
-                val fs = when {
-                    existing.detectedFilesystem.contains("FAT32", ignoreCase = true) -> UsbFilesystem.FAT32
-                    existing.detectedFilesystem.contains("NTFS", ignoreCase = true) -> UsbFilesystem.NTFS
-                    else -> UsbFilesystem.EXFAT
+                val fs = if (existing.detectedFilesystem.contains("FAT32", ignoreCase = true)) {
+                    UsbFilesystem.FAT32
+                } else {
+                    UsbFilesystem.EXFAT
                 }
                 val partMb = (existing.sizeBytes / (1024L * 1024L)).coerceIn(64L, totalMb)
                 drafts.add(
@@ -195,7 +195,7 @@ fun UsbPartitionManagerScreen(
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(
-                            text = "Quick Format · FAT32, exFAT & NTFS",
+                            text = "Quick Format · FAT32 & exFAT",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -513,7 +513,7 @@ fun UsbPartitionManagerScreen(
                     }
                 }
 
-                // 4. Editable Partition Cards (Label, FAT32/exFAT/NTFS, Size)
+                // 4. Editable Partition Cards (Label, FAT32/exFAT, Size)
                 itemsIndexed(drafts, key = { _, item -> item.id }) { idx, draft ->
                     val otherAllocated = drafts.filterIndexed { i, _ -> i != idx }.sumOf { it.sizeMegabytes }
                     val maxForThis = (maxUsableMb - otherAllocated).coerceAtLeast(64L)

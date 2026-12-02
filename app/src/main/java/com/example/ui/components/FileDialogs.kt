@@ -38,8 +38,6 @@ import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Print
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Share
-import androidx.compose.material.icons.rounded.Star
-import androidx.compose.material.icons.rounded.StarOutline
 import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.Unarchive
 import androidx.compose.material.icons.rounded.Usb
@@ -222,6 +220,7 @@ private fun ActionGridTile(
 @Composable
 fun FileOptionsSheet(
     item: FileItem,
+    recycleBinEnabled: Boolean = true,
     onDismiss: () -> Unit,
     onOpen: () -> Unit,
     onMoveTo: () -> Unit,
@@ -229,7 +228,6 @@ fun FileOptionsSheet(
     onCutTo: () -> Unit,
     onRename: () -> Unit,
     onDuplicate: () -> Unit,
-    onToggleStar: () -> Unit,
     onInstallApk: () -> Unit,
     onExtractHere: () -> Unit,
     onExtractToFolder: () -> Unit,
@@ -361,12 +359,6 @@ fun FileOptionsSheet(
             SheetMenuRow(Icons.Rounded.FileCopy, stringResource(R.string.action_duplicate)) {
                 onDismiss(); onDuplicate()
             }
-            SheetMenuRow(
-                if (item.isStarred) Icons.Rounded.Star else Icons.Rounded.StarOutline,
-                if (item.isStarred) stringResource(R.string.action_unstar) else stringResource(R.string.action_star),
-            ) {
-                onDismiss(); onToggleStar()
-            }
             if (!item.isDirectory) {
                 if (isPrintableFileType(item.type)) {
                     SheetMenuRow(Icons.Rounded.Print, stringResource(R.string.action_print)) {
@@ -381,9 +373,12 @@ fun FileOptionsSheet(
                 }
             }
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            val willDeleteForever = !recycleBinEnabled || item.isSafUri
             SheetMenuRow(
-                icon = Icons.Rounded.DeleteOutline,
-                label = stringResource(R.string.action_delete),
+                icon = if (willDeleteForever) Icons.Rounded.DeleteForever else Icons.Rounded.DeleteOutline,
+                label = stringResource(
+                    if (willDeleteForever) R.string.action_delete_forever else R.string.action_move_to_recycle_bin
+                ),
                 tint = MaterialTheme.colorScheme.error,
             ) {
                 onDismiss(); onDelete()
@@ -1234,3 +1229,87 @@ fun CompressArchiveDialog(
         },
     )
 }
+
+@Composable
+fun DeleteConfirmationDialog(
+    items: List<FileItem>,
+    recycleBinEnabled: Boolean,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val allSaf = items.all { it.isSafUri }
+    val isPermanent = !recycleBinEnabled || allSaf
+    val targetDescription = when {
+        items.size == 1 -> "\"${items.first().name}\""
+        items.size <= 3 -> items.joinToString(", ") { "\"${it.name}\"" }
+        else -> "${items.size} selected items"
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = {
+            Icon(
+                imageVector = if (isPermanent) Icons.Rounded.DeleteForever else Icons.Rounded.DeleteOutline,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.error,
+                modifier = Modifier.size(30.dp),
+            )
+        },
+        title = {
+            Text(
+                text = if (isPermanent) "Delete Permanently?" else "Move to Recycle Bin?",
+                style = MaterialTheme.typography.titleLarge,
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("delete_confirmation_dialog"),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = if (isPermanent) {
+                        "Are you sure you want to permanently delete $targetDescription? This action cannot be undone."
+                    } else {
+                        "Move $targetDescription to the Recycle Bin? Items in the Recycle Bin are automatically deleted after 30 days."
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (allSaf && recycleBinEnabled) {
+                    Text(
+                        text = "USB drive items are erased directly and bypass the local Recycle Bin.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    onConfirm()
+                    onDismiss()
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                modifier = Modifier.testTag("confirm_delete_button"),
+            ) {
+                Text(
+                    text = stringResource(
+                        if (isPermanent) R.string.action_delete_forever else R.string.action_move_to_recycle_bin
+                    ),
+                )
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.testTag("cancel_delete_button"),
+            ) {
+                Text(stringResource(R.string.action_cancel))
+            }
+        },
+    )
+}
+
