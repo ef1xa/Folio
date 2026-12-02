@@ -729,6 +729,7 @@ fun FolioApp(
                                 onRefreshDrives = { viewModel.refreshDrives(notify = true) },
                                 onOpenDrive = viewModel::selectDrive,
                                 onFormatDrive = { formatDriveDialogTarget = it },
+                                onReadUsbLog = viewModel::getUsbDiagnosticLog,
                                 onOpenSystemStorageSettings = ::openSystemStorageSettings,
                                 onRestoreTrash = viewModel::restoreTrashEntry,
                                 onDeleteForever = viewModel::deleteTrashEntryPermanently,

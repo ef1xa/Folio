@@ -12,12 +12,25 @@ import android.os.storage.StorageVolume
 import android.provider.Settings
 import com.example.model.StorageDrive
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 import java.util.concurrent.CopyOnWriteArraySet
 
 class UsbStorageManager(private val context: Context) {
 
     private val observedMountPaths = CopyOnWriteArraySet<String>()
+    private val eventLog = ArrayDeque<String>()
+
+    @Synchronized
+    fun logEvent(message: String) {
+        val ts = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
+        if (eventLog.size >= 50) eventLog.removeFirst()
+        eventLog.addLast("[$ts] $message")
+    }
+
+    @Synchronized
+    private fun snapshotEventLog(): List<String> = eventLog.toList()
 
     fun registerObservedMountPath(rawPath: String?) {
         if (rawPath.isNullOrBlank()) return
@@ -212,6 +225,110 @@ class UsbStorageManager(private val context: Context) {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
     }
+
+    fun buildDiagnosticReport(): String = buildString {
+        val allFilesGranted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            Environment.isExternalStorageManager()
+        } else {
+            Environment.getExternalStorageDirectory().canRead()
+        }
+        appendLine("=== Folio USB Diagnostic Log ===")
+        appendLine("Device: ${Build.MANUFACTURER} ${Build.MODEL} (Android ${Build.VERSION.RELEASE}, API ${Build.VERSION.SDK_INT})")
+        appendLine("AllFilesAccess: $allFilesGranted")
+        appendLine("InternalRoot: ${canonicalPathOf(Environment.getExternalStorageDirectory())}")
+        appendLine()
+
+        appendLine("-- StorageManager.storageVolumes --")
+        val sm = context.getSystemService(Context.STORAGE_SERVICE) as? StorageManager
+        val vols = runCatching { sm?.storageVolumes.orEmpty() }.getOrDefault(emptyList())
+        if (vols.isEmpty()) {
+            appendLine("(none)")
+        } else {
+            vols.forEachIndexed { idx, v ->
+                val desc = runCatching { v.getDescription(context) }.getOrNull()
+                val dir = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) v.directory else null
+                val reflDir = runCatching { v.javaClass.getMethod("getPathFile").invoke(v) as? File }.getOrNull()
+                val listCount = dir?.let { runCatching { it.listFiles()?.size }.getOrNull() }
+                appendLine("[$idx] desc=$desc primary=${v.isPrimary} emulated=${v.isEmovableSafe()} removable=${v.isRemovable} state=${v.state} uuid=${v.uuid}")
+                appendLine("    dir=${dir?.absolutePath} exists=${dir?.exists()} canRead=${dir?.canRead()} listCount=$listCount refl=${reflDir?.absolutePath}")
+            }
+        }
+        appendLine()
+
+        appendLine("-- /storage/* scan --")
+        val storageChildren = runCatching { File("/storage").listFiles() }.getOrNull()
+        if (storageChildren == null) {
+            appendLine("/storage.listFiles() = null")
+        } else if (storageChildren.isEmpty()) {
+            appendLine("(empty)")
+        } else {
+            storageChildren.forEach { child ->
+                val count = runCatching { child.listFiles()?.size }.getOrNull()
+                appendLine("  ${child.absolutePath} dir=${child.isDirectory} read=${child.canRead()} items=$count")
+            }
+        }
+        appendLine()
+
+        appendLine("-- getExternalFilesDirs(null) --")
+        val extDirs = runCatching { context.getExternalFilesDirs(null) }.getOrNull().orEmpty()
+        extDirs.forEachIndexed { i, f -> appendLine("  [$i] ${f?.absolutePath}") }
+        appendLine()
+
+        appendLine("-- /proc/self/mounts (USB/storage matches) --")
+        val mountFile = File("/proc/self/mounts").takeIf { it.canRead() }
+            ?: File("/proc/mounts").takeIf { it.canRead() }
+        if (mountFile == null) {
+            appendLine("(unreadable)")
+        } else {
+            var count = 0
+            runCatching {
+                mountFile.forEachLine { line ->
+                    val parts = line.split(' ')
+                    if (parts.size >= 3) {
+                        val mp = parts[1]
+                        if (mp.startsWith("/storage/") || mp.startsWith("/mnt/media_rw") ||
+                            mp.startsWith("/mnt/usb") || mp.startsWith("/mnt/udisk") || mp.startsWith("/mnt/otg")
+                        ) {
+                            appendLine("  $mp (${parts[2]})")
+                            count++
+                        }
+                    }
+                }
+            }
+            if (count == 0) appendLine("(no matching mount entries)")
+        }
+        appendLine()
+
+        appendLine("-- UsbManager.deviceList --")
+        val usbMgr = context.getSystemService(Context.USB_SERVICE) as? UsbManager
+        val devs = runCatching { usbMgr?.deviceList?.values.orEmpty() }.getOrDefault(emptyList())
+        if (devs.isEmpty()) {
+            appendLine("(none)")
+        } else {
+            devs.forEach { d ->
+                val ifaceClasses = (0 until d.interfaceCount).map { d.getInterface(it).interfaceClass }
+                appendLine("  id=${d.deviceId} name=${d.productName} mfg=${d.manufacturerName} vid=${d.vendorId} pid=${d.productId} cls=${d.deviceClass} ifaces=$ifaceClasses")
+            }
+        }
+        appendLine()
+
+        appendLine("-- Resolved Folio Drives --")
+        val resolved = listStorageDrives()
+        resolved.forEach { d ->
+            appendLine("  id=${d.id} label=\"${d.label}\" removable=${d.isRemovable} mounted=${d.isMounted} state=${d.stateLabel} path=${d.rootPath} total=${d.totalBytes}")
+        }
+        appendLine()
+
+        appendLine("-- Observed Mount Paths --")
+        if (observedMountPaths.isEmpty()) appendLine("(none)") else observedMountPaths.forEach { appendLine("  $it") }
+        appendLine()
+
+        appendLine("-- Recent USB Events --")
+        val events = snapshotEventLog()
+        if (events.isEmpty()) appendLine("(no events recorded yet)") else events.forEach { appendLine("  $it") }
+    }
+
+    private fun StorageVolume.isEmovableSafe(): Boolean = isEmulated
 
     private fun collectExternalMountRoots(internalCanonical: String): LinkedHashMap<String, File> {
         val roots = LinkedHashMap<String, File>()

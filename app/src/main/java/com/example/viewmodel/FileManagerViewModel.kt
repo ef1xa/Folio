@@ -205,7 +205,10 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         refreshAll()
     }
 
+    fun getUsbDiagnosticLog(): String = repository.usbStorageManager.buildDiagnosticReport()
+
     fun onUsbEventReceived(action: String? = null, dataPath: String? = null) {
+        repository.usbStorageManager.logEvent("Broadcast action=$action path=$dataPath")
         when (action) {
             Intent.ACTION_MEDIA_MOUNTED -> {
                 if (!dataPath.isNullOrBlank()) {
@@ -220,6 +223,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                             File(drive.rootPath).name.equals(File(dataPath).name, ignoreCase = true))
                 }
                 if (matched != null) {
+                    repository.usbStorageManager.logEvent("Auto-opened mounted USB: ${matched.label} (${matched.rootPath})")
                     openMountedDrive(matched, mountedDrives)
                     showFeedback("Mounted ${matched.label}")
                     return
@@ -248,6 +252,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun onExternalUsbAttachIntent() {
+        repository.usbStorageManager.logEvent("Intent: USB_DEVICE_ATTACHED")
         val drives = repository.listStorageDrives()
         val mountedUsb = drives.firstOrNull { it.isRemovable && it.isMounted && !it.rootPath.isNullOrBlank() }
         if (mountedUsb != null) {
@@ -274,6 +279,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun onExternalFolderOpenIntent(hintPathOrUuid: String?) {
+        repository.usbStorageManager.logEvent("Intent: ACTION_VIEW hint=$hintPathOrUuid")
         if (hintPathOrUuid.isNullOrBlank()) {
             onExternalUsbAttachIntent()
             return
@@ -313,6 +319,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun selectDrive(drive: StorageDrive) {
+        repository.usbStorageManager.logEvent("selectDrive: id=${drive.id} label=${drive.label} mounted=${drive.isMounted} path=${drive.rootPath}")
         val latestDrives = repository.listStorageDrives()
         val resolved = latestDrives.firstOrNull { it.id == drive.id && it.isMounted && !it.rootPath.isNullOrBlank() }
             ?: latestDrives.firstOrNull { !drive.rootPath.isNullOrBlank() && it.rootPath == drive.rootPath && it.isMounted }

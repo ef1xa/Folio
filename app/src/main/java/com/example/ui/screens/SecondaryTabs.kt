@@ -21,8 +21,13 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.CleaningServices
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteForever
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DeleteSweep
@@ -64,12 +69,16 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.model.FileItem
 import com.example.model.FileType
@@ -212,6 +221,7 @@ fun StorageAndTrashTab(
     onRefreshDrives: () -> Unit,
     onOpenDrive: (StorageDrive) -> Unit,
     onFormatDrive: (StorageDrive) -> Unit,
+    onReadUsbLog: () -> String,
     onOpenSystemStorageSettings: () -> Unit,
     onRestoreTrash: (TrashEntry) -> Unit,
     onDeleteForever: (TrashEntry) -> Unit,
@@ -219,7 +229,56 @@ fun StorageAndTrashTab(
     modifier: Modifier = Modifier,
 ) {
     var confirmEmptyTrash by remember { mutableStateOf(false) }
+    var usbLogText by remember { mutableStateOf<String?>(null) }
+    val clipboardManager = LocalClipboardManager.current
     val usbDrives = remember(drives) { drives.filter { it.isRemovable } }
+
+    usbLogText?.let { logText ->
+        AlertDialog(
+            onDismissRequest = { usbLogText = null },
+            title = { Text("USB Drive Diagnostic Log") },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
+                ) {
+                    SelectionContainer {
+                        Text(
+                            text = logText,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 11.sp,
+                            lineHeight = 15.sp,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        clipboardManager.setText(AnnotatedString(logText))
+                        usbLogText = null
+                    },
+                    modifier = Modifier.testTag("copy_usb_log_button"),
+                ) {
+                    Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Copy Log")
+                }
+            },
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(onClick = { usbLogText = onReadUsbLog() }) {
+                        Text("Refresh")
+                    }
+                    TextButton(onClick = { usbLogText = null }) {
+                        Text("Close")
+                    }
+                }
+            },
+        )
+    }
 
     if (confirmEmptyTrash) {
         AlertDialog(
@@ -471,13 +530,23 @@ fun StorageAndTrashTab(
                                 style = MaterialTheme.typography.titleMedium,
                             )
                         }
-                        TextButton(
-                            onClick = onRefreshDrives,
-                            modifier = Modifier.testTag("refresh_usb_drives_button"),
-                        ) {
-                            Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(stringResource(R.string.action_refresh_drives))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            TextButton(
+                                onClick = { usbLogText = onReadUsbLog() },
+                                modifier = Modifier.testTag("usb_diagnostic_log_button"),
+                            ) {
+                                Icon(Icons.Rounded.BugReport, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("USB Log")
+                            }
+                            TextButton(
+                                onClick = onRefreshDrives,
+                                modifier = Modifier.testTag("refresh_usb_drives_button"),
+                            ) {
+                                Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(stringResource(R.string.action_refresh_drives))
+                            }
                         }
                     }
 
