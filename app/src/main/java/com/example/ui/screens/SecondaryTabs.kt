@@ -221,6 +221,7 @@ fun StorageAndTrashTab(
     onRefreshDrives: () -> Unit,
     onOpenDrive: (StorageDrive) -> Unit,
     onFormatDrive: (StorageDrive) -> Unit,
+    onOpenPartitionManager: () -> Unit,
     onReadUsbLog: () -> String,
     onOpenSystemStorageSettings: () -> Unit,
     onRestoreTrash: (TrashEntry) -> Unit,
@@ -684,35 +685,35 @@ fun StorageAndTrashTab(
                             color = MaterialTheme.colorScheme.outlineVariant,
                             modifier = Modifier.padding(top = 4.dp),
                         )
+                    }
 
-                        // Dedicated separate Format Drive section, fully detached from drive mounting/browsing
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                    // Dedicated separate Partition & Format Manager section (also works for raw/NTFS unmounted USB drives)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Partition & Format Manager",
+                                style = MaterialTheme.typography.labelLarge,
+                            )
+                            Text(
+                                text = "MBR/GPT partitions · FAT32, exFAT & NTFS · Quick or Full Format",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        OutlinedButton(
+                            onClick = onOpenPartitionManager,
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f)),
+                            modifier = Modifier.testTag("separate_format_usb_button"),
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "Drive Formatting",
-                                    style = MaterialTheme.typography.labelLarge,
-                                )
-                                Text(
-                                    text = "Erase or format a connected USB drive separately from browsing",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            Spacer(modifier = Modifier.width(8.dp))
-                            OutlinedButton(
-                                onClick = { onFormatDrive(usbDrives.first()) },
-                                colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f)),
-                                modifier = Modifier.testTag("separate_format_usb_button"),
-                            ) {
-                                Icon(Icons.Rounded.CleaningServices, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(stringResource(R.string.action_format_drive))
-                            }
+                            Icon(Icons.Rounded.CleaningServices, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(stringResource(R.string.action_partition_format))
                         }
                     }
                 }

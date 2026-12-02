@@ -1,9 +1,11 @@
 package com.example.ui
 
+import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
 import android.net.Uri
 import android.os.Build
@@ -128,7 +130,10 @@ import com.example.ui.screens.FilesBrowserTab
 import com.example.ui.screens.RecentFilesTab
 import com.example.ui.screens.StarredItemsTab
 import com.example.ui.screens.StorageAndTrashTab
+import com.example.ui.screens.UsbPartitionManagerScreen
 import com.example.ui.viewer.FileViewerScreen
+import com.example.usb.UsbBlockDevice
+import com.example.usb.UsbHardwareDeviceInfo
 import com.example.viewmodel.FileManagerViewModel
 
 private data class NavDestination(
@@ -174,14 +179,38 @@ fun FolioApp(
     var showSortMenu by remember { mutableStateOf(false) }
     var showUsbOptionsMenu by remember { mutableStateOf(false) }
 
-    // Real-time USB OTG & external volume attach/detach listener
-    DisposableEffect(context) {
+    val usbHostPermissionAction = remember(context.packageName) {
+        "${context.packageName}.ACTION_USB_HOST_PERMISSION"
+    }
+
+    // Real-time USB OTG & external volume attach/detach + explicit USB Host permission listener
+    DisposableEffect(context, usbHostPermissionAction) {
         val usbReceiver = object : BroadcastReceiver() {
             override fun onReceive(ctx: Context?, intent: Intent?) {
+                val action = intent?.action ?: return
+                if (action == usbHostPermissionAction) {
+                    val granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
+                    val device = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        intent.getParcelableExtra(UsbManager.EXTRA_DEVICE, UsbDevice::class.java)
+                    } else {
+                        @Suppress("DEPRECATION")
+                        intent.getParcelableExtra(UsbManager.EXTRA_DEVICE)
+                    }
+                    val deviceId = device?.deviceId ?: intent.getIntExtra("folio_usb_device_id", -1)
+                    if (deviceId >= 0) {
+                        viewModel.onUsbHostPermissionResult(deviceId, granted)
+                    } else {
+                        viewModel.refreshUsbHardware(autoInspectFirstPermitted = granted)
+                    }
+                    return
+                }
                 viewModel.onUsbEventReceived(
-                    action = intent?.action,
-                    dataPath = intent?.data?.path,
+                    action = action,
+                    dataPath = intent.data?.path,
                 )
+                if (viewModel.uiState.value.showPartitionManager) {
+                    viewModel.refreshUsbHardware(autoInspectFirstPermitted = false)
+                }
             }
         }
         val mediaFilter = IntentFilter().apply {
@@ -195,13 +224,33 @@ fun FolioApp(
             addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED)
             addAction(UsbManager.ACTION_USB_DEVICE_DETACHED)
         }
+        val permFilter = IntentFilter(usbHostPermissionAction)
         runCatching {
             ContextCompat.registerReceiver(context, usbReceiver, mediaFilter, ContextCompat.RECEIVER_EXPORTED)
             ContextCompat.registerReceiver(context, usbReceiver, usbFilter, ContextCompat.RECEIVER_EXPORTED)
+            ContextCompat.registerReceiver(context, usbReceiver, permFilter, ContextCompat.RECEIVER_NOT_EXPORTED)
         }
         onDispose {
             runCatching { context.unregisterReceiver(usbReceiver) }
         }
+    }
+
+    fun requestUsbHostPermission(hw: UsbHardwareDeviceInfo) {
+        val usbManager = context.getSystemService(Context.USB_SERVICE) as? UsbManager ?: return
+        val device = UsbBlockDevice.findDeviceById(context, hw.deviceId) ?: return
+        if (usbManager.hasPermission(device)) {
+            viewModel.inspectUsbHardware(hw.deviceId)
+            return
+        }
+        // Explicit package-scoped Intent is required for FLAG_MUTABLE on Android 14–17 (API 34–37)
+        val permIntent = Intent(usbHostPermissionAction).apply {
+            setPackage(context.packageName)
+            putExtra("folio_usb_device_id", hw.deviceId)
+        }
+        val flags = PendingIntent.FLAG_UPDATE_CURRENT or
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0
+        val pendingIntent = PendingIntent.getBroadcast(context, hw.deviceId, permIntent, flags)
+        runCatching { usbManager.requestPermission(device, pendingIntent) }
     }
 
     // Zero-permission Android Photo Picker (Google Play policy compliant)
@@ -375,7 +424,7 @@ fun FolioApp(
 
     // Back navigation hierarchy
     BackHandler(
-        enabled = state.viewingFile == null &&
+        enabled = state.viewingFile == null && !state.showPartitionManager &&
             (state.isMultiSelectMode || state.isSearchActive || state.canNavigateUp || state.currentTab != AppTab.FILES),
     ) {
         when {
@@ -638,7 +687,7 @@ fun FolioApp(
                                                             },
                                                             onClick = {
                                                                 showUsbOptionsMenu = false
-                                                                formatDriveDialogTarget = activeUsbDrive
+                                                                viewModel.openPartitionManager()
                                                             },
                                                         )
                                                     }
@@ -746,7 +795,8 @@ fun FolioApp(
                                 onRequestAllFilesAccess = ::requestAllFilesAccess,
                                 onRefreshDrives = { viewModel.refreshDrives(notify = true) },
                                 onOpenDrive = viewModel::selectDrive,
-                                onFormatDrive = { formatDriveDialogTarget = it },
+                                onFormatDrive = { viewModel.openPartitionManager() },
+                                onOpenPartitionManager = viewModel::openPartitionManager,
                                 onReadUsbLog = viewModel::getUsbDiagnosticLog,
                                 onOpenSystemStorageSettings = ::openSystemStorageSettings,
                                 onRestoreTrash = viewModel::restoreTrashEntry,
@@ -789,6 +839,32 @@ fun FolioApp(
                         onFileModified = viewModel::onViewerFileModified,
                     )
                 }
+            }
+            // Full-Screen USB Partition & Format Manager (MBR/GPT · FAT32/exFAT/NTFS · Quick/Full Format)
+            AnimatedVisibility(
+                visible = state.showPartitionManager,
+                enter = slideInVertically(initialOffsetY = { it / 6 }) + fadeIn(),
+                exit = slideOutVertically(targetOffsetY = { it / 6 }) + fadeOut(),
+            ) {
+                UsbPartitionManagerScreen(
+                    hardwareDevices = state.usbHardwareDevices,
+                    mountedUsbDrives = state.drives.filter { it.isRemovable },
+                    inspection = state.usbInspection,
+                    isInspecting = state.isInspectingUsb,
+                    formatProgress = state.usbFormatProgress,
+                    completedSummary = state.usbFormatCompletedSummary,
+                    errorMessage = state.usbPartitionError,
+                    onClose = viewModel::closePartitionManager,
+                    onRefreshHardware = { viewModel.refreshUsbHardware(autoInspectFirstPermitted = false) },
+                    onRequestUsbPermission = ::requestUsbHostPermission,
+                    onInspectDevice = viewModel::inspectUsbHardware,
+                    onStartPartitionAndFormat = viewModel::runUsbPartitionAndFormat,
+                    onQuickEraseMountedDrive = viewModel::quickFormatUsbDrive,
+                    onOpenSystemStorageSettings = ::openSystemStorageSettings,
+                    onCancelFormat = viewModel::cancelUsbFormat,
+                    onDismissCompleted = viewModel::dismissUsbFormatSummary,
+                    onDismissError = viewModel::dismissUsbPartitionError,
+                )
             }
         }
     }

@@ -29,7 +29,18 @@ import com.example.model.TrashEntry
 import com.example.model.ViewMode
 import com.example.model.formatFileSize
 import com.example.print.FilePrintService
+import com.example.usb.FilesystemFormatter
+import com.example.usb.PartitionScheme
+import com.example.usb.PartitionTableManager
+import com.example.usb.UsbBlockDevice
+import com.example.usb.UsbDiskInspection
+import com.example.usb.UsbFormatMode
+import com.example.usb.UsbFormatProgress
+import com.example.usb.UsbHardwareDeviceInfo
+import com.example.usb.UsbPartitionDraft
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -38,6 +49,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 
 sealed interface UndoAction {
@@ -80,6 +92,13 @@ data class FileManagerUiState(
     val viewingFile: FileItem? = null,
     val viewerSiblingImages: List<FileItem> = emptyList(),
     val pendingSafGrantDrive: StorageDrive? = null,
+    val showPartitionManager: Boolean = false,
+    val usbHardwareDevices: List<UsbHardwareDeviceInfo> = emptyList(),
+    val usbInspection: UsbDiskInspection? = null,
+    val isInspectingUsb: Boolean = false,
+    val usbFormatProgress: UsbFormatProgress? = null,
+    val usbFormatCompletedSummary: String? = null,
+    val usbPartitionError: String? = null,
     val isLoading: Boolean = true,
     val feedback: SnackFeedback? = null,
 ) {
@@ -100,6 +119,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     private var hadAllFilesAccessBefore: Boolean = repository.hasAllFilesAccess()
     private var refreshJob: Job? = null
     private var usbPollJob: Job? = null
+    private var usbFormatJob: Job? = null
     private var transferJob: Job? = null
     private var conflictDeferred: CompletableDeferred<ConflictResolution>? = null
     private var viewingSafOrigin: Pair<String, String>? = null // (localCachePath, safDocUri)
@@ -491,6 +511,189 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                 showFeedback(err.message ?: "Could not format ${drive.label}")
             }
         }
+    }
+
+    // ============================================================================================
+    // USB Partition Manager & Low-Level Formatter (MBR/GPT · FAT32/exFAT/NTFS · Quick/Full Format)
+    // ============================================================================================
+
+    fun openPartitionManager() {
+        _uiState.update {
+            it.copy(
+                showPartitionManager = true,
+                usbPartitionError = null,
+                usbFormatCompletedSummary = null,
+            )
+        }
+        refreshUsbHardware(autoInspectFirstPermitted = true)
+    }
+
+    fun closePartitionManager() {
+        if (usbFormatJob?.isActive == true) return
+        _uiState.update {
+            it.copy(
+                showPartitionManager = false,
+                usbPartitionError = null,
+                usbFormatCompletedSummary = null,
+            )
+        }
+    }
+
+    fun refreshUsbHardware(autoInspectFirstPermitted: Boolean = false) {
+        val hwList = UsbBlockDevice.listMassStorageDevices(getApplication())
+        repository.usbStorageManager.logEvent("PartitionManager scan: ${hwList.size} USB mass-storage device(s)")
+        _uiState.update { state ->
+            val keepInspection = state.usbInspection?.takeIf { insp ->
+                hwList.any { it.deviceId == insp.hardware.deviceId }
+            }
+            state.copy(
+                usbHardwareDevices = hwList,
+                usbInspection = keepInspection,
+            )
+        }
+        if (autoInspectFirstPermitted) {
+            val firstPermitted = hwList.firstOrNull { it.hasPermission }
+            if (firstPermitted != null) {
+                inspectUsbHardware(firstPermitted.deviceId)
+            }
+        }
+    }
+
+    fun onUsbHostPermissionResult(deviceId: Int, granted: Boolean) {
+        repository.usbStorageManager.logEvent("USB Host permission result: deviceId=$deviceId granted=$granted")
+        refreshUsbHardware(autoInspectFirstPermitted = false)
+        if (granted) {
+            inspectUsbHardware(deviceId)
+        } else {
+            _uiState.update {
+                it.copy(
+                    usbPartitionError = "USB Host hardware permission was denied. Grant access to inspect or format USB partitions."
+                )
+            }
+        }
+    }
+
+    fun inspectUsbHardware(deviceId: Int) {
+        if (_uiState.value.isInspectingUsb || usbFormatJob?.isActive == true) return
+        _uiState.update { it.copy(isInspectingUsb = true, usbPartitionError = null) }
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    UsbBlockDevice.open(getApplication(), deviceId).use { dev ->
+                        PartitionTableManager.inspectDisk(dev)
+                    }
+                }
+            }
+            result.onSuccess { inspection ->
+                repository.usbStorageManager.logEvent(
+                    "Inspected USB disk: ${inspection.hardware.displayName} total=${inspection.totalBytes} scheme=${inspection.detectedScheme} parts=${inspection.partitions.size}"
+                )
+                _uiState.update {
+                    it.copy(
+                        isInspectingUsb = false,
+                        usbInspection = inspection,
+                        usbHardwareDevices = UsbBlockDevice.listMassStorageDevices(getApplication()),
+                    )
+                }
+            }.onFailure { err ->
+                repository.usbStorageManager.logEvent("USB inspect error: ${err.message}")
+                _uiState.update {
+                    it.copy(
+                        isInspectingUsb = false,
+                        usbPartitionError = err.message ?: "Could not read USB disk geometry.",
+                    )
+                }
+            }
+        }
+    }
+
+    fun runUsbPartitionAndFormat(
+        deviceId: Int,
+        scheme: PartitionScheme,
+        drafts: List<UsbPartitionDraft>,
+        mode: UsbFormatMode,
+    ) {
+        if (usbFormatJob?.isActive == true) return
+        _uiState.update {
+            it.copy(
+                usbPartitionError = null,
+                usbFormatCompletedSummary = null,
+                usbFormatProgress = UsbFormatProgress(
+                    stageTitle = "Opening USB Drive…",
+                    detail = "Claiming exclusive USB Mass Storage interface…",
+                    bytesProcessed = 0L,
+                    totalBytes = 100L,
+                    speedBytesPerSec = 0L,
+                    currentPartitionIndex = 0,
+                    totalPartitions = drafts.size,
+                    isIndeterminate = true,
+                ),
+            )
+        }
+
+        usbFormatJob = viewModelScope.launch {
+            try {
+                val summary = withContext(Dispatchers.IO) {
+                    UsbBlockDevice.open(getApplication(), deviceId).use { dev ->
+                        val planned = PartitionTableManager.planPartitions(
+                            totalBlocks = dev.totalBlocks,
+                            blockSize = dev.blockSize,
+                            scheme = scheme,
+                            drafts = drafts,
+                        )
+                        FilesystemFormatter.formatDisk(
+                            device = dev,
+                            scheme = scheme,
+                            partitions = planned,
+                            mode = mode,
+                            onProgress = { progress ->
+                                _uiState.update { it.copy(usbFormatProgress = progress) }
+                            },
+                        )
+                        buildString {
+                            append("Formatted \"${dev.deviceInfo.displayName}\" using ${scheme.label} (${mode.label}):\n")
+                            planned.forEach { p ->
+                                val size = formatFileSize(p.sectorCount * dev.blockSize.toLong())
+                                append("• #${p.index} \"${p.label}\" — ${p.filesystem.label} ($size)\n")
+                            }
+                        }.trimEnd()
+                    }
+                }
+                repository.usbStorageManager.logEvent("USB format success: $summary")
+                _uiState.update {
+                    it.copy(
+                        usbFormatProgress = null,
+                        usbFormatCompletedSummary = summary,
+                        usbInspection = null,
+                    )
+                }
+                refreshDrives(notify = false)
+            } catch (_: CancellationException) {
+                repository.usbStorageManager.logEvent("USB format cancelled by user")
+                _uiState.update { it.copy(usbFormatProgress = null) }
+                showFeedback("USB formatting cancelled")
+            } catch (err: Throwable) {
+                repository.usbStorageManager.logEvent("USB format failed: ${err.message}")
+                _uiState.update {
+                    it.copy(
+                        usbFormatProgress = null,
+                        usbPartitionError = err.message ?: "USB formatting failed.",
+                    )
+                }
+            }
+        }
+    }
+
+    fun cancelUsbFormat() {
+        usbFormatJob?.cancel()
+    }
+
+    fun dismissUsbFormatSummary() {
+        _uiState.update { it.copy(usbFormatCompletedSummary = null) }
+    }
+
+    fun dismissUsbPartitionError() {
+        _uiState.update { it.copy(usbPartitionError = null) }
     }
 
     fun selectTab(tab: AppTab) {
