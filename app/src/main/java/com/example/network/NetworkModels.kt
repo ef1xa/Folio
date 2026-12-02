@@ -4,10 +4,11 @@ import com.example.model.FileType
 import java.util.UUID
 
 enum class NetworkToolTab(val label: String) {
-    WIFI_TRANSFER("Wi-Fi Share"),
+    WIFI_TRANSFER("Wi-Fi"),
     FTP("FTP"),
-    SMB("SMB / PC"),
-    WIFI_ANALYZER("Wi-Fi Pro"),
+    SMB("SMB"),
+    GOOGLE_DRIVE("Drive"),
+    WIFI_ANALYZER("Analyzer"),
 }
 
 enum class FtpProtocolMode(val label: String, val defaultPort: Int) {

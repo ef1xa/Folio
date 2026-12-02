@@ -42,6 +42,7 @@ import androidx.compose.material.icons.outlined.PieChart
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Wifi
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AddToDrive
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.Close
@@ -140,6 +141,7 @@ import com.example.ui.screens.FilesBrowserTab
 import com.example.ui.screens.NetworkingTab
 import com.example.ui.screens.RecentFilesTab
 import com.example.ui.screens.RecycleBinTab
+import com.example.ui.screens.SendToGoogleDriveDialog
 import com.example.ui.screens.SettingsTab
 import com.example.ui.screens.StorageAndTrashTab
 import com.example.ui.screens.StorageCleanerScreen
@@ -148,6 +150,7 @@ import com.example.ui.viewer.FileViewerScreen
 import com.example.usb.UsbBlockDevice
 import com.example.usb.UsbHardwareDeviceInfo
 import com.example.viewmodel.FileManagerViewModel
+import com.example.viewmodel.GoogleDriveViewModel
 import com.example.viewmodel.NetworkViewModel
 
 private data class NavDestination(
@@ -178,10 +181,12 @@ private data class PendingDeleteRequest(
 fun FolioApp(
     viewModel: FileManagerViewModel = viewModel(),
     networkViewModel: NetworkViewModel = viewModel(),
+    driveViewModel: GoogleDriveViewModel = viewModel(),
 ) {
     val context = LocalContext.current
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val networkState by networkViewModel.uiState.collectAsStateWithLifecycle()
+    val driveState by driveViewModel.uiState.collectAsStateWithLifecycle()
     val dragController = rememberDragDropController()
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -199,6 +204,7 @@ fun FolioApp(
     var pendingInstallApkItem by remember { mutableStateOf<FileItem?>(null) }
     var compressDialogItems by remember { mutableStateOf<List<FileItem>?>(null) }
     var pendingDeleteRequest by remember { mutableStateOf<PendingDeleteRequest?>(null) }
+    var pendingDriveSendItems by remember { mutableStateOf<List<FileItem>?>(null) }
     var showSortMenu by remember { mutableStateOf(false) }
     var showUsbOptionsMenu by remember { mutableStateOf(false) }
     var showThemeSubmenu by remember { mutableStateOf(false) }
@@ -469,6 +475,18 @@ fun FolioApp(
         }
     }
 
+    LaunchedEffect(driveState.feedbackMessage?.first) {
+        val msg = driveState.feedbackMessage?.second ?: return@LaunchedEffect
+        viewModel.notifyFeedback(msg)
+        driveViewModel.clearFeedback()
+    }
+
+    LaunchedEffect(driveState.localFilesChangedNonce) {
+        if (driveState.localFilesChangedNonce > 0L) {
+            viewModel.refreshAll()
+        }
+    }
+
     // Back navigation hierarchy
     BackHandler(
         enabled = state.viewingFile == null && !state.showPartitionManager && !state.showAppLogs && !state.showStorageCleaner &&
@@ -603,6 +621,18 @@ fun FolioApp(
                                             modifier = Modifier.testTag("multiselect_compress_button"),
                                         ) {
                                             Icon(Icons.Rounded.FolderZip, contentDescription = "Compress selected")
+                                        }
+                                        val sendableItems = selectedItems.filterNot { it.isSafUri }
+                                        if (sendableItems.isNotEmpty()) {
+                                            IconButton(
+                                                onClick = {
+                                                    pendingDriveSendItems = sendableItems
+                                                    viewModel.clearSelection()
+                                                },
+                                                modifier = Modifier.testTag("multiselect_send_drive_button"),
+                                            ) {
+                                                Icon(Icons.Rounded.AddToDrive, contentDescription = "Send selected to Google Drive")
+                                            }
                                         }
                                         IconButton(onClick = { pendingDeleteRequest = PendingDeleteRequest(selectedItems) }) {
                                             Icon(
@@ -917,6 +947,8 @@ fun FolioApp(
                             AppTab.NETWORK -> NetworkingTab(
                                 state = networkState,
                                 networkViewModel = networkViewModel,
+                                driveState = driveState,
+                                driveViewModel = driveViewModel,
                                 currentBrowsedPath = state.currentDirPath.takeUnless { it.startsWith("content://") }
                                     ?: viewModel.activeRootPath(),
                                 onNotify = viewModel::notifyFeedback,
@@ -1135,9 +1167,37 @@ fun FolioApp(
             onCompress = { compressDialogItems = listOf(item) },
             onPrint = { viewModel.printFile(context, item) },
             onShare = { shareFile(item) },
+            onSendToGoogleDrive = { pendingDriveSendItems = listOf(item) },
             onExport = { exportFile(item) },
             onDelete = { pendingDeleteRequest = PendingDeleteRequest(listOf(item), forcePermanent = false) },
             onDeletePermanently = { pendingDeleteRequest = PendingDeleteRequest(listOf(item), forcePermanent = true) },
+        )
+    }
+
+    pendingDriveSendItems?.let { itemsToSend ->
+        SendToGoogleDriveDialog(
+            itemsToSend = itemsToSend,
+            driveState = driveState,
+            onDismiss = { pendingDriveSendItems = null },
+            onSetConnecting = driveViewModel::setConnecting,
+            onAccessToken = driveViewModel::onAccessTokenObtained,
+            onAuthError = driveViewModel::onAuthorizationError,
+            onResetPicker = driveViewModel::resetPickerToRoot,
+            onOpenPickerFolder = driveViewModel::openPickerFolder,
+            onNavigatePickerBreadcrumb = driveViewModel::navigatePickerBreadcrumb,
+            onCreatePickerFolder = driveViewModel::createFolderInPicker,
+            onStartSend = { destId, destName ->
+                driveViewModel.sendLocalItemsToDrive(
+                    items = itemsToSend,
+                    destinationFolderId = destId,
+                    destinationFolderName = destName,
+                    onFinished = { pendingDriveSendItems = null },
+                )
+            },
+            onCancelUpload = {
+                driveViewModel.cancelUpload()
+                pendingDriveSendItems = null
+            },
         )
     }
 

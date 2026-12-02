@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AddToDrive
 import androidx.compose.material.icons.rounded.Analytics
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.Lan
@@ -35,6 +36,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.network.NetworkToolTab
+import com.example.viewmodel.GoogleDriveUiState
+import com.example.viewmodel.GoogleDriveViewModel
 import com.example.viewmodel.NetworkUiState
 import com.example.viewmodel.NetworkViewModel
 
@@ -42,6 +45,8 @@ import com.example.viewmodel.NetworkViewModel
 fun NetworkingTab(
     state: NetworkUiState,
     networkViewModel: NetworkViewModel,
+    driveState: GoogleDriveUiState,
+    driveViewModel: GoogleDriveViewModel,
     currentBrowsedPath: String,
     onNotify: (String) -> Unit,
     modifier: Modifier = Modifier,
@@ -159,6 +164,24 @@ fun NetworkingTab(
                     onDeleteEntry = networkViewModel::deleteSmbEntry,
                 )
 
+                NetworkToolTab.GOOGLE_DRIVE -> GoogleDrivePanel(
+                    state = driveState,
+                    onSetConnecting = driveViewModel::setConnecting,
+                    onAccessToken = driveViewModel::onAccessTokenObtained,
+                    onAuthError = driveViewModel::onAuthorizationError,
+                    onDisconnect = driveViewModel::disconnect,
+                    onRefresh = driveViewModel::refreshCurrentFolder,
+                    onOpenFolder = driveViewModel::openFolder,
+                    onNavigateBreadcrumb = driveViewModel::navigateToBreadcrumb,
+                    onNavigateUp = driveViewModel::navigateUp,
+                    onCreateFolder = driveViewModel::createFolderInBrowser,
+                    onUploadUris = driveViewModel::uploadPickedUrisToCurrentFolder,
+                    onDownload = driveViewModel::downloadDriveFile,
+                    onRename = driveViewModel::renameDriveItem,
+                    onTrash = driveViewModel::trashDriveItem,
+                    onCancelUpload = driveViewModel::cancelUpload,
+                )
+
                 NetworkToolTab.WIFI_ANALYZER -> WifiAnalyzerPanel(
                     hasLocationPermission = state.hasLocationPermission,
                     snapshot = state.wifiSnapshot,
@@ -238,5 +261,6 @@ private fun toolIcon(tool: NetworkToolTab): ImageVector = when (tool) {
     NetworkToolTab.WIFI_TRANSFER -> Icons.Rounded.WifiTethering
     NetworkToolTab.FTP -> Icons.Rounded.Dns
     NetworkToolTab.SMB -> Icons.Rounded.Lan
+    NetworkToolTab.GOOGLE_DRIVE -> Icons.Rounded.AddToDrive
     NetworkToolTab.WIFI_ANALYZER -> Icons.Rounded.Analytics
 }

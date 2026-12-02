@@ -47,6 +47,7 @@ media3 = "1.5.1"
 commonsNet = "3.11.1"
 smbj = "0.13.0"
 zxingCore = "3.5.3"
+playServicesAuth = "21.3.0"
 
 
 [libraries]
@@ -109,6 +110,7 @@ androidx-media3-common = { group = "androidx.media3", name = "media3-common", ve
 commons-net = { group = "commons-net", name = "commons-net", version.ref = "commonsNet" }
 smbj = { group = "com.hierynomus", name = "smbj", version.ref = "smbj" }
 zxing-core = { group = "com.google.zxing", name = "core", version.ref = "zxingCore" }
+play-services-auth = { group = "com.google.android.gms", name = "play-services-auth", version.ref = "playServicesAuth" }
 
 
 [plugins]

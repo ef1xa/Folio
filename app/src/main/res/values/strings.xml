@@ -41,6 +41,7 @@
     <string name="action_extract_folder">Extract to Folder</string>
     <string name="archive_compress_title">Pack Archive</string>
     <string name="action_share">Share</string>
+    <string name="action_send_to_drive">Send to Google Drive</string>
     <string name="action_export">Export Copy</string>
     <string name="action_delete">Delete</string>
     <string name="action_move_to_recycle_bin">Move to Recycle Bin</string>

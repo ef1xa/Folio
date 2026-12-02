@@ -22,6 +22,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.DriveFileMove
+import androidx.compose.material.icons.rounded.AddToDrive
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ContentCut
 import androidx.compose.material.icons.rounded.CreateNewFolder
@@ -244,6 +245,7 @@ fun FileOptionsSheet(
     onCompress: () -> Unit,
     onPrint: () -> Unit,
     onShare: () -> Unit,
+    onSendToGoogleDrive: () -> Unit = {},
     onExport: () -> Unit,
     onDelete: () -> Unit,
     onDeletePermanently: () -> Unit,
@@ -385,6 +387,16 @@ fun FileOptionsSheet(
                     modifier = Modifier.testTag("sheet_inspect_details"),
                 ) {
                     onDismiss(); onInspectDetails()
+                }
+            }
+            if (!item.isSafUri) {
+                SheetMenuRow(
+                    icon = Icons.Rounded.AddToDrive,
+                    label = stringResource(R.string.action_send_to_drive),
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.testTag("sheet_send_to_google_drive"),
+                ) {
+                    onDismiss(); onSendToGoogleDrive()
                 }
             }
             SheetMenuRow(Icons.Rounded.FolderZip, stringResource(R.string.action_compress)) {
