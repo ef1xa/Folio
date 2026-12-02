@@ -18,6 +18,7 @@ enum class FileType(val label: String) {
     CODE("Code"),
     TEXT("Text"),
     CSV("Table"),
+    VIDEO("Video"),
     AUDIO("Audio"),
     APK("APK"),
     ARCHIVE("Archive"),
@@ -39,6 +40,7 @@ enum class ViewMode {
 enum class AppTab {
     FILES,
     RECENT,
+    RECYCLE_BIN,
     STORAGE,
 }
 
@@ -202,7 +204,8 @@ fun classifyExtension(extension: String): FileType {
         "kt", "kts", "java", "json", "xml", "py", "js", "ts", "tsx", "html", "css", "yaml", "yml", "gradle", "sh", "sql" -> FileType.CODE
         "csv", "tsv" -> FileType.CSV
         "txt", "log", "ini", "cfg", "properties" -> FileType.TEXT
-        "wav", "mp3", "m4a", "ogg", "aac", "flac" -> FileType.AUDIO
+        "mp4", "mkv", "webm", "mov", "avi", "3gp", "m4v", "ts", "flv", "wmv", "mpg", "mpeg" -> FileType.VIDEO
+        "wav", "mp3", "m4a", "ogg", "aac", "flac", "opus", "wma", "amr", "mid", "midi", "aiff" -> FileType.AUDIO
         "apk" -> FileType.APK
         "zip", "7z", "rar" -> FileType.ARCHIVE
         else -> FileType.OTHER
@@ -232,10 +235,26 @@ fun inferMimeTypeFromName(name: String): String {
         "xml" -> "application/xml"
         "html" -> "text/html"
         "txt", "log", "kt", "java", "py", "js" -> "text/plain"
+        "mp4", "m4v" -> "video/mp4"
+        "mkv" -> "video/x-matroska"
+        "webm" -> "video/webm"
+        "mov" -> "video/quicktime"
+        "avi" -> "video/x-msvideo"
+        "3gp" -> "video/3gpp"
+        "wmv" -> "video/x-ms-wmv"
+        "flv" -> "video/x-flv"
+        "ts" -> "video/mp2t"
+        "mpg", "mpeg" -> "video/mpeg"
         "wav" -> "audio/wav"
         "mp3" -> "audio/mpeg"
         "m4a" -> "audio/mp4"
         "ogg" -> "audio/ogg"
+        "aac" -> "audio/aac"
+        "flac" -> "audio/flac"
+        "opus" -> "audio/opus"
+        "wma" -> "audio/x-ms-wma"
+        "amr" -> "audio/amr"
+        "mid", "midi" -> "audio/midi"
         "apk" -> "application/vnd.android.package-archive"
         "zip" -> "application/zip"
         "7z" -> "application/x-7z-compressed"
@@ -255,7 +274,7 @@ fun isPrintableFileType(type: FileType): Boolean = when (type) {
     FileType.TEXT,
     FileType.CSV,
     -> true
-    FileType.FOLDER, FileType.AUDIO, FileType.APK, FileType.ARCHIVE, FileType.OTHER -> false
+    FileType.FOLDER, FileType.VIDEO, FileType.AUDIO, FileType.APK, FileType.ARCHIVE, FileType.OTHER -> false
 }
 
 fun formatFileSize(bytes: Long): String {

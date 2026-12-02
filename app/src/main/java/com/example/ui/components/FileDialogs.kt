@@ -17,7 +17,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.DriveFileMove
 import androidx.compose.material.icons.rounded.ContentCopy
@@ -46,6 +48,7 @@ import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
@@ -236,6 +239,7 @@ fun FileOptionsSheet(
     onShare: () -> Unit,
     onExport: () -> Unit,
     onDelete: () -> Unit,
+    onDeletePermanently: () -> Unit,
 ) {
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -244,6 +248,7 @@ fun FileOptionsSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .navigationBarsPadding()
                 .padding(bottom = 12.dp),
         ) {
@@ -373,15 +378,24 @@ fun FileOptionsSheet(
                 }
             }
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            val willDeleteForever = !recycleBinEnabled || item.isSafUri
+            val canUseRecycleBin = recycleBinEnabled && !item.isSafUri
+            if (canUseRecycleBin) {
+                SheetMenuRow(
+                    icon = Icons.Rounded.DeleteOutline,
+                    label = stringResource(R.string.action_move_to_recycle_bin),
+                    tint = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.testTag("sheet_move_to_recycle_bin"),
+                ) {
+                    onDismiss(); onDelete()
+                }
+            }
             SheetMenuRow(
-                icon = if (willDeleteForever) Icons.Rounded.DeleteForever else Icons.Rounded.DeleteOutline,
-                label = stringResource(
-                    if (willDeleteForever) R.string.action_delete_forever else R.string.action_move_to_recycle_bin
-                ),
+                icon = Icons.Rounded.DeleteForever,
+                label = stringResource(R.string.action_delete_permanently),
                 tint = MaterialTheme.colorScheme.error,
+                modifier = Modifier.testTag("sheet_delete_permanently"),
             ) {
-                onDismiss(); onDelete()
+                onDismiss(); onDeletePermanently()
             }
         }
     }
@@ -553,6 +567,7 @@ private fun SheetMenuRow(
     icon: ImageVector,
     label: String,
     tint: Color = MaterialTheme.colorScheme.onSurface,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
     ListItem(
@@ -562,7 +577,7 @@ private fun SheetMenuRow(
         leadingContent = {
             Icon(imageVector = icon, contentDescription = null, tint = tint)
         },
-        modifier = Modifier.clickable(onClick = onClick),
+        modifier = modifier.clickable(onClick = onClick),
     )
 }
 
@@ -1234,11 +1249,15 @@ fun CompressArchiveDialog(
 fun DeleteConfirmationDialog(
     items: List<FileItem>,
     recycleBinEnabled: Boolean,
-    onConfirm: () -> Unit,
+    initialForcePermanent: Boolean = false,
+    onConfirm: (permanent: Boolean) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val allSaf = items.all { it.isSafUri }
-    val isPermanent = !recycleBinEnabled || allSaf
+    val mustBePermanent = initialForcePermanent || !recycleBinEnabled || allSaf
+    var deletePermanently by remember(items, recycleBinEnabled, initialForcePermanent) {
+        mutableStateOf(mustBePermanent)
+    }
     val targetDescription = when {
         items.size == 1 -> "\"${items.first().name}\""
         items.size <= 3 -> items.joinToString(", ") { "\"${it.name}\"" }
@@ -1249,7 +1268,7 @@ fun DeleteConfirmationDialog(
         onDismissRequest = onDismiss,
         icon = {
             Icon(
-                imageVector = if (isPermanent) Icons.Rounded.DeleteForever else Icons.Rounded.DeleteOutline,
+                imageVector = if (deletePermanently) Icons.Rounded.DeleteForever else Icons.Rounded.DeleteOutline,
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.error,
                 modifier = Modifier.size(30.dp),
@@ -1257,7 +1276,7 @@ fun DeleteConfirmationDialog(
         },
         title = {
             Text(
-                text = if (isPermanent) "Delete Permanently?" else "Move to Recycle Bin?",
+                text = if (deletePermanently) "Delete Permanently?" else "Move to Recycle Bin?",
                 style = MaterialTheme.typography.titleLarge,
             )
         },
@@ -1266,10 +1285,10 @@ fun DeleteConfirmationDialog(
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("delete_confirmation_dialog"),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Text(
-                    text = if (isPermanent) {
+                    text = if (deletePermanently) {
                         "Are you sure you want to permanently delete $targetDescription? This action cannot be undone."
                     } else {
                         "Move $targetDescription to the Recycle Bin? Items in the Recycle Bin are automatically deleted after 30 days."
@@ -1284,12 +1303,64 @@ fun DeleteConfirmationDialog(
                         color = MaterialTheme.colorScheme.error,
                     )
                 }
+                if (!mustBePermanent) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (deletePermanently) {
+                            MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.35f)
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainerLow
+                        },
+                        border = BorderStroke(
+                            1.dp,
+                            if (deletePermanently) {
+                                MaterialTheme.colorScheme.error.copy(alpha = 0.45f)
+                            } else {
+                                MaterialTheme.colorScheme.outlineVariant
+                            },
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { deletePermanently = !deletePermanently }
+                            .testTag("delete_permanently_checkbox_row"),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 8.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Checkbox(
+                                checked = deletePermanently,
+                                onCheckedChange = { deletePermanently = it },
+                                modifier = Modifier.testTag("delete_permanently_checkbox"),
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = stringResource(R.string.action_delete_permanently),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = if (deletePermanently) {
+                                        MaterialTheme.colorScheme.error
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurface
+                                    },
+                                )
+                                Text(
+                                    text = "Skip Recycle Bin and erase immediately",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+                }
             }
         },
         confirmButton = {
             Button(
                 onClick = {
-                    onConfirm()
+                    onConfirm(deletePermanently)
                     onDismiss()
                 },
                 colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
@@ -1297,7 +1368,7 @@ fun DeleteConfirmationDialog(
             ) {
                 Text(
                     text = stringResource(
-                        if (isPermanent) R.string.action_delete_forever else R.string.action_move_to_recycle_bin
+                        if (deletePermanently) R.string.action_delete_permanently else R.string.action_move_to_recycle_bin
                     ),
                 )
             }

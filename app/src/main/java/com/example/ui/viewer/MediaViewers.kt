@@ -3,16 +3,8 @@ package com.example.ui.viewer
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.pdf.PdfRenderer
-import android.media.MediaPlayer
 import android.os.ParcelFileDescriptor
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -30,7 +22,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -40,28 +31,20 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.NavigateBefore
 import androidx.compose.material.icons.automirrored.rounded.NavigateNext
 import androidx.compose.material.icons.automirrored.rounded.RotateRight
 import androidx.compose.material.icons.rounded.Contrast
-import androidx.compose.material.icons.rounded.Forward5
-import androidx.compose.material.icons.rounded.GraphicEq
-import androidx.compose.material.icons.rounded.Pause
-import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Replay5
 import androidx.compose.material.icons.rounded.ZoomIn
 import androidx.compose.material.icons.rounded.ZoomOut
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -79,11 +62,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
@@ -91,23 +71,18 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.model.FileItem
 import com.example.model.formatFileSize
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import java.util.Locale
 import kotlin.math.abs
-import kotlin.math.sin
 
 @Composable
 fun ImageViewerPane(
@@ -698,229 +673,4 @@ fun PdfViewerPane(
             }
         }
     }
-}
-
-@Composable
-fun AudioPlayerPane(
-    item: FileItem,
-    modifier: Modifier = Modifier,
-) {
-    var mediaPlayer by remember(item.path) { mutableStateOf<MediaPlayer?>(null) }
-    var isPlaying by remember(item.path) { mutableStateOf(false) }
-    var positionMs by remember(item.path) { mutableIntStateOf(0) }
-    var durationMs by remember(item.path) { mutableIntStateOf(1) }
-    var loadError by remember(item.path) { mutableStateOf<String?>(null) }
-
-    DisposableEffect(item.path) {
-        val player = runCatching {
-            MediaPlayer().apply {
-                setDataSource(item.path)
-                prepare()
-                durationMs = duration.coerceAtLeast(1)
-                setOnCompletionListener {
-                    isPlaying = false
-                    positionMs = durationMs
-                }
-            }
-        }.onFailure { err ->
-            loadError = err.message ?: "Unable to play audio file."
-        }.getOrNull()
-        mediaPlayer = player
-
-        onDispose {
-            runCatching {
-                player?.stop()
-                player?.release()
-            }
-            mediaPlayer = null
-        }
-    }
-
-    LaunchedEffect(isPlaying, mediaPlayer) {
-        while (isActive && isPlaying) {
-            mediaPlayer?.let { mp ->
-                runCatching {
-                    if (mp.isPlaying) positionMs = mp.currentPosition
-                }
-            }
-            delay(80L)
-        }
-    }
-
-    val infiniteTransition = rememberInfiniteTransition(label = "eq_wave")
-    val wavePhase by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 6.28318f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1400, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "eq_phase",
-    )
-
-    Box(
-        modifier = modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
-            .padding(24.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Surface(
-            shape = RoundedCornerShape(24.dp),
-            color = MaterialTheme.colorScheme.surface,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-            tonalElevation = 2.dp,
-            modifier = Modifier
-                .widthIn(max = 460.dp)
-                .fillMaxWidth(),
-        ) {
-            Column(
-                modifier = Modifier.padding(24.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(18.dp),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(84.dp)
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.primaryContainer),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.GraphicEq,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(42.dp),
-                    )
-                }
-
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(
-                        text = item.name,
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = "${item.extension.uppercase()} · ${formatFileSize(item.sizeBytes)}",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-
-                // Live animated waveform bars
-                val barColor = MaterialTheme.colorScheme.primary
-                val idleColor = MaterialTheme.colorScheme.outlineVariant
-                Canvas(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(64.dp),
-                ) {
-                    val barCount = 28
-                    val spacing = size.width / barCount
-                    val barWidth = spacing * 0.56f
-                    val progressRatio = (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
-                    for (i in 0 until barCount) {
-                        val normX = i.toFloat() / barCount
-                        val baseAmp = 0.25f + 0.55f * abs(sin(i * 0.72f + if (isPlaying) wavePhase else 0.4f))
-                        val barHeight = size.height * (if (isPlaying) baseAmp else baseAmp * 0.45f)
-                        val left = i * spacing + (spacing - barWidth) / 2f
-                        val top = (size.height - barHeight) / 2f
-                        drawRoundRect(
-                            color = if (normX <= progressRatio) barColor else idleColor,
-                            topLeft = Offset(left, top),
-                            size = Size(barWidth, barHeight),
-                            cornerRadius = CornerRadius(barWidth / 2f, barWidth / 2f),
-                        )
-                    }
-                }
-
-                if (loadError != null) {
-                    Text(
-                        text = loadError!!,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.error,
-                    )
-                } else {
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                        Slider(
-                            value = positionMs.toFloat().coerceIn(0f, durationMs.toFloat()),
-                            onValueChange = { nextVal ->
-                                positionMs = nextVal.toInt()
-                                mediaPlayer?.seekTo(positionMs)
-                            },
-                            valueRange = 0f..durationMs.toFloat(),
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Text(formatDurationMs(positionMs), style = MaterialTheme.typography.labelMedium)
-                            Text(formatDurationMs(durationMs), style = MaterialTheme.typography.labelMedium)
-                        }
-                    }
-
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(18.dp),
-                    ) {
-                        FilledTonalIconButton(
-                            onClick = {
-                                val next = (positionMs - 5000).coerceAtLeast(0)
-                                positionMs = next
-                                mediaPlayer?.seekTo(next)
-                            },
-                        ) {
-                            Icon(Icons.Rounded.Replay5, contentDescription = "Rewind 5 seconds")
-                        }
-
-                        FilledIconButton(
-                            onClick = {
-                                mediaPlayer?.let { mp ->
-                                    if (mp.isPlaying) {
-                                        mp.pause()
-                                        isPlaying = false
-                                    } else {
-                                        if (positionMs >= durationMs - 100) {
-                                            mp.seekTo(0)
-                                            positionMs = 0
-                                        }
-                                        mp.start()
-                                        isPlaying = true
-                                    }
-                                }
-                            },
-                            modifier = Modifier
-                                .size(60.dp)
-                                .testTag("audio_play_pause_button"),
-                        ) {
-                            Icon(
-                                imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                contentDescription = if (isPlaying) "Pause audio" else "Play audio",
-                                modifier = Modifier.size(30.dp),
-                            )
-                        }
-
-                        FilledTonalIconButton(
-                            onClick = {
-                                val next = (positionMs + 5000).coerceAtMost(durationMs)
-                                positionMs = next
-                                mediaPlayer?.seekTo(next)
-                            },
-                        ) {
-                            Icon(Icons.Rounded.Forward5, contentDescription = "Forward 5 seconds")
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-private fun formatDurationMs(ms: Int): String {
-    val totalSec = (ms / 1000).coerceAtLeast(0)
-    val mins = totalSec / 60
-    val secs = totalSec % 60
-    return String.format(Locale.US, "%d:%02d", mins, secs)
 }

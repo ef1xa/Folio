@@ -20,6 +20,7 @@ import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.Slideshow
 import androidx.compose.material.icons.rounded.TableChart
 import androidx.compose.material.icons.rounded.TextSnippet
+import androidx.compose.material.icons.rounded.VideoFile
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -43,6 +44,7 @@ import com.example.ui.theme.FolderAmber
 import com.example.ui.theme.ImageViolet
 import com.example.ui.theme.PdfCrimson
 import com.example.ui.theme.PowerPointOrange
+import com.example.ui.theme.VideoIndigo
 import com.example.ui.theme.WordBlue
 
 fun fileTypeIcon(type: FileType): ImageVector = when (type) {
@@ -56,6 +58,7 @@ fun fileTypeIcon(type: FileType): ImageVector = when (type) {
     FileType.CODE -> Icons.Rounded.Code
     FileType.TEXT -> Icons.Rounded.TextSnippet
     FileType.CSV -> Icons.Rounded.TableChart
+    FileType.VIDEO -> Icons.Rounded.VideoFile
     FileType.AUDIO -> Icons.Rounded.AudioFile
     FileType.APK -> Icons.Rounded.Android
     FileType.ARCHIVE -> Icons.Rounded.FolderZip
@@ -73,6 +76,7 @@ fun fileTypeAccent(type: FileType): Color = when (type) {
     FileType.CODE -> CodeEmerald
     FileType.TEXT -> DocumentCobalt
     FileType.CSV -> CsvTeal
+    FileType.VIDEO -> VideoIndigo
     FileType.AUDIO -> AudioRose
     FileType.APK -> CodeEmerald
     FileType.ARCHIVE -> PowerPointOrange

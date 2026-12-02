@@ -893,6 +893,7 @@ class FileRepository(private val context: Context) {
 
         val stats = listOf(
             FileType.IMAGE to "Images",
+            FileType.VIDEO to "Videos",
             FileType.PDF to "PDF Documents",
             FileType.WORD to "Word Documents",
             FileType.EXCEL to "Excel Sheets",

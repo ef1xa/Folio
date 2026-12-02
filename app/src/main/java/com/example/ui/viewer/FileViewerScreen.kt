@@ -35,6 +35,7 @@ import com.example.model.isPrintableFileType
 fun FileViewerScreen(
     file: FileItem,
     siblingImages: List<FileItem>,
+    siblingAudioFiles: List<FileItem>,
     repository: FileRepository,
     onBack: () -> Unit,
     onSwitchImage: (FileItem) -> Unit,
@@ -159,8 +160,14 @@ fun FileViewerScreen(
                 repository = repository,
                 modifier = contentMod,
             )
+            FileType.VIDEO -> VideoPlayerPane(
+                item = file,
+                modifier = contentMod,
+            )
             FileType.AUDIO -> AudioPlayerPane(
                 item = file,
+                siblingAudioFiles = siblingAudioFiles,
+                onSwitchTrack = onSwitchImage,
                 modifier = contentMod,
             )
             FileType.APK -> ApkInstallerPane(

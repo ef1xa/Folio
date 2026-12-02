@@ -35,6 +35,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.DriveFileMove
 import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.automirrored.rounded.ViewList
+import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.PieChart
@@ -44,6 +45,7 @@ import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ContentCut
+import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FolderZip
@@ -57,6 +59,8 @@ import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.material.icons.rounded.Usb
 import androidx.compose.material.icons.rounded.ViewCarousel
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -128,6 +132,7 @@ import com.example.ui.dragdrop.rememberDragDropController
 import com.example.ui.screens.AppLogsScreen
 import com.example.ui.screens.FilesBrowserTab
 import com.example.ui.screens.RecentFilesTab
+import com.example.ui.screens.RecycleBinTab
 import com.example.ui.screens.StorageAndTrashTab
 import com.example.ui.screens.UsbPartitionManagerScreen
 import com.example.ui.viewer.FileViewerScreen
@@ -153,6 +158,11 @@ private data class PendingTransferRequest(
     val operation: FileTransferOperation,
 )
 
+private data class PendingDeleteRequest(
+    val items: List<FileItem>,
+    val forcePermanent: Boolean = false,
+)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun FolioApp(
@@ -175,7 +185,7 @@ fun FolioApp(
     var pendingExportItem by remember { mutableStateOf<FileItem?>(null) }
     var pendingInstallApkItem by remember { mutableStateOf<FileItem?>(null) }
     var compressDialogItems by remember { mutableStateOf<List<FileItem>?>(null) }
-    var pendingDeleteItems by remember { mutableStateOf<List<FileItem>?>(null) }
+    var pendingDeleteRequest by remember { mutableStateOf<PendingDeleteRequest?>(null) }
     var showSortMenu by remember { mutableStateOf(false) }
     var showUsbOptionsMenu by remember { mutableStateOf(false) }
 
@@ -414,7 +424,7 @@ fun FolioApp(
             DropTarget.MoveUpDock -> viewModel.moveItemsToParent(items)
             DropTarget.CutDock -> viewModel.stageClipboard(items, ClipboardMode.CUT)
             DropTarget.CopyDock -> viewModel.stageClipboard(items, ClipboardMode.COPY)
-            DropTarget.TrashDock -> pendingDeleteItems = items
+            DropTarget.TrashDock -> pendingDeleteRequest = PendingDeleteRequest(items)
         }
     }
 
@@ -449,6 +459,7 @@ fun FolioApp(
         listOf(
             NavDestination(AppTab.FILES, R.string.nav_files, Icons.Rounded.Folder, Icons.Outlined.Folder),
             NavDestination(AppTab.RECENT, R.string.nav_recent, Icons.Rounded.History, Icons.Outlined.History),
+            NavDestination(AppTab.RECYCLE_BIN, R.string.nav_recycle_bin, Icons.Rounded.Delete, Icons.Outlined.Delete),
             NavDestination(AppTab.STORAGE, R.string.nav_storage, Icons.Rounded.PieChart, Icons.Outlined.PieChart),
         )
     }
@@ -470,10 +481,23 @@ fun FolioApp(
                                     selected = selected,
                                     onClick = { viewModel.selectTab(dest.tab) },
                                     icon = {
-                                        Icon(
-                                            imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
-                                            contentDescription = stringResource(dest.labelRes),
-                                        )
+                                        if (dest.tab == AppTab.RECYCLE_BIN && state.trashEntries.isNotEmpty()) {
+                                            BadgedBox(
+                                                badge = {
+                                                    Badge { Text("${state.trashEntries.size}") }
+                                                },
+                                            ) {
+                                                Icon(
+                                                    imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
+                                                    contentDescription = stringResource(dest.labelRes),
+                                                )
+                                            }
+                                        } else {
+                                            Icon(
+                                                imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
+                                                contentDescription = stringResource(dest.labelRes),
+                                            )
+                                        }
                                     },
                                     label = { Text(stringResource(dest.labelRes)) },
                                     modifier = Modifier.testTag("nav_rail_${dest.tab.name.lowercase()}"),
@@ -525,7 +549,7 @@ fun FolioApp(
                                         ) {
                                             Icon(Icons.Rounded.FolderZip, contentDescription = "Compress selected")
                                         }
-                                        IconButton(onClick = { pendingDeleteItems = selectedItems }) {
+                                        IconButton(onClick = { pendingDeleteRequest = PendingDeleteRequest(selectedItems) }) {
                                             Icon(
                                                 Icons.Rounded.DeleteOutline,
                                                 contentDescription = "Delete selected",
@@ -584,6 +608,7 @@ fun FolioApp(
                                                 if (it.isRoot) stringResource(R.string.app_name) else it.name
                                             } ?: stringResource(R.string.app_name)
                                             AppTab.RECENT -> stringResource(R.string.nav_recent)
+                                            AppTab.RECYCLE_BIN -> stringResource(R.string.nav_recycle_bin)
                                             AppTab.STORAGE -> stringResource(R.string.nav_storage)
                                         }
                                         Text(
@@ -744,12 +769,25 @@ fun FolioApp(
                                                     selected = selected,
                                                     onClick = { viewModel.selectTab(dest.tab) },
                                                     icon = {
-                                                        Icon(
-                                                            imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
-                                                            contentDescription = stringResource(dest.labelRes),
-                                                        )
+                                                        if (dest.tab == AppTab.RECYCLE_BIN && state.trashEntries.isNotEmpty()) {
+                                                            BadgedBox(
+                                                                badge = {
+                                                                    Badge { Text("${state.trashEntries.size}") }
+                                                                },
+                                                            ) {
+                                                                Icon(
+                                                                    imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
+                                                                    contentDescription = stringResource(dest.labelRes),
+                                                                )
+                                                            }
+                                                        } else {
+                                                            Icon(
+                                                                imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
+                                                                contentDescription = stringResource(dest.labelRes),
+                                                            )
+                                                        }
                                                     },
-                                                    label = { Text(stringResource(dest.labelRes)) },
+                                                    label = { Text(stringResource(dest.labelRes), maxLines = 1) },
                                                     modifier = Modifier.testTag("nav_bar_${dest.tab.name.lowercase()}"),
                                                 )
                                             }
@@ -787,13 +825,20 @@ fun FolioApp(
                                 onDropComplete = ::handleDrop,
                                 modifier = bodyModifier,
                             )
+                            AppTab.RECYCLE_BIN -> RecycleBinTab(
+                                trashEntries = state.trashEntries,
+                                recycleBinEnabled = state.recycleBinEnabled,
+                                onToggleRecycleBin = viewModel::setRecycleBinEnabled,
+                                onRestoreTrash = viewModel::restoreTrashEntry,
+                                onDeleteForever = viewModel::deleteTrashEntryPermanently,
+                                onEmptyTrash = viewModel::emptyTrash,
+                                modifier = bodyModifier,
+                            )
                             AppTab.STORAGE -> StorageAndTrashTab(
                                 totalBytes = state.storageTotalBytes,
                                 breakdown = state.storageBreakdown,
                                 hasAllFilesAccess = state.hasAllFilesAccess,
                                 drives = state.drives,
-                                trashEntries = state.trashEntries,
-                                recycleBinEnabled = state.recycleBinEnabled,
                                 appLoggingEnabled = state.appLoggingEnabled,
                                 appLogCount = state.appLogEntries.size,
                                 onRequestAllFilesAccess = ::requestAllFilesAccess,
@@ -801,12 +846,8 @@ fun FolioApp(
                                 onOpenDrive = viewModel::selectDrive,
                                 onFormatDrive = { viewModel.openPartitionManager() },
                                 onOpenPartitionManager = viewModel::openPartitionManager,
-                                onToggleRecycleBin = viewModel::setRecycleBinEnabled,
                                 onToggleAppLogging = viewModel::setAppLoggingEnabled,
                                 onOpenAppLogs = viewModel::openAppLogs,
-                                onRestoreTrash = viewModel::restoreTrashEntry,
-                                onDeleteForever = viewModel::deleteTrashEntryPermanently,
-                                onEmptyTrash = viewModel::emptyTrash,
                                 modifier = bodyModifier,
                             )
                         }
@@ -830,6 +871,7 @@ fun FolioApp(
                     FileViewerScreen(
                         file = file,
                         siblingImages = state.viewerSiblingImages,
+                        siblingAudioFiles = state.viewerSiblingAudio,
                         repository = viewModel.repository,
                         onBack = viewModel::closeViewer,
                         onSwitchImage = viewModel::switchViewerFile,
@@ -839,7 +881,7 @@ fun FolioApp(
                         onPrint = { viewModel.printFile(context, it) },
                         onShare = ::shareFile,
                         onExport = ::exportFile,
-                        onDelete = { pendingDeleteItems = listOf(it) },
+                        onDelete = { pendingDeleteRequest = PendingDeleteRequest(listOf(it)) },
                         onFileModified = viewModel::onViewerFileModified,
                     )
                 }
@@ -935,16 +977,18 @@ fun FolioApp(
             onPrint = { viewModel.printFile(context, item) },
             onShare = { shareFile(item) },
             onExport = { exportFile(item) },
-            onDelete = { pendingDeleteItems = listOf(item) },
+            onDelete = { pendingDeleteRequest = PendingDeleteRequest(listOf(item), forcePermanent = false) },
+            onDeletePermanently = { pendingDeleteRequest = PendingDeleteRequest(listOf(item), forcePermanent = true) },
         )
     }
 
-    pendingDeleteItems?.let { itemsToDelete ->
+    pendingDeleteRequest?.let { req ->
         DeleteConfirmationDialog(
-            items = itemsToDelete,
+            items = req.items,
             recycleBinEnabled = state.recycleBinEnabled,
-            onConfirm = { viewModel.deleteItems(itemsToDelete) },
-            onDismiss = { pendingDeleteItems = null },
+            initialForcePermanent = req.forcePermanent,
+            onConfirm = { permanent -> viewModel.deleteItems(req.items, forcePermanent = permanent) },
+            onDismiss = { pendingDeleteRequest = null },
         )
     }
 

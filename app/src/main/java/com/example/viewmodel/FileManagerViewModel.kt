@@ -94,6 +94,7 @@ data class FileManagerUiState(
     val activeConflict: TransferConflict? = null,
     val viewingFile: FileItem? = null,
     val viewerSiblingImages: List<FileItem> = emptyList(),
+    val viewerSiblingAudio: List<FileItem> = emptyList(),
     val pendingSafGrantDrive: StorageDrive? = null,
     val showPartitionManager: Boolean = false,
     val usbHardwareDevices: List<UsbHardwareDeviceInfo> = emptyList(),
@@ -860,6 +861,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                             it.copy(
                                 viewingFile = localPreviewItem,
                                 viewerSiblingImages = if (item.type == FileType.IMAGE) listOf(localPreviewItem) else emptyList(),
+                                viewerSiblingAudio = if (item.type == FileType.AUDIO) listOf(localPreviewItem) else emptyList(),
                             )
                         }
                     }
@@ -879,17 +881,24 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         } else {
             emptyList()
         }
+        val immediateAudioSiblings = if (item.type == FileType.AUDIO) {
+            val fromCurrentList = _uiState.value.items.filter { it.type == FileType.AUDIO }
+            if (fromCurrentList.any { it.path == item.path }) fromCurrentList else listOf(item)
+        } else {
+            emptyList()
+        }
 
         _uiState.update {
             it.copy(
                 viewingFile = item,
                 viewerSiblingImages = immediateSiblings,
+                viewerSiblingAudio = immediateAudioSiblings,
             )
         }
 
         viewModelScope.launch {
             preferences.recordRecentOpen(item.path)
-            if (item.type == FileType.IMAGE) {
+            if (item.type == FileType.IMAGE || item.type == FileType.AUDIO) {
                 val parent = item.file.parentFile ?: activeRootFile()
                 val matchingRoot = repository.allowedDriveRoots()
                     .firstOrNull { repository.isInsideRoot(parent, it) }
@@ -898,12 +907,16 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                     directory = parent,
                     rootDir = matchingRoot,
                     sortOption = SortOption.NAME_ASC,
-                ).filter { it.type == FileType.IMAGE }
+                ).filter { it.type == item.type }
 
                 if (siblings.isNotEmpty()) {
                     _uiState.update { state ->
                         if (state.viewingFile?.path == item.path) {
-                            state.copy(viewerSiblingImages = siblings)
+                            if (item.type == FileType.IMAGE) {
+                                state.copy(viewerSiblingImages = siblings)
+                            } else {
+                                state.copy(viewerSiblingAudio = siblings)
+                            }
                         } else {
                             state
                         }
@@ -921,7 +934,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun closeViewer() {
-        _uiState.update { it.copy(viewingFile = null, viewerSiblingImages = emptyList()) }
+        _uiState.update { it.copy(viewingFile = null, viewerSiblingImages = emptyList(), viewerSiblingAudio = emptyList()) }
         refreshAll()
     }
 
@@ -1439,7 +1452,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                 }
                 val wasViewingThis = _uiState.value.viewingFile?.path == item.path
                 if (wasViewingThis) {
-                    _uiState.update { it.copy(viewingFile = null, viewerSiblingImages = emptyList()) }
+                    _uiState.update { it.copy(viewingFile = null, viewerSiblingImages = emptyList(), viewerSiblingAudio = emptyList()) }
                 }
                 appLogger.log(AppLogCategory.ARCHIVE, message)
                 showFeedback(message)
@@ -1493,11 +1506,11 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         moveItemsToFolder(items, parent.absolutePath, parentName)
     }
 
-    fun deleteItems(items: List<FileItem>) {
+    fun deleteItems(items: List<FileItem>, forcePermanent: Boolean = false) {
         if (items.isEmpty()) return
         val safItems = items.filter { it.isSafUri }
         val localItems = items.filterNot { it.isSafUri }
-        val useRecycleBin = _uiState.value.recycleBinEnabled
+        val useRecycleBin = _uiState.value.recycleBinEnabled && !forcePermanent
 
         viewModelScope.launch {
             if (safItems.isNotEmpty() && localItems.isEmpty()) {

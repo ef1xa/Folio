@@ -2,6 +2,7 @@
     <string name="app_name">Folio</string>
     <string name="nav_files">Files</string>
     <string name="nav_recent">Recent</string>
+    <string name="nav_recycle_bin">Recycle Bin</string>
     <string name="nav_storage">Storage</string>
 
     <string name="internal_storage_label">Internal Storage</string>
@@ -40,6 +41,7 @@
     <string name="action_export">Export Copy</string>
     <string name="action_delete">Delete</string>
     <string name="action_move_to_recycle_bin">Move to Recycle Bin</string>
+    <string name="action_delete_permanently">Delete Permanently</string>
     <string name="action_restore">Restore</string>
     <string name="action_delete_forever">Delete Forever</string>
     <string name="action_empty_trash">Empty Recycle Bin</string>

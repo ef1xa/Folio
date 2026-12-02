@@ -97,6 +97,8 @@ fun RecentFilesTab(
     val filters = listOf(
         null to "All",
         FileType.IMAGE to "Images",
+        FileType.VIDEO to "Videos",
+        FileType.AUDIO to "Audio",
         FileType.PDF to "PDF",
         FileType.WORD to "Word",
         FileType.EXCEL to "Excel",
@@ -104,7 +106,6 @@ fun RecentFilesTab(
         FileType.MARKDOWN to "Markdown",
         FileType.CODE to "Code",
         FileType.CSV to "Tables",
-        FileType.AUDIO to "Audio",
         FileType.ARCHIVE to "Archives",
         FileType.APK to "APKs",
     )
@@ -163,23 +164,10 @@ fun RecentFilesTab(
 }
 
 @Composable
-fun StorageAndTrashTab(
-    totalBytes: Long,
-    breakdown: List<StorageCategoryStats>,
-    hasAllFilesAccess: Boolean,
-    drives: List<StorageDrive>,
+fun RecycleBinTab(
     trashEntries: List<TrashEntry>,
     recycleBinEnabled: Boolean,
-    appLoggingEnabled: Boolean,
-    appLogCount: Int,
-    onRequestAllFilesAccess: () -> Unit,
-    onRefreshDrives: () -> Unit,
-    onOpenDrive: (StorageDrive) -> Unit,
-    onFormatDrive: (StorageDrive) -> Unit,
-    onOpenPartitionManager: () -> Unit,
     onToggleRecycleBin: (Boolean) -> Unit,
-    onToggleAppLogging: (Boolean) -> Unit,
-    onOpenAppLogs: () -> Unit,
     onRestoreTrash: (TrashEntry) -> Unit,
     onDeleteForever: (TrashEntry) -> Unit,
     onEmptyTrash: () -> Unit,
@@ -187,7 +175,6 @@ fun StorageAndTrashTab(
 ) {
     var confirmEmptyTrash by remember { mutableStateOf(false) }
     var pendingPurgeEntry by remember { mutableStateOf<TrashEntry?>(null) }
-    val usbDrives = remember(drives) { drives.filter { it.isRemovable } }
 
     pendingPurgeEntry?.let { entry ->
         AlertDialog(
@@ -200,7 +187,7 @@ fun StorageAndTrashTab(
                     modifier = Modifier.size(28.dp),
                 )
             },
-            title = { Text(stringResource(R.string.action_delete_forever)) },
+            title = { Text(stringResource(R.string.action_delete_permanently)) },
             text = {
                 Text("Permanently delete \"${entry.displayName}\" from the Recycle Bin? This cannot be undone.")
             },
@@ -213,7 +200,7 @@ fun StorageAndTrashTab(
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
                     modifier = Modifier.testTag("confirm_purge_trash_item"),
                 ) {
-                    Text(stringResource(R.string.action_delete_forever))
+                    Text(stringResource(R.string.action_delete_permanently))
                 }
             },
             dismissButton = {
@@ -227,6 +214,14 @@ fun StorageAndTrashTab(
     if (confirmEmptyTrash) {
         AlertDialog(
             onDismissRequest = { confirmEmptyTrash = false },
+            icon = {
+                Icon(
+                    imageVector = Icons.Rounded.DeleteSweep,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.size(28.dp),
+                )
+            },
             title = { Text(stringResource(R.string.action_empty_trash)) },
             text = { Text("Permanently remove all ${trashEntries.size} item(s) in the Recycle Bin? This cannot be undone.") },
             confirmButton = {
@@ -247,6 +242,258 @@ fun StorageAndTrashTab(
             },
         )
     }
+
+    LazyColumn(
+        modifier = modifier
+            .fillMaxSize()
+            .testTag("recycle_bin_tab"),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 100.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        // Recycle Bin On/Off Toggle & 30-Day Retention Card
+        item(key = "recycle_bin_toggle_card") {
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier
+                    .widthIn(max = 640.dp)
+                    .fillMaxWidth()
+                    .testTag("recycle_bin_toggle_card"),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 18.dp, vertical = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.DeleteOutline,
+                        contentDescription = null,
+                        tint = if (recycleBinEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.recycle_bin_toggle_title),
+                            style = MaterialTheme.typography.titleMedium,
+                        )
+                        Text(
+                            text = stringResource(
+                                if (recycleBinEnabled) {
+                                    R.string.recycle_bin_toggle_subtitle_on
+                                } else {
+                                    R.string.recycle_bin_toggle_subtitle_off
+                                }
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(
+                        checked = recycleBinEnabled,
+                        onCheckedChange = onToggleRecycleBin,
+                        modifier = Modifier.testTag("recycle_bin_toggle_switch"),
+                    )
+                }
+            }
+        }
+
+        // Section Header + Empty Recycle Bin button
+        item(key = "trash_header") {
+            val totalTrashBytes = remember(trashEntries) { trashEntries.sumOf { it.sizeBytes } }
+            Row(
+                modifier = Modifier
+                    .widthIn(max = 640.dp)
+                    .fillMaxWidth()
+                    .padding(top = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column {
+                    Text(
+                        text = if (trashEntries.isEmpty()) {
+                            "Deleted Items"
+                        } else {
+                            "${trashEntries.size} item(s) · ${formatFileSize(totalTrashBytes)}"
+                        },
+                        style = MaterialTheme.typography.titleMedium,
+                    )
+                    if (trashEntries.isNotEmpty()) {
+                        Text(
+                            text = "Items are automatically removed after ${FileRepository.TRASH_RETENTION_DAYS} days",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+
+                if (trashEntries.isNotEmpty()) {
+                    TextButton(
+                        onClick = { confirmEmptyTrash = true },
+                        modifier = Modifier.testTag("empty_trash_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.DeleteSweep,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = stringResource(R.string.action_empty_trash),
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                }
+            }
+        }
+
+        if (trashEntries.isEmpty()) {
+            item(key = "empty_trash_card") {
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier
+                        .widthIn(max = 640.dp)
+                        .fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(32.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.DeleteOutline,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
+                            modifier = Modifier.size(48.dp),
+                        )
+                        Text(
+                            text = if (recycleBinEnabled) {
+                                stringResource(R.string.empty_trash_title)
+                            } else {
+                                "Recycle Bin is turned off"
+                            },
+                            style = MaterialTheme.typography.titleMedium,
+                        )
+                        Text(
+                            text = if (recycleBinEnabled) {
+                                stringResource(R.string.empty_trash_subtitle)
+                            } else {
+                                "Turn on the switch above to keep deleted files for 30 days before automatic removal."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
+                }
+            }
+        } else {
+            items(trashEntries, key = { it.id }) { entry ->
+                val elapsedDays = ((System.currentTimeMillis() - entry.deletedAt).coerceAtLeast(0L) /
+                    FileRepository.MILLIS_PER_DAY).toInt()
+                val daysLeft = (FileRepository.TRASH_RETENTION_DAYS - elapsedDays).coerceAtLeast(0)
+                val retentionLabel = when {
+                    daysLeft <= 0 -> "Deletes today"
+                    daysLeft == 1 -> "1 day left"
+                    else -> "$daysLeft days left"
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier
+                        .widthIn(max = 640.dp)
+                        .fillMaxWidth()
+                        .testTag("trash_item_${entry.displayName}"),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(fileTypeAccent(entry.type).copy(alpha = 0.13f)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = fileTypeIcon(entry.type),
+                                contentDescription = null,
+                                tint = fileTypeAccent(entry.type),
+                                modifier = Modifier.size(22.dp),
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = entry.displayName,
+                                style = MaterialTheme.typography.titleSmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = "${formatFileSize(entry.sizeBytes)} · Deleted ${formatTimestamp(entry.deletedAt)} · $retentionLabel",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        IconButton(
+                            onClick = { onRestoreTrash(entry) },
+                            modifier = Modifier.testTag("restore_trash_${entry.displayName}"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.RestoreFromTrash,
+                                contentDescription = "Restore ${entry.displayName}",
+                                tint = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                        IconButton(
+                            onClick = { pendingPurgeEntry = entry },
+                            modifier = Modifier.testTag("purge_trash_${entry.displayName}"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.DeleteForever,
+                                contentDescription = "Delete ${entry.displayName} permanently",
+                                tint = MaterialTheme.colorScheme.error,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun StorageAndTrashTab(
+    totalBytes: Long,
+    breakdown: List<StorageCategoryStats>,
+    hasAllFilesAccess: Boolean,
+    drives: List<StorageDrive>,
+    appLoggingEnabled: Boolean,
+    appLogCount: Int,
+    onRequestAllFilesAccess: () -> Unit,
+    onRefreshDrives: () -> Unit,
+    onOpenDrive: (StorageDrive) -> Unit,
+    onFormatDrive: (StorageDrive) -> Unit,
+    onOpenPartitionManager: () -> Unit,
+    onToggleAppLogging: (Boolean) -> Unit,
+    onOpenAppLogs: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val usbDrives = remember(drives) { drives.filter { it.isRemovable } }
 
     LazyColumn(
         modifier = modifier
@@ -721,214 +968,6 @@ fun StorageAndTrashTab(
                             Icon(Icons.Rounded.ReceiptLong, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(stringResource(R.string.action_view_app_logs))
-                        }
-                    }
-                }
-            }
-        }
-
-        // Recycle Bin / Trash Header
-        item(key = "trash_header") {
-            Row(
-                modifier = Modifier
-                    .widthIn(max = 640.dp)
-                    .fillMaxWidth()
-                    .padding(top = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.DeleteOutline,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.error,
-                    )
-                    Text(
-                        text = "${stringResource(R.string.trash_section_title)} (${trashEntries.size})",
-                        style = MaterialTheme.typography.titleLarge,
-                    )
-                }
-
-                if (trashEntries.isNotEmpty()) {
-                    TextButton(
-                        onClick = { confirmEmptyTrash = true },
-                        modifier = Modifier.testTag("empty_trash_button"),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.DeleteSweep,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.error,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = stringResource(R.string.action_empty_trash),
-                            color = MaterialTheme.colorScheme.error,
-                        )
-                    }
-                }
-            }
-        }
-
-        // Recycle Bin On/Off Toggle & 30-Day Retention Card
-        item(key = "recycle_bin_toggle_card") {
-            Surface(
-                shape = RoundedCornerShape(18.dp),
-                color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                modifier = Modifier
-                    .widthIn(max = 640.dp)
-                    .fillMaxWidth()
-                    .testTag("recycle_bin_toggle_card"),
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                    ) {
-                        Text(
-                            text = stringResource(R.string.recycle_bin_toggle_title),
-                            style = MaterialTheme.typography.titleSmall,
-                        )
-                        Text(
-                            text = stringResource(
-                                if (recycleBinEnabled) {
-                                    R.string.recycle_bin_toggle_subtitle_on
-                                } else {
-                                    R.string.recycle_bin_toggle_subtitle_off
-                                }
-                            ),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    Switch(
-                        checked = recycleBinEnabled,
-                        onCheckedChange = onToggleRecycleBin,
-                        modifier = Modifier.testTag("recycle_bin_toggle_switch"),
-                    )
-                }
-            }
-        }
-
-        if (trashEntries.isEmpty()) {
-            item(key = "empty_trash_card") {
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    modifier = Modifier
-                        .widthIn(max = 640.dp)
-                        .fillMaxWidth(),
-                ) {
-                    Column(
-                        modifier = Modifier.padding(28.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Text(
-                            text = if (recycleBinEnabled) {
-                                stringResource(R.string.empty_trash_title)
-                            } else {
-                                "Recycle Bin is turned off"
-                            },
-                            style = MaterialTheme.typography.titleMedium,
-                        )
-                        Text(
-                            text = if (recycleBinEnabled) {
-                                stringResource(R.string.empty_trash_subtitle)
-                            } else {
-                                "Turn on the switch above to keep deleted files for 30 days before automatic removal."
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            textAlign = TextAlign.Center,
-                        )
-                    }
-                }
-            }
-        } else {
-            items(trashEntries, key = { it.id }) { entry ->
-                val elapsedDays = ((System.currentTimeMillis() - entry.deletedAt).coerceAtLeast(0L) /
-                    FileRepository.MILLIS_PER_DAY).toInt()
-                val daysLeft = (FileRepository.TRASH_RETENTION_DAYS - elapsedDays).coerceAtLeast(0)
-                val retentionLabel = when {
-                    daysLeft <= 0 -> "Deletes today"
-                    daysLeft == 1 -> "1 day left"
-                    else -> "$daysLeft days left"
-                }
-
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    modifier = Modifier
-                        .widthIn(max = 640.dp)
-                        .fillMaxWidth()
-                        .testTag("trash_item_${entry.displayName}"),
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(40.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(fileTypeAccent(entry.type).copy(alpha = 0.13f)),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                imageVector = fileTypeIcon(entry.type),
-                                contentDescription = null,
-                                tint = fileTypeAccent(entry.type),
-                                modifier = Modifier.size(22.dp),
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = entry.displayName,
-                                style = MaterialTheme.typography.titleSmall,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                text = "${formatFileSize(entry.sizeBytes)} · Deleted ${formatTimestamp(entry.deletedAt)} · $retentionLabel",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        IconButton(
-                            onClick = { onRestoreTrash(entry) },
-                            modifier = Modifier.testTag("restore_trash_${entry.displayName}"),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.RestoreFromTrash,
-                                contentDescription = "Restore ${entry.displayName}",
-                                tint = MaterialTheme.colorScheme.primary,
-                            )
-                        }
-                        IconButton(
-                            onClick = { pendingPurgeEntry = entry },
-                            modifier = Modifier.testTag("purge_trash_${entry.displayName}"),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.DeleteForever,
-                                contentDescription = "Delete ${entry.displayName} forever",
-                                tint = MaterialTheme.colorScheme.error,
-                            )
                         }
                     }
                 }
