@@ -617,7 +617,7 @@ fun RecycleBinTab(
         // Recycle Bin On/Off Toggle & 30-Day Retention Card
         item(key = "recycle_bin_toggle_card") {
             Surface(
-                shape = RoundedCornerShape(20.dp),
+                shape = MaterialTheme.shapes.large,
                 color = MaterialTheme.colorScheme.surface,
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                 modifier = Modifier
@@ -666,7 +666,7 @@ fun RecycleBinTab(
             }
         }
 
-        // Section Header + Empty Recycle Bin button
+        // Section Header + Empty Bin button (weighted text column prevents button squishing/wrapping)
         item(key = "trash_header") {
             val totalTrashBytes = remember(trashEntries) { trashEntries.sumOf { it.sizeBytes } }
             Row(
@@ -675,9 +675,12 @@ fun RecycleBinTab(
                     .fillMaxWidth()
                     .padding(top = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Column {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
                     Text(
                         text = if (trashEntries.isEmpty()) {
                             "Deleted Items"
@@ -685,31 +688,42 @@ fun RecycleBinTab(
                             "${trashEntries.size} item(s) · ${formatFileSize(totalTrashBytes)}"
                         },
                         style = MaterialTheme.typography.titleMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                     if (trashEntries.isNotEmpty()) {
                         Text(
-                            text = "Items are automatically removed after ${FileRepository.TRASH_RETENTION_DAYS} days",
+                            text = "Auto-deletes after ${FileRepository.TRASH_RETENTION_DAYS} days",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
 
                 if (trashEntries.isNotEmpty()) {
-                    TextButton(
+                    OutlinedButton(
                         onClick = { confirmEmptyTrash = true },
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            contentColor = MaterialTheme.colorScheme.error,
+                        ),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f)),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                         modifier = Modifier.testTag("empty_trash_button"),
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.DeleteSweep,
-                            contentDescription = null,
+                            contentDescription = stringResource(R.string.action_empty_trash),
                             tint = MaterialTheme.colorScheme.error,
                             modifier = Modifier.size(18.dp),
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = stringResource(R.string.action_empty_trash),
+                            text = "Empty Bin",
                             color = MaterialTheme.colorScheme.error,
+                            maxLines = 1,
+                            softWrap = false,
                         )
                     }
                 }
@@ -719,24 +733,35 @@ fun RecycleBinTab(
         if (trashEntries.isEmpty()) {
             item(key = "empty_trash_card") {
                 Surface(
-                    shape = RoundedCornerShape(18.dp),
+                    shape = MaterialTheme.shapes.large,
                     color = MaterialTheme.colorScheme.surfaceContainerLow,
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     modifier = Modifier
                         .widthIn(max = 640.dp)
-                        .fillMaxWidth(),
+                        .fillMaxWidth()
+                        .testTag("empty_trash_card"),
                 ) {
                     Column(
-                        modifier = Modifier.padding(32.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 24.dp, vertical = 36.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.DeleteOutline,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
-                            modifier = Modifier.size(48.dp),
-                        )
+                        Box(
+                            modifier = Modifier
+                                .size(60.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.DeleteOutline,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                                modifier = Modifier.size(30.dp),
+                            )
+                        }
                         Text(
                             text = if (recycleBinEnabled) {
                                 stringResource(R.string.empty_trash_title)
@@ -744,6 +769,7 @@ fun RecycleBinTab(
                                 "Recycle Bin is turned off"
                             },
                             style = MaterialTheme.typography.titleMedium,
+                            textAlign = TextAlign.Center,
                         )
                         Text(
                             text = if (recycleBinEnabled) {
