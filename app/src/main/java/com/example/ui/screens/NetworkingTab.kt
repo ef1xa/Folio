@@ -180,6 +180,7 @@ fun NetworkingTab(
                     onRename = driveViewModel::renameDriveItem,
                     onTrash = driveViewModel::trashDriveItem,
                     onCancelUpload = driveViewModel::cancelUpload,
+                    onNotify = onNotify,
                 )
 
                 NetworkToolTab.WIFI_ANALYZER -> WifiAnalyzerPanel(

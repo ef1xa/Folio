@@ -1,7 +1,6 @@
 <resources>
     <string name="app_name">Folio</string>
     <string name="nav_files">Files</string>
-    <string name="nav_recent">Recent</string>
     <string name="nav_network">Network</string>
     <string name="nav_recycle_bin">Recycle Bin</string>
     <string name="nav_recycle_bin_short">Trash</string>

@@ -27,20 +27,25 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.AddToDrive
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.CloudUpload
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.FolderZip
 import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Send
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
@@ -49,10 +54,12 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -62,22 +69,28 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.AppLogCategory
+import com.example.data.AppLogLevel
 import com.example.data.AppLogger
 import com.example.model.FileItem
 import com.example.model.formatFileSize
 import com.example.network.GoogleDriveClient
 import com.example.network.GoogleDriveFolderCrumb
 import com.example.network.GoogleDriveItem
+import com.example.network.GoogleDriveShareHelper
 import com.example.network.GoogleDriveUploadProgress
 import com.example.ui.components.fileTypeAccent
 import com.example.ui.components.fileTypeIcon
@@ -88,6 +101,8 @@ import com.google.android.gms.auth.api.identity.Identity
 import com.google.android.gms.common.api.ApiException
 import com.google.android.gms.common.api.CommonStatusCodes
 import com.google.android.gms.common.api.Scope
+import kotlinx.coroutines.launch
+import java.io.File
 
 private tailrec fun Context.findActivity(): Activity? = when (this) {
     is Activity -> this
@@ -116,32 +131,62 @@ fun rememberGoogleDriveAuthorizeAction(
             AppLogCategory.DRIVE,
             "OAuth consent result: resultCode=${result.resultCode}, hasData=${result.data != null}",
         )
-        if (result.resultCode == Activity.RESULT_OK && result.data != null) {
+        val client = if (activity != null) {
+            Identity.getAuthorizationClient(activity)
+        } else {
+            Identity.getAuthorizationClient(context)
+        }
+
+        if (result.data != null) {
             runCatching {
-                val client = if (activity != null) {
-                    Identity.getAuthorizationClient(activity)
-                } else {
-                    Identity.getAuthorizationClient(context)
-                }
                 val authResult = client.getAuthorizationResultFromIntent(result.data)
                 val token = authResult.accessToken
-                if (!token.isNullOrBlank()) {
+                if (result.resultCode == Activity.RESULT_OK && !token.isNullOrBlank()) {
                     appLogger.log(AppLogCategory.DRIVE, "OAuth interactive consent succeeded")
                     onAccessToken(token)
+                } else if (result.resultCode != Activity.RESULT_OK) {
+                    val sha1 = GoogleDriveShareHelper.getAppSigningSha1(context)
+                    appLogger.log(
+                        AppLogCategory.DRIVE,
+                        "OAuth returned resultCode=${result.resultCode} with intent data (pkg=${context.packageName}, sha1=$sha1)",
+                        level = AppLogLevel.ERROR,
+                    )
+                    onBusyChanged(false)
+                    onError(
+                        "Direct Drive API sign-in was rejected by Google Play Services (resultCode=${result.resultCode}). " +
+                            "Register an Android OAuth client for this app's package name & SHA-1 below, or use Instant Send via the Google Drive app."
+                    )
                 } else {
                     onBusyChanged(false)
                     onError("Google Drive authorization did not return an access token.")
                 }
             }.onFailure { err ->
                 onBusyChanged(false)
-                val codeInfo = (err as? ApiException)?.let {
-                    " [code=${it.statusCode} ${CommonStatusCodes.getStatusCodeString(it.statusCode)}]"
-                }.orEmpty()
-                onError((err.localizedMessage ?: "Failed to read Google Drive authorization result.") + codeInfo)
+                val apiErr = err as? ApiException
+                val statusCode = apiErr?.statusCode
+                val statusName = statusCode?.let { CommonStatusCodes.getStatusCodeString(it) }
+                val sha1 = GoogleDriveShareHelper.getAppSigningSha1(context)
+                appLogger.log(
+                    AppLogCategory.DRIVE,
+                    "OAuth intent ApiException: code=$statusCode ($statusName), pkg=${context.packageName}, sha1=$sha1, msg=${err.localizedMessage}",
+                    level = AppLogLevel.ERROR,
+                )
+                val message = when (statusCode) {
+                    CommonStatusCodes.DEVELOPER_ERROR, 28444 ->
+                        "Google Play Services requires an Android OAuth client ID in Google Cloud Console (code=$statusCode $statusName). " +
+                            "Copy the Package Name & SHA-1 below to enable Direct API, or use Instant Send via the Google Drive app."
+                    CommonStatusCodes.CANCELED ->
+                        "Google Drive sign-in was cancelled."
+                    else -> {
+                        val codeTag = statusCode?.let { " [code=$it $statusName]" }.orEmpty()
+                        (err.localizedMessage ?: "Google Drive authorization failed.") + codeTag
+                    }
+                }
+                onError(message)
             }
         } else {
             onBusyChanged(false)
-            onError("Google Drive sign-in was cancelled (resultCode=${result.resultCode}).")
+            onError("Google Drive sign-in was cancelled.")
         }
     }
 
@@ -226,6 +271,7 @@ fun GoogleDrivePanel(
     onRename: (GoogleDriveItem, String) -> Unit,
     onTrash: (GoogleDriveItem) -> Unit,
     onCancelUpload: () -> Unit,
+    onNotify: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var showCreateFolderDialog by remember { mutableStateOf(false) }
@@ -263,6 +309,7 @@ fun GoogleDrivePanel(
                 isConnecting = state.isConnecting,
                 error = state.error,
                 onConnect = launchAuth,
+                onNotify = onNotify,
             )
         } else {
             GoogleDriveBrowserView(
@@ -340,12 +387,30 @@ private fun GoogleDriveDisconnectedView(
     isConnecting: Boolean,
     error: String?,
     onConnect: () -> Unit,
+    onNotify: (String) -> Unit,
 ) {
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+    val driveAppInstalled = remember(context) { GoogleDriveShareHelper.isGoogleDriveAppInstalled(context) }
+    val appSha1 = remember(context) { GoogleDriveShareHelper.getAppSigningSha1(context) }
+
+    val quickPickLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments(),
+        onResult = { uris ->
+            if (uris.isNotEmpty()) {
+                GoogleDriveShareHelper.sendUrisViaDriveApp(context, uris)
+                    .onSuccess { onNotify(it) }
+                    .onFailure { onNotify(it.localizedMessage ?: "Unable to open Google Drive") }
+            }
+        },
+    )
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
+        // Card 1: Instant zero-setup Google Drive App sender
         item {
             Card(
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
@@ -354,7 +419,7 @@ private fun GoogleDriveDisconnectedView(
             ) {
                 Column(
                     modifier = Modifier.padding(20.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Box(
@@ -374,17 +439,63 @@ private fun GoogleDriveDisconnectedView(
                         Spacer(Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Google Drive",
+                                text = "Send via Google Drive App",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold,
                             )
                             Text(
-                                text = "Send local files & full folders directly to your Google Drive, or download Drive files to Folio.",
+                                text = if (driveAppInstalled) {
+                                    "Ready now — uses the Google Drive app signed into your phone with zero setup."
+                                } else {
+                                    "Pick files or use any file/folder menu to send to Google Drive via Android share."
+                                },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
                     }
+
+                    Button(
+                        onClick = { quickPickLauncher.launch(arrayOf("*/*")) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("drive_instant_send_files_button"),
+                    ) {
+                        Icon(Icons.Rounded.Send, contentDescription = null)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Pick & Send Files to Drive")
+                    }
+
+                    Text(
+                        text = "Tip for folders: in the Files tab, tap the menu (⋮) on any folder or multi-select items and choose \"Send to Google Drive\" to pack & send entire folder trees instantly.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+
+        // Card 2: Direct in-app Google Drive API browser
+        item {
+            OutlinedCard(
+                shape = RoundedCornerShape(22.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier.padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text(
+                        text = "Direct Drive API Browser",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = "Browse Drive folders inside Folio, upload uncompressed folder trees, and download Drive files directly.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
 
                     if (error != null) {
                         Surface(
@@ -401,7 +512,7 @@ private fun GoogleDriveDisconnectedView(
                         }
                     }
 
-                    Button(
+                    OutlinedButton(
                         onClick = onConnect,
                         enabled = !isConnecting,
                         modifier = Modifier
@@ -413,40 +524,113 @@ private fun GoogleDriveDisconnectedView(
                             CircularProgressIndicator(
                                 modifier = Modifier.size(18.dp),
                                 strokeWidth = 2.dp,
-                                color = MaterialTheme.colorScheme.onPrimary,
                             )
                             Spacer(Modifier.width(8.dp))
                             Text("Connecting…")
                         } else {
-                            Icon(Icons.Rounded.AddToDrive, contentDescription = null)
+                            Icon(Icons.Rounded.CloudUpload, contentDescription = null)
                             Spacer(Modifier.width(8.dp))
-                            Text("Connect Google Drive")
+                            Text("Connect Direct Drive API")
                         }
+                    }
+
+                    if (error != null) {
+                        HorizontalDivider()
+                        AndroidOAuthSetupDetails(
+                            packageName = context.packageName,
+                            sha1 = appSha1,
+                            projectId = GoogleDriveShareHelper.GCP_PROJECT_ID,
+                            onCopy = { label, value ->
+                                clipboard.setText(AnnotatedString(value))
+                                onNotify("Copied $label")
+                            },
+                        )
                     }
                 }
             }
         }
+    }
+}
 
-        item {
-            OutlinedCard(
-                shape = RoundedCornerShape(18.dp),
-                modifier = Modifier.fillMaxWidth(),
+@Composable
+private fun AndroidOAuthSetupDetails(
+    packageName: String,
+    sha1: String,
+    projectId: String,
+    onCopy: (label: String, value: String) -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            text = "Android OAuth Client Setup (Google Cloud Console)",
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.SemiBold,
+        )
+        Text(
+            text = "In Google Cloud Console → APIs & Services → Credentials → Create Credentials → OAuth client ID (Android), enter these values:",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        CopyableMetadataRow(
+            label = "Package Name",
+            value = packageName,
+            testTag = "drive_copy_pkg_button",
+            onCopy = { onCopy("Package Name", packageName) },
+        )
+        CopyableMetadataRow(
+            label = "SHA-1 Fingerprint",
+            value = sha1,
+            testTag = "drive_copy_sha1_button",
+            onCopy = { onCopy("SHA-1 Fingerprint", sha1) },
+        )
+        CopyableMetadataRow(
+            label = "Cloud Project ID",
+            value = projectId,
+            testTag = "drive_copy_project_button",
+            onCopy = { onCopy("Cloud Project ID", projectId) },
+        )
+    }
+}
+
+@Composable
+private fun CopyableMetadataRow(
+    label: String,
+    value: String,
+    testTag: String,
+    onCopy: () -> Unit,
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 12.dp, top = 6.dp, bottom = 6.dp, end = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    text = value,
+                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            IconButton(
+                onClick = onCopy,
+                modifier = Modifier.testTag(testTag),
             ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Text(
-                        text = "Tip: Send Any File or Folder",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    Text(
-                        text = "In the Files tab, tap the menu (⋮) on any file or folder—or multi-select several items—and choose \"Send to Google Drive\" to upload entire folder trees with progress tracking.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
+                Icon(
+                    Icons.Rounded.ContentCopy,
+                    contentDescription = "Copy $label",
+                    modifier = Modifier.size(18.dp),
+                )
             }
         }
     }
@@ -813,8 +997,15 @@ fun SendToGoogleDriveDialog(
     onCreatePickerFolder: (String) -> Unit,
     onStartSend: (destinationFolderId: String, destinationFolderName: String) -> Unit,
     onCancelUpload: () -> Unit,
+    onGetShareUri: (File) -> Uri,
+    onNotify: (String) -> Unit,
 ) {
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+    val coroutineScope = rememberCoroutineScope()
     var showNewFolderPrompt by remember { mutableStateOf(false) }
+    var isPackingZip by remember { mutableStateOf(false) }
+    var quickSendError by remember { mutableStateOf<String?>(null) }
 
     val launchAuth = rememberGoogleDriveAuthorizeAction(
         onBusyChanged = onSetConnecting,
@@ -830,6 +1021,7 @@ fun SendToGoogleDriveDialog(
 
     val folderCount = itemsToSend.count { it.isDirectory }
     val fileCount = itemsToSend.count { !it.isDirectory }
+    val hasFolders = folderCount > 0
     val selectionSummary = remember(itemsToSend) {
         when {
             itemsToSend.size == 1 -> {
@@ -840,7 +1032,7 @@ fun SendToGoogleDriveDialog(
             folderCount > 0 && fileCount > 0 ->
                 "$folderCount folder${if (folderCount == 1) "" else "s"} & $fileCount file${if (fileCount == 1) "" else "s"}"
             folderCount > 0 ->
-                "$folderCount folder${if (folderCount == 1) "" else "s"} (recursive upload)"
+                "$folderCount folder${if (folderCount == 1) "" else "s"} (includes all contents)"
             else ->
                 "$fileCount file${if (fileCount == 1) "" else "s"}"
         }
@@ -850,7 +1042,7 @@ fun SendToGoogleDriveDialog(
 
     AlertDialog(
         onDismissRequest = {
-            if (activeProgress == null) onDismiss()
+            if (activeProgress == null && !isPackingZip) onDismiss()
         },
         icon = {
             Icon(
@@ -887,9 +1079,132 @@ fun SendToGoogleDriveDialog(
                     }
 
                     !driveState.isConnected -> {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
                         Text(
-                            text = "Sign in to your Google account to choose a Drive destination folder and upload.",
+                            text = "Instant Send (Google Drive App)",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = if (hasFolders) {
+                                "Works immediately with the Google Drive app on your phone. Pack folder trees as a ZIP to preserve subfolders, or send all files inside."
+                            } else {
+                                "Works immediately using the Google Drive app signed into your phone — pick your Drive folder right inside Google Drive."
+                            },
                             style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+
+                        if (quickSendError != null) {
+                            Text(
+                                text = quickSendError.orEmpty(),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                        }
+
+                        if (hasFolders) {
+                            Button(
+                                onClick = {
+                                    quickSendError = null
+                                    isPackingZip = true
+                                    coroutineScope.launch {
+                                        val result = GoogleDriveShareHelper.packAndSendAsZipViaDriveApp(
+                                            context = context,
+                                            targets = itemsToSend.map { File(it.path) },
+                                            getShareUri = onGetShareUri,
+                                        )
+                                        isPackingZip = false
+                                        result.onSuccess { msg ->
+                                            onNotify(msg)
+                                            onDismiss()
+                                        }.onFailure { err ->
+                                            quickSendError = err.localizedMessage ?: "Failed to pack folder for Google Drive"
+                                        }
+                                    }
+                                },
+                                enabled = !isPackingZip && !driveState.isConnecting,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("send_drive_app_zip_button"),
+                            ) {
+                                if (isPackingZip) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(18.dp),
+                                        strokeWidth = 2.dp,
+                                        color = MaterialTheme.colorScheme.onPrimary,
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("Packing Folder…")
+                                } else {
+                                    Icon(Icons.Rounded.FolderZip, contentDescription = null)
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("Send Folder as ZIP to Drive")
+                                }
+                            }
+
+                            OutlinedButton(
+                                onClick = {
+                                    quickSendError = null
+                                    GoogleDriveShareHelper.sendFilesViaDriveApp(
+                                        context = context,
+                                        targets = itemsToSend.map { File(it.path) },
+                                        getShareUri = onGetShareUri,
+                                    ).onSuccess { msg ->
+                                        onNotify(msg)
+                                        onDismiss()
+                                    }.onFailure { err ->
+                                        quickSendError = err.localizedMessage ?: "No files found inside folder"
+                                    }
+                                },
+                                enabled = !isPackingZip && !driveState.isConnecting,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("send_drive_app_files_button"),
+                            ) {
+                                Icon(Icons.Rounded.Send, contentDescription = null)
+                                Spacer(Modifier.width(8.dp))
+                                Text("Send Files Inside Folder")
+                            }
+                        } else {
+                            Button(
+                                onClick = {
+                                    quickSendError = null
+                                    GoogleDriveShareHelper.sendFilesViaDriveApp(
+                                        context = context,
+                                        targets = itemsToSend.map { File(it.path) },
+                                        getShareUri = onGetShareUri,
+                                    ).onSuccess { msg ->
+                                        onNotify(msg)
+                                        onDismiss()
+                                    }.onFailure { err ->
+                                        quickSendError = err.localizedMessage ?: "Unable to open Google Drive"
+                                    }
+                                },
+                                enabled = !driveState.isConnecting,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("send_drive_app_direct_button"),
+                            ) {
+                                Icon(Icons.Rounded.Send, contentDescription = null)
+                                Spacer(Modifier.width(8.dp))
+                                Text("Send via Google Drive App")
+                            }
+                        }
+
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
+
+                        Text(
+                            text = "Direct Drive API (Uncompressed Folder Sync)",
+                            style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         if (driveState.error != null) {
@@ -898,10 +1213,36 @@ fun SendToGoogleDriveDialog(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.error,
                             )
+                            val sha1 = remember(context) { GoogleDriveShareHelper.getAppSigningSha1(context) }
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                AssistChip(
+                                    onClick = {
+                                        clipboard.setText(AnnotatedString(context.packageName))
+                                        onNotify("Copied Package Name")
+                                    },
+                                    label = { Text("Copy Package") },
+                                    leadingIcon = {
+                                        Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    },
+                                )
+                                AssistChip(
+                                    onClick = {
+                                        clipboard.setText(AnnotatedString(sha1))
+                                        onNotify("Copied SHA-1")
+                                    },
+                                    label = { Text("Copy SHA-1") },
+                                    leadingIcon = {
+                                        Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    },
+                                )
+                            }
                         }
-                        Button(
+                        OutlinedButton(
                             onClick = launchAuth,
-                            enabled = !driveState.isConnecting,
+                            enabled = !driveState.isConnecting && !isPackingZip,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(48.dp)
@@ -911,15 +1252,15 @@ fun SendToGoogleDriveDialog(
                                 CircularProgressIndicator(
                                     modifier = Modifier.size(18.dp),
                                     strokeWidth = 2.dp,
-                                    color = MaterialTheme.colorScheme.onPrimary,
                                 )
                                 Spacer(Modifier.width(8.dp))
                                 Text("Connecting…")
                             } else {
                                 Icon(Icons.Rounded.AddToDrive, contentDescription = null)
                                 Spacer(Modifier.width(8.dp))
-                                Text("Connect Google Drive")
+                                Text("Connect Direct Drive API")
                             }
+                        }
                         }
                     }
 

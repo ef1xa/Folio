@@ -37,7 +37,6 @@ import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.automirrored.rounded.ViewList
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Folder
-import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.PieChart
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Wifi
@@ -53,7 +52,6 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FolderZip
 import androidx.compose.material.icons.rounded.GridView
-import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PieChart
 import androidx.compose.material.icons.rounded.Refresh
@@ -139,7 +137,6 @@ import com.example.ui.dragdrop.rememberDragDropController
 import com.example.ui.screens.AppLogsScreen
 import com.example.ui.screens.FilesBrowserTab
 import com.example.ui.screens.NetworkingTab
-import com.example.ui.screens.RecentFilesTab
 import com.example.ui.screens.RecycleBinTab
 import com.example.ui.screens.SendToGoogleDriveDialog
 import com.example.ui.screens.SettingsTab
@@ -522,7 +519,6 @@ fun FolioApp(
     val destinations = remember {
         listOf(
             NavDestination(AppTab.FILES, R.string.nav_files, Icons.Rounded.Folder, Icons.Outlined.Folder),
-            NavDestination(AppTab.RECENT, R.string.nav_recent, Icons.Rounded.History, Icons.Outlined.History),
             NavDestination(AppTab.NETWORK, R.string.nav_network, Icons.Rounded.Wifi, Icons.Outlined.Wifi),
             NavDestination(AppTab.RECYCLE_BIN, R.string.nav_recycle_bin_short, Icons.Rounded.Delete, Icons.Outlined.Delete),
             NavDestination(AppTab.STORAGE, R.string.nav_storage, Icons.Rounded.PieChart, Icons.Outlined.PieChart),
@@ -699,7 +695,6 @@ fun FolioApp(
                                             AppTab.FILES -> state.breadcrumbs.lastOrNull()?.let {
                                                 if (it.isRoot) stringResource(R.string.app_name) else it.name
                                             } ?: stringResource(R.string.app_name)
-                                            AppTab.RECENT -> stringResource(R.string.nav_recent)
                                             AppTab.NETWORK -> stringResource(R.string.nav_network)
                                             AppTab.RECYCLE_BIN -> stringResource(R.string.nav_recycle_bin)
                                             AppTab.STORAGE -> stringResource(R.string.nav_storage)
@@ -927,21 +922,6 @@ fun FolioApp(
                                 onRequestCreateFolder = { showCreateFolderDialog = true },
                                 onQuickShelfHeightChange = viewModel::setQuickShelfHeightDp,
                                 onToggleQuickShelfSizeLocked = viewModel::toggleQuickShelfSizeLocked,
-                                modifier = bodyModifier,
-                            )
-                            AppTab.RECENT -> RecentFilesTab(
-                                files = state.recentFiles,
-                                selectedFilter = state.recentFilter,
-                                tabsHeightDp = state.recentTabsHeightDp,
-                                isTabsSizeLocked = state.recentTabsSizeLocked,
-                                onTabsHeightChange = viewModel::setRecentTabsHeightDp,
-                                onToggleTabsSizeLocked = viewModel::toggleRecentTabsSizeLocked,
-                                onSelectFilter = viewModel::setRecentFilter,
-                                onOpenItem = viewModel::openItem,
-                                onOpenOptions = { optionsSheetItem = it },
-                                onDropComplete = ::handleDrop,
-                                dragAndDropEnabled = state.dragAndDropEnabled,
-                                showFileTimestamps = state.showFileTimestamps,
                                 modifier = bodyModifier,
                             )
                             AppTab.NETWORK -> NetworkingTab(
@@ -1198,6 +1178,8 @@ fun FolioApp(
                 driveViewModel.cancelUpload()
                 pendingDriveSendItems = null
             },
+            onGetShareUri = viewModel.repository::getShareUri,
+            onNotify = viewModel::notifyFeedback,
         )
     }
 
