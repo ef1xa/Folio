@@ -40,7 +40,6 @@ import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.MoreVert
-import androidx.compose.material.icons.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.RestoreFromTrash
 import androidx.compose.material.icons.rounded.Storage
@@ -871,15 +870,11 @@ fun StorageAndTrashTab(
     breakdown: List<StorageCategoryStats>,
     hasAllFilesAccess: Boolean,
     drives: List<StorageDrive>,
-    appLoggingEnabled: Boolean,
-    appLogCount: Int,
     onRequestAllFilesAccess: () -> Unit,
     onRefreshDrives: () -> Unit,
     onOpenDrive: (StorageDrive) -> Unit,
     onFormatDrive: (StorageDrive) -> Unit,
     onOpenPartitionManager: () -> Unit,
-    onToggleAppLogging: (Boolean) -> Unit,
-    onOpenAppLogs: () -> Unit,
     storageCleanerEnabled: Boolean = true,
     onOpenStorageCleaner: () -> Unit = {},
     modifier: Modifier = Modifier,
@@ -1347,80 +1342,6 @@ fun StorageAndTrashTab(
                             Icon(Icons.Rounded.CleaningServices, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(stringResource(R.string.action_partition_format))
-                        }
-                    }
-                }
-            }
-        }
-
-        // Whole-App Logging Option Card
-        item(key = "app_logging_card") {
-            Surface(
-                shape = RoundedCornerShape(20.dp),
-                color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                modifier = Modifier
-                    .widthIn(max = 640.dp)
-                    .fillMaxWidth()
-                    .testTag("app_logging_card"),
-            ) {
-                Column(
-                    modifier = Modifier.padding(20.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.ReceiptLong,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                        )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = stringResource(R.string.app_logging_title),
-                                style = MaterialTheme.typography.titleMedium,
-                            )
-                            Text(
-                                text = stringResource(R.string.app_logging_subtitle),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        Switch(
-                            checked = appLoggingEnabled,
-                            onCheckedChange = onToggleAppLogging,
-                            modifier = Modifier.testTag("storage_app_logging_switch"),
-                        )
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text(
-                            text = if (appLoggingEnabled) {
-                                "Recording · $appLogCount event(s)"
-                            } else {
-                                "Off · $appLogCount saved event(s)"
-                            },
-                            style = MaterialTheme.typography.labelMedium,
-                            color = if (appLoggingEnabled) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            },
-                        )
-                        FilledTonalButton(
-                            onClick = onOpenAppLogs,
-                            modifier = Modifier.testTag("open_app_logs_button"),
-                        ) {
-                            Icon(Icons.Rounded.ReceiptLong, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(stringResource(R.string.action_view_app_logs))
                         }
                     }
                 }
