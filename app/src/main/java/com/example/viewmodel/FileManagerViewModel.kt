@@ -1,23 +1,26 @@
 package com.example.viewmodel
 
 import android.app.Application
+import android.content.Context
 import android.net.Uri
-import android.provider.DocumentsContract
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.FileRepository
-import com.example.data.PhoneStorageRepository
 import com.example.data.UserPrefsState
 import com.example.data.WorkspacePreferences
 import com.example.model.AppTab
 import com.example.model.BreadcrumbSegment
+import com.example.model.ClipboardMode
+import com.example.model.FileClipboard
 import com.example.model.FileItem
 import com.example.model.FileType
-import com.example.model.MountedPhoneFolder
 import com.example.model.SortOption
 import com.example.model.StorageCategoryStats
+import com.example.model.StorageDrive
 import com.example.model.TrashEntry
 import com.example.model.ViewMode
+import com.example.print.FilePrintService
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -25,12 +28,6 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.io.File
-
-enum class StorageSourceMode {
-    INTERNAL_STORAGE,
-    WORKSPACE,
-    SAF_MOUNT,
-}
 
 sealed interface UndoAction {
     data class RestoreFromTrash(val entries: List<TrashEntry>) : UndoAction
@@ -45,10 +42,9 @@ data class SnackFeedback(
 
 data class FileManagerUiState(
     val currentTab: AppTab = AppTab.FILES,
-    val storageMode: StorageSourceMode = StorageSourceMode.WORKSPACE,
     val hasAllFilesAccess: Boolean = false,
-    val mountedFolders: List<MountedPhoneFolder> = emptyList(),
-    val activeMountedFolder: MountedPhoneFolder? = null,
+    val drives: List<StorageDrive> = emptyList(),
+    val activeDriveId: String = "internal_primary",
     val currentDirPath: String = "",
     val canNavigateUp: Boolean = false,
     val breadcrumbs: List<BreadcrumbSegment> = emptyList(),
@@ -67,43 +63,39 @@ data class FileManagerUiState(
     val isSearchActive: Boolean = false,
     val recentFilter: FileType? = null,
     val selectedPaths: Set<String> = emptySet(),
+    val clipboard: FileClipboard? = null,
     val viewingFile: FileItem? = null,
     val viewerSiblingImages: List<FileItem> = emptyList(),
     val isLoading: Boolean = true,
     val feedback: SnackFeedback? = null,
 ) {
     val isMultiSelectMode: Boolean get() = selectedPaths.isNotEmpty()
-    val isBrowsingInternalStorage: Boolean get() = storageMode == StorageSourceMode.INTERNAL_STORAGE
-    val isBrowsingSafMount: Boolean get() = storageMode == StorageSourceMode.SAF_MOUNT && activeMountedFolder != null
+    val activeDrive: StorageDrive?
+        get() = drives.firstOrNull { it.id == activeDriveId } ?: drives.firstOrNull()
     val activeRootLabel: String
-        get() = when (storageMode) {
-            StorageSourceMode.INTERNAL_STORAGE -> "Internal Storage"
-            StorageSourceMode.WORKSPACE -> "Home"
-            StorageSourceMode.SAF_MOUNT -> activeMountedFolder?.displayName ?: "Phone Folder"
-        }
+        get() = activeDrive?.label ?: "Internal Storage"
 }
 
 class FileManagerViewModel(application: Application) : AndroidViewModel(application) {
 
     val repository = FileRepository(application)
-    val phoneStorage = PhoneStorageRepository(application)
     private val preferences = WorkspacePreferences(application)
 
     private var latestPrefs = UserPrefsState()
-    private var phoneNavStack: List<BreadcrumbSegment> = emptyList()
     private var hadAllFilesAccessBefore: Boolean = repository.hasAllFilesAccess()
+    private var refreshJob: Job? = null
+    private var hasInitializedOnce = false
 
     private val _uiState = MutableStateFlow(
         run {
-            val granted = repository.hasAllFilesAccess()
-            val startMode = if (granted) StorageSourceMode.INTERNAL_STORAGE else StorageSourceMode.WORKSPACE
-            val startRoot = if (granted) repository.internalStorageRoot else repository.workspaceRoot
-            val startLabel = if (granted) "Internal Storage" else "Home"
+            val drives = repository.listStorageDrives()
+            val root = repository.internalStorageRoot
             FileManagerUiState(
-                storageMode = startMode,
-                hasAllFilesAccess = granted,
-                currentDirPath = startRoot.absolutePath,
-                breadcrumbs = repository.buildBreadcrumbs(startRoot, startRoot, startLabel),
+                hasAllFilesAccess = hadAllFilesAccessBefore,
+                drives = drives,
+                activeDriveId = drives.firstOrNull()?.id ?: "internal_primary",
+                currentDirPath = root.absolutePath,
+                breadcrumbs = repository.buildBreadcrumbs(root, root, "Internal Storage"),
             )
         }
     )
@@ -111,11 +103,8 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
 
     init {
         viewModelScope.launch {
-            val initialStarred = repository.ensureInitialized()
-            if (initialStarred.isNotEmpty()) {
-                preferences.setStarred(initialStarred, starred = true)
-            }
             preferences.prefsFlow.collectLatest { prefs ->
+                val prev = latestPrefs
                 latestPrefs = prefs
                 _uiState.update {
                     it.copy(
@@ -125,55 +114,96 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                         showQuickShelf = prefs.showQuickShelf,
                     )
                 }
-                refreshAll()
+                val needsFullReload = !hasInitializedOnce ||
+                    prev.sortOption != prefs.sortOption ||
+                    prev.starredPaths != prefs.starredPaths
+                hasInitializedOnce = true
+                if (needsFullReload) {
+                    refreshAll()
+                }
             }
         }
     }
 
     fun activeRootPath(): String {
-        val state = _uiState.value
-        return when (state.storageMode) {
-            StorageSourceMode.INTERNAL_STORAGE -> repository.internalStorageRoot.canonicalPath
-            StorageSourceMode.WORKSPACE -> repository.workspaceRoot.canonicalPath
-            StorageSourceMode.SAF_MOUNT -> state.activeMountedFolder?.let {
-                DocumentsContract.buildDocumentUriUsingTree(Uri.parse(it.treeUri), it.rootDocumentId).toString()
-            } ?: repository.workspaceRoot.canonicalPath
-        }
+        val driveRoot = _uiState.value.activeDrive?.rootPath
+        if (!driveRoot.isNullOrBlank()) return driveRoot
+        return runCatching { repository.internalStorageRoot.canonicalPath }
+            .getOrDefault(repository.internalStorageRoot.absolutePath)
     }
 
-    fun onCheckAllFilesPermission(autoSwitchOnGrant: Boolean = false) {
+    private fun activeRootFile(): File = File(activeRootPath())
+
+    fun onCheckAllFilesPermission() {
         val granted = repository.hasAllFilesAccess()
         val newlyGranted = granted && !hadAllFilesAccessBefore
         hadAllFilesAccessBefore = granted
 
-        _uiState.update { it.copy(hasAllFilesAccess = granted) }
+        if (newlyGranted) {
+            val drives = repository.listStorageDrives()
+            val root = repository.internalStorageRoot
+            val rootPath = runCatching { root.canonicalPath }.getOrDefault(root.absolutePath)
+            _uiState.update {
+                it.copy(
+                    hasAllFilesAccess = true,
+                    drives = drives,
+                    activeDriveId = drives.firstOrNull()?.id ?: "internal_primary",
+                    currentDirPath = rootPath,
+                    canNavigateUp = false,
+                    breadcrumbs = repository.buildBreadcrumbs(root, root, "Internal Storage"),
+                    isLoading = true,
+                )
+            }
+            showFeedback("Internal Storage access enabled")
+        } else {
+            _uiState.update { it.copy(hasAllFilesAccess = granted) }
+        }
+        refreshAll()
+    }
 
-        if (granted && (newlyGranted || autoSwitchOnGrant)) {
-            switchToInternalStorage()
-            if (newlyGranted) {
-                showFeedback("Internal Storage access enabled")
+    fun refreshDrives(notify: Boolean = false) {
+        val drives = repository.listStorageDrives()
+        val currentActiveId = _uiState.value.activeDriveId
+        val activeStillMounted = drives.any { it.id == currentActiveId && it.isMounted && !it.rootPath.isNullOrBlank() }
+
+        if (!activeStillMounted) {
+            val fallback = drives.firstOrNull()
+            val root = File(fallback?.rootPath ?: repository.internalStorageRoot.absolutePath)
+            val label = fallback?.label ?: "Internal Storage"
+            _uiState.update {
+                it.copy(
+                    drives = drives,
+                    activeDriveId = fallback?.id ?: "internal_primary",
+                    currentDirPath = root.absolutePath,
+                    canNavigateUp = false,
+                    breadcrumbs = repository.buildBreadcrumbs(root, root, label),
+                    selectedPaths = emptySet(),
+                )
             }
         } else {
-            refreshAll()
+            _uiState.update { it.copy(drives = drives) }
         }
+        if (notify) {
+            val usbCount = drives.count { it.isRemovable }
+            showFeedback(if (usbCount > 0) "Detected $usbCount USB drive(s)" else "No USB drives detected")
+        }
+        refreshAll()
     }
 
-    fun switchToInternalStorage() {
-        if (!repository.hasAllFilesAccess()) {
-            showFeedback("Grant All Files Access in Settings to browse Internal Storage")
+    fun selectDrive(drive: StorageDrive) {
+        val path = drive.rootPath ?: return
+        if (!drive.isMounted) {
+            showFeedback("${drive.label} is not mounted (${drive.stateLabel})")
             return
         }
-        phoneNavStack = emptyList()
-        val root = repository.internalStorageRoot.canonicalFile
+        val root = File(path)
         _uiState.update {
             it.copy(
                 currentTab = AppTab.FILES,
-                storageMode = StorageSourceMode.INTERNAL_STORAGE,
-                hasAllFilesAccess = true,
-                activeMountedFolder = null,
+                activeDriveId = drive.id,
                 currentDirPath = root.absolutePath,
                 canNavigateUp = false,
-                breadcrumbs = repository.buildBreadcrumbs(root, root, "Internal Storage"),
+                breadcrumbs = repository.buildBreadcrumbs(root, root, drive.label),
                 selectedPaths = emptySet(),
                 isSearchActive = false,
                 searchQuery = "",
@@ -183,78 +213,33 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         refreshAll()
     }
 
-    fun switchToWorkspace() {
-        phoneNavStack = emptyList()
-        val root = repository.workspaceRoot.canonicalFile
-        _uiState.update {
-            it.copy(
-                currentTab = AppTab.FILES,
-                storageMode = StorageSourceMode.WORKSPACE,
-                activeMountedFolder = null,
-                currentDirPath = root.absolutePath,
-                canNavigateUp = false,
-                breadcrumbs = repository.buildBreadcrumbs(root, root, "Home"),
-                selectedPaths = emptySet(),
-                isSearchActive = false,
-                searchQuery = "",
-                isLoading = true,
-            )
-        }
-        refreshAll()
-    }
-
-    fun mountPhoneFolder(treeUri: Uri) {
+    fun quickFormatUsbDrive(drive: StorageDrive) {
         viewModelScope.launch {
-            phoneStorage.mountTree(treeUri)
-                .onSuccess { folder ->
-                    preferences.addMountedTreeUri(folder.treeUri)
-                    openMountedPhoneFolder(folder)
-                    showFeedback("Mounted folder \"${folder.displayName}\"")
+            repository.quickFormatUsbDrive(drive)
+                .onSuccess { deletedCount ->
+                    val drives = repository.listStorageDrives()
+                    val refreshedDrive = drives.firstOrNull { it.id == drive.id }
+                    if (_uiState.value.activeDriveId == drive.id && refreshedDrive?.rootPath != null) {
+                        val root = File(refreshedDrive.rootPath)
+                        _uiState.update {
+                            it.copy(
+                                drives = drives,
+                                currentDirPath = root.absolutePath,
+                                canNavigateUp = false,
+                                breadcrumbs = repository.buildBreadcrumbs(root, root, refreshedDrive.label),
+                                selectedPaths = emptySet(),
+                            )
+                        }
+                    } else {
+                        _uiState.update { it.copy(drives = drives) }
+                    }
+                    showFeedback("Formatted \"${drive.label}\" ($deletedCount item(s) erased)")
+                    refreshAll()
                 }
                 .onFailure { err ->
-                    showFeedback(err.message ?: "Could not mount folder")
+                    showFeedback(err.message ?: "Could not format ${drive.label}")
                 }
         }
-    }
-
-    fun unmountPhoneFolder(folder: MountedPhoneFolder) {
-        viewModelScope.launch {
-            phoneStorage.releaseTree(Uri.parse(folder.treeUri))
-            preferences.removeMountedTreeUri(folder.treeUri)
-            if (_uiState.value.activeMountedFolder?.treeUri == folder.treeUri) {
-                if (repository.hasAllFilesAccess()) switchToInternalStorage() else switchToWorkspace()
-            } else {
-                refreshAll()
-            }
-            showFeedback("Unmounted \"${folder.displayName}\"")
-        }
-    }
-
-    fun openMountedPhoneFolder(folder: MountedPhoneFolder) {
-        val treeUri = Uri.parse(folder.treeUri)
-        val rootDocUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, folder.rootDocumentId).toString()
-        val rootCrumb = BreadcrumbSegment(
-            name = folder.displayName,
-            path = rootDocUri,
-            isRoot = true,
-            documentId = folder.rootDocumentId,
-        )
-        phoneNavStack = listOf(rootCrumb)
-        _uiState.update {
-            it.copy(
-                currentTab = AppTab.FILES,
-                storageMode = StorageSourceMode.SAF_MOUNT,
-                activeMountedFolder = folder,
-                currentDirPath = rootDocUri,
-                canNavigateUp = false,
-                breadcrumbs = phoneNavStack,
-                selectedPaths = emptySet(),
-                isSearchActive = false,
-                searchQuery = "",
-                isLoading = true,
-            )
-        }
-        refreshAll()
     }
 
     fun selectTab(tab: AppTab) {
@@ -270,56 +255,26 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun navigateToDirectory(path: String) {
-        val state = _uiState.value
-        val activeMounted = state.activeMountedFolder
-        if (state.storageMode == StorageSourceMode.SAF_MOUNT && activeMounted != null && path.startsWith("content://")) {
-            val existingIdx = phoneNavStack.indexOfFirst { it.path == path }
-            if (existingIdx >= 0) {
-                phoneNavStack = phoneNavStack.take(existingIdx + 1)
-            } else {
-                val matchingFolder = (state.items + state.allFolders).firstOrNull { it.path == path }
-                val docId = matchingFolder?.documentId
-                    ?: runCatching { DocumentsContract.getDocumentId(Uri.parse(path)) }.getOrNull()
-                    ?: activeMounted.rootDocumentId
-                val name = matchingFolder?.name ?: docId.substringAfterLast('/')
-                phoneNavStack = phoneNavStack + BreadcrumbSegment(
-                    name = name,
-                    path = path,
-                    isRoot = false,
-                    documentId = docId,
-                )
-            }
-            _uiState.update {
-                it.copy(
-                    currentTab = AppTab.FILES,
-                    currentDirPath = path,
-                    canNavigateUp = phoneNavStack.size > 1,
-                    breadcrumbs = phoneNavStack,
-                    selectedPaths = emptySet(),
-                    isSearchActive = false,
-                    searchQuery = "",
-                )
-            }
-            refreshAll()
-            return
-        }
-
-        // Standard filesystem navigation (Internal Storage OR Workspace)
         val dir = File(path)
-        if (!dir.exists() || !dir.isDirectory) return
-        val isInternal = repository.hasAllFilesAccess() && repository.isInsideRoot(dir, repository.internalStorageRoot)
-        val rootDir = if (isInternal) repository.internalStorageRoot else repository.workspaceRoot
-        val rootLabel = if (isInternal) "Internal Storage" else "Home"
-        val nextMode = if (isInternal) StorageSourceMode.INTERNAL_STORAGE else StorageSourceMode.WORKSPACE
+        if (!dir.exists() || !dir.isDirectory || !repository.isInsideAllowedStorage(dir)) return
+        val canonicalDir = runCatching { dir.canonicalPath }.getOrDefault(dir.absolutePath)
 
-        phoneNavStack = emptyList()
+        // Match which drive contains this directory
+        val drives = _uiState.value.drives.ifEmpty { repository.listStorageDrives() }
+        val matchingDrive = drives.firstOrNull { drive ->
+            val rp = drive.rootPath ?: return@firstOrNull false
+            repository.isInsideRoot(dir, File(rp))
+        }
+        val rootDir = File(matchingDrive?.rootPath ?: activeRootPath())
+        val rootPath = runCatching { rootDir.canonicalPath }.getOrDefault(rootDir.absolutePath)
+        val rootLabel = matchingDrive?.label ?: _uiState.value.activeRootLabel
+
         _uiState.update {
             it.copy(
                 currentTab = AppTab.FILES,
-                storageMode = nextMode,
-                activeMountedFolder = null,
-                currentDirPath = dir.canonicalPath,
-                canNavigateUp = dir.canonicalPath != rootDir.canonicalPath,
+                activeDriveId = matchingDrive?.id ?: it.activeDriveId,
+                currentDirPath = canonicalDir,
+                canNavigateUp = canonicalDir != rootPath,
                 breadcrumbs = repository.buildBreadcrumbs(dir, rootDir, rootLabel),
                 selectedPaths = emptySet(),
                 isSearchActive = false,
@@ -330,73 +285,58 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun navigateUp(): Boolean {
-        val state = _uiState.value
-        if (state.storageMode == StorageSourceMode.SAF_MOUNT) {
-            if (phoneNavStack.size <= 1) return false
-            phoneNavStack = phoneNavStack.dropLast(1)
-            val parentCrumb = phoneNavStack.last()
-            _uiState.update {
-                it.copy(
-                    currentDirPath = parentCrumb.path,
-                    canNavigateUp = phoneNavStack.size > 1,
-                    breadcrumbs = phoneNavStack,
-                    selectedPaths = emptySet(),
-                )
-            }
-            refreshAll()
-            return true
-        }
-
-        val rootDir = if (state.storageMode == StorageSourceMode.INTERNAL_STORAGE) {
-            repository.internalStorageRoot
-        } else {
-            repository.workspaceRoot
-        }
-        val current = File(state.currentDirPath)
-        if (current.canonicalPath == rootDir.canonicalPath) return false
-        val parent = current.parentFile ?: rootDir
+        val rootPath = activeRootPath()
+        val current = File(_uiState.value.currentDirPath)
+        val currentCanonical = runCatching { current.canonicalPath }.getOrDefault(current.absolutePath)
+        if (currentCanonical == rootPath) return false
+        val parent = current.parentFile ?: activeRootFile()
         navigateToDirectory(parent.absolutePath)
         return true
     }
 
     fun openItem(item: FileItem) {
         if (item.isDirectory) {
-            if (item.isPhoneStorage) {
-                val matchingMount = _uiState.value.mountedFolders.firstOrNull { it.treeUri == item.treeUri }
-                if (matchingMount != null && _uiState.value.activeMountedFolder?.treeUri != matchingMount.treeUri) {
-                    openMountedPhoneFolder(matchingMount)
-                }
-            }
             navigateToDirectory(item.path)
+            return
+        }
+
+        // Open viewer IMMEDIATELY on single tap — no async delay, cannot be clobbered by DataStore refresh!
+        val immediateSiblings = if (item.type == FileType.IMAGE) {
+            val fromCurrentList = _uiState.value.items.filter { it.type == FileType.IMAGE }
+            if (fromCurrentList.any { it.path == item.path }) fromCurrentList else listOf(item)
         } else {
-            viewModelScope.launch {
-                preferences.recordRecentOpen(item.starKey)
-                val siblings = if (item.type == FileType.IMAGE) {
-                    if (item.isPhoneStorage) {
-                        _uiState.value.items.filter { it.type == FileType.IMAGE }
-                    } else {
-                        val parent = item.file.parentFile ?: currentLocalRootDir()
-                        val root = if (repository.isInsideRoot(parent, repository.internalStorageRoot)) {
-                            repository.internalStorageRoot
+            emptyList()
+        }
+
+        _uiState.update {
+            it.copy(
+                viewingFile = item,
+                viewerSiblingImages = immediateSiblings,
+            )
+        }
+
+        viewModelScope.launch {
+            preferences.recordRecentOpen(item.path)
+            if (item.type == FileType.IMAGE) {
+                val parent = item.file.parentFile ?: activeRootFile()
+                val matchingRoot = repository.allowedDriveRoots()
+                    .firstOrNull { repository.isInsideRoot(parent, it) }
+                    ?: activeRootFile()
+                val siblings = repository.listDirectory(
+                    directory = parent,
+                    rootDir = matchingRoot,
+                    starredPaths = latestPrefs.starredPaths,
+                    sortOption = SortOption.NAME_ASC,
+                ).filter { it.type == FileType.IMAGE }
+
+                if (siblings.isNotEmpty()) {
+                    _uiState.update { state ->
+                        if (state.viewingFile?.path == item.path) {
+                            state.copy(viewerSiblingImages = siblings)
                         } else {
-                            repository.workspaceRoot
+                            state
                         }
-                        repository.listDirectory(
-                            directory = parent,
-                            rootDir = root,
-                            starredKeys = latestPrefs.starredRelativePaths,
-                            sortOption = SortOption.NAME_ASC,
-                            fastFolderStats = true,
-                        ).filter { it.type == FileType.IMAGE }
                     }
-                } else {
-                    emptyList()
-                }
-                _uiState.update {
-                    it.copy(
-                        viewingFile = item,
-                        viewerSiblingImages = siblings,
-                    )
                 }
             }
         }
@@ -405,13 +345,55 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     fun switchViewerFile(item: FileItem) {
         _uiState.update { it.copy(viewingFile = item) }
         viewModelScope.launch {
-            preferences.recordRecentOpen(item.starKey)
+            preferences.recordRecentOpen(item.path)
         }
     }
 
     fun closeViewer() {
         _uiState.update { it.copy(viewingFile = null, viewerSiblingImages = emptyList()) }
         refreshAll()
+    }
+
+    fun printFile(context: Context, item: FileItem) {
+        viewModelScope.launch {
+            FilePrintService.printFile(context, item)
+                .onFailure { err ->
+                    showFeedback(err.message ?: "Unable to print \"${item.name}\"")
+                }
+        }
+    }
+
+    fun stageClipboard(items: List<FileItem>, mode: ClipboardMode) {
+        if (items.isEmpty()) return
+        val label = if (items.size == 1) "\"${items.first().name}\"" else "${items.size} items"
+        val verb = if (mode == ClipboardMode.CUT) "Cut" else "Copied"
+        _uiState.update {
+            it.copy(
+                clipboard = FileClipboard(items = items, mode = mode),
+                selectedPaths = emptySet(),
+            )
+        }
+        showFeedback("$verb $label — navigate to a folder and tap Paste Here")
+    }
+
+    fun clearClipboard() {
+        _uiState.update { it.copy(clipboard = null) }
+    }
+
+    fun pasteClipboardHere() {
+        val clip = _uiState.value.clipboard ?: return
+        val destPath = _uiState.value.currentDirPath
+        val destName = _uiState.value.breadcrumbs.lastOrNull()?.name ?: _uiState.value.activeRootLabel
+        when (clip.mode) {
+            ClipboardMode.COPY -> {
+                copyItemsToFolder(clip.items, destPath, destName)
+                _uiState.update { it.copy(clipboard = null) }
+            }
+            ClipboardMode.CUT -> {
+                cutItemsToFolder(clip.items, destPath, destName)
+                _uiState.update { it.copy(clipboard = null) }
+            }
+        }
     }
 
     fun toggleSelection(path: String) {
@@ -471,121 +453,84 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
 
     fun createFolder(name: String) {
         viewModelScope.launch {
-            val activeMounted = _uiState.value.activeMountedFolder
-            if (_uiState.value.storageMode == StorageSourceMode.SAF_MOUNT && activeMounted != null) {
-                val parentDocId = currentPhoneDocId(activeMounted)
-                phoneStorage.createFolder(Uri.parse(activeMounted.treeUri), parentDocId, name)
-                    .onSuccess {
-                        showFeedback("Created folder \"$name\"")
-                        refreshAll()
-                    }
-                    .onFailure { err -> showFeedback(err.message ?: "Could not create folder") }
-            } else {
-                val dir = File(_uiState.value.currentDirPath)
-                repository.createFolder(dir, name)
-                    .onSuccess { created ->
-                        showFeedback("Created folder \"${created.name}\"")
-                        refreshAll()
-                    }
-                    .onFailure { err -> showFeedback(err.message ?: "Could not create folder") }
-            }
+            val dir = File(_uiState.value.currentDirPath)
+            repository.createFolder(dir, name)
+                .onSuccess { created ->
+                    showFeedback("Created folder \"${created.name}\"")
+                    refreshAll()
+                }
+                .onFailure { err -> showFeedback(err.message ?: "Could not create folder") }
         }
     }
 
     fun createTextFile(name: String, content: String) {
         viewModelScope.launch {
-            val activeMounted = _uiState.value.activeMountedFolder
-            if (_uiState.value.storageMode == StorageSourceMode.SAF_MOUNT && activeMounted != null) {
-                val parentDocId = currentPhoneDocId(activeMounted)
-                phoneStorage.createTextFile(Uri.parse(activeMounted.treeUri), parentDocId, name, content)
-                    .onSuccess {
-                        showFeedback("Created \"$name\"")
-                        refreshAll()
-                    }
-                    .onFailure { err -> showFeedback(err.message ?: "Could not create file") }
-            } else {
-                val dir = File(_uiState.value.currentDirPath)
-                repository.createTextFile(dir, name, content)
-                    .onSuccess { created ->
-                        showFeedback("Created \"${created.name}\"")
-                        refreshAll()
-                    }
-                    .onFailure { err -> showFeedback(err.message ?: "Could not create file") }
-            }
+            val dir = File(_uiState.value.currentDirPath)
+            repository.createTextFile(dir, name, content)
+                .onSuccess { created ->
+                    showFeedback("Created \"${created.name}\"")
+                    refreshAll()
+                }
+                .onFailure { err -> showFeedback(err.message ?: "Could not create file") }
         }
     }
 
     fun renameItem(item: FileItem, newName: String) {
         viewModelScope.launch {
-            if (item.isPhoneStorage) {
-                phoneStorage.renameDocument(item, newName)
-                    .onSuccess { pair ->
-                        preferences.remapPaths(listOf(pair))
-                        showFeedback("Renamed to \"$newName\"")
-                        refreshAll()
-                    }
-                    .onFailure { err -> showFeedback(err.message ?: "Rename failed") }
-            } else {
-                repository.renameFile(item.file, newName)
-                    .onSuccess { pair ->
-                        preferences.remapPaths(listOf(pair))
-                        showFeedback("Renamed to \"$newName\"")
-                        refreshAll()
-                    }
-                    .onFailure { err -> showFeedback(err.message ?: "Rename failed") }
-            }
+            repository.renameFile(item.file, newName)
+                .onSuccess { pair ->
+                    preferences.remapPaths(listOf(pair))
+                    showFeedback("Renamed to \"$newName\"")
+                    refreshAll()
+                }
+                .onFailure { err -> showFeedback(err.message ?: "Rename failed") }
         }
     }
 
     fun duplicateItem(item: FileItem) {
         viewModelScope.launch {
-            if (item.isPhoneStorage) {
-                phoneStorage.duplicateDocument(item)
-                    .onSuccess {
-                        showFeedback("Duplicated \"${item.name}\"")
-                        refreshAll()
-                    }
-                    .onFailure { err -> showFeedback(err.message ?: "Duplicate failed") }
-            } else {
-                repository.duplicateFile(item.file)
-                    .onSuccess { copy ->
-                        showFeedback("Duplicated as \"${copy.name}\"")
-                        refreshAll()
-                    }
-                    .onFailure { err -> showFeedback(err.message ?: "Duplicate failed") }
-            }
+            repository.duplicateFile(item.file)
+                .onSuccess { copy ->
+                    showFeedback("Duplicated as \"${copy.name}\"")
+                    refreshAll()
+                }
+                .onFailure { err -> showFeedback(err.message ?: "Duplicate failed") }
         }
     }
 
-    fun moveItemsToFolder(items: List<FileItem>, targetFolderPath: String, targetFolderName: String) {
+    fun copyItemsToFolder(items: List<FileItem>, targetFolderPath: String, targetFolderName: String) {
         if (items.isEmpty()) return
         viewModelScope.launch {
-            val activeMounted = _uiState.value.activeMountedFolder
-            if (items.first().isPhoneStorage && activeMounted != null && targetFolderPath.startsWith("content://")) {
-                val targetDocId = phoneNavStack.firstOrNull { it.path == targetFolderPath }?.documentId
-                    ?: (_uiState.value.items + _uiState.value.allFolders).firstOrNull { it.path == targetFolderPath }?.documentId
-                    ?: runCatching { DocumentsContract.getDocumentId(Uri.parse(targetFolderPath)) }.getOrNull()
-                    ?: activeMounted.rootDocumentId
-
-                phoneStorage.moveDocuments(items, Uri.parse(activeMounted.treeUri), targetDocId)
-                    .onSuccess { count ->
-                        if (count == 0) {
-                            showFeedback("Already inside $targetFolderName")
-                        } else {
-                            val label = if (count == 1) {
-                                "Moved \"${items.first().name}\" to $targetFolderName"
-                            } else {
-                                "Moved $count items to $targetFolderName"
-                            }
-                            _uiState.update { it.copy(selectedPaths = emptySet()) }
-                            showFeedback(label)
-                            refreshAll()
-                        }
+            val targetDir = File(targetFolderPath)
+            repository.copyFiles(items.map { it.file }, targetDir)
+                .onSuccess { copied ->
+                    val label = if (copied.size == 1) {
+                        "Copied \"${items.first().name}\" to $targetFolderName"
+                    } else {
+                        "Copied ${copied.size} items to $targetFolderName"
                     }
-                    .onFailure { err -> showFeedback(err.message ?: "Could not move items") }
-                return@launch
-            }
+                    _uiState.update { it.copy(selectedPaths = emptySet()) }
+                    showFeedback(label)
+                    refreshAll()
+                }
+                .onFailure { err ->
+                    showFeedback(err.message ?: "Could not copy items")
+                }
+        }
+    }
 
+    fun cutItemsToFolder(items: List<FileItem>, targetFolderPath: String, targetFolderName: String) {
+        moveItemsToFolder(items, targetFolderPath, targetFolderName, verb = "Cut")
+    }
+
+    fun moveItemsToFolder(
+        items: List<FileItem>,
+        targetFolderPath: String,
+        targetFolderName: String,
+        verb: String = "Moved",
+    ) {
+        if (items.isEmpty()) return
+        viewModelScope.launch {
             val targetDir = File(targetFolderPath)
             repository.moveFiles(items.map { it.file }, targetDir)
                 .onSuccess { movedAbsolutePairs ->
@@ -594,9 +539,9 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                     } else {
                         preferences.remapPaths(movedAbsolutePairs)
                         val label = if (movedAbsolutePairs.size == 1) {
-                            "Moved \"${items.first().name}\" to $targetFolderName"
+                            "$verb \"${items.first().name}\" to $targetFolderName"
                         } else {
-                            "Moved ${movedAbsolutePairs.size} items to $targetFolderName"
+                            "$verb ${movedAbsolutePairs.size} items to $targetFolderName"
                         }
                         _uiState.update { it.copy(selectedPaths = emptySet()) }
                         showFeedback(label, UndoAction.ReverseMove(movedAbsolutePairs))
@@ -610,26 +555,17 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun moveItemsToParent(items: List<FileItem>) {
-        val state = _uiState.value
-        val activeMounted = state.activeMountedFolder
-        if (state.storageMode == StorageSourceMode.SAF_MOUNT && activeMounted != null) {
-            if (phoneNavStack.size <= 1) {
-                showFeedback("Already at ${activeMounted.displayName} root")
-                return
-            }
-            val parentCrumb = phoneNavStack[phoneNavStack.size - 2]
-            moveItemsToFolder(items, parentCrumb.path, parentCrumb.name)
+        val rootPath = activeRootPath()
+        val rootLabel = _uiState.value.activeRootLabel
+        val current = File(_uiState.value.currentDirPath)
+        val currentCanonical = runCatching { current.canonicalPath }.getOrDefault(current.absolutePath)
+        if (currentCanonical == rootPath) {
+            showFeedback("Already at $rootLabel")
             return
         }
-
-        val rootDir = currentLocalRootDir()
-        val current = File(state.currentDirPath)
-        if (current.canonicalPath == rootDir.canonicalPath) {
-            showFeedback("Already at ${state.activeRootLabel}")
-            return
-        }
-        val parent = current.parentFile ?: rootDir
-        val parentName = if (parent.canonicalPath == rootDir.canonicalPath) state.activeRootLabel else parent.name
+        val parent = current.parentFile ?: activeRootFile()
+        val parentCanonical = runCatching { parent.canonicalPath }.getOrDefault(parent.absolutePath)
+        val parentName = if (parentCanonical == rootPath) rootLabel else parent.name
         moveItemsToFolder(items, parent.absolutePath, parentName)
     }
 
@@ -638,7 +574,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         viewModelScope.launch {
             val allCurrentlyStarred = items.all { it.isStarred }
             val targetState = !allCurrentlyStarred
-            preferences.setStarred(items.map { it.starKey }, starred = targetState)
+            preferences.setStarred(items.map { it.path }, starred = targetState)
             val label = when {
                 items.size == 1 && targetState -> "Starred \"${items.first().name}\""
                 items.size == 1 && !targetState -> "Removed star from \"${items.first().name}\""
@@ -654,28 +590,6 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     fun moveItemsToTrash(items: List<FileItem>) {
         if (items.isEmpty()) return
         viewModelScope.launch {
-            if (items.first().isPhoneStorage) {
-                phoneStorage.deleteDocuments(items)
-                    .onSuccess { count ->
-                        val label = if (count == 1) {
-                            "Deleted \"${items.first().name}\""
-                        } else {
-                            "Deleted $count items"
-                        }
-                        _uiState.update { state ->
-                            val closeViewer = state.viewingFile?.path in items.map { it.path }
-                            state.copy(
-                                selectedPaths = emptySet(),
-                                viewingFile = if (closeViewer) null else state.viewingFile,
-                            )
-                        }
-                        showFeedback(label)
-                        refreshAll()
-                    }
-                    .onFailure { err -> showFeedback(err.message ?: "Could not delete file") }
-                return@launch
-            }
-
             repository.moveToTrash(items.map { it.file })
                 .onSuccess { entries ->
                     if (entries.isNotEmpty()) {
@@ -764,32 +678,19 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     fun importUris(uris: List<Uri>) {
         if (uris.isEmpty()) return
         viewModelScope.launch {
-            val activeMounted = _uiState.value.activeMountedFolder
-            if (_uiState.value.storageMode == StorageSourceMode.SAF_MOUNT && activeMounted != null) {
-                val parentDocId = currentPhoneDocId(activeMounted)
-                phoneStorage.importUrisIntoTree(uris, Uri.parse(activeMounted.treeUri), parentDocId)
-                    .onSuccess { count ->
-                        showFeedback("Added $count file(s) to ${activeMounted.displayName}")
-                        refreshAll()
-                    }
-                    .onFailure { err -> showFeedback(err.message ?: "Import failed") }
-            } else {
-                val dir = File(_uiState.value.currentDirPath)
-                repository.importFromUris(uris, dir)
-                    .onSuccess { count ->
-                        showFeedback("Imported $count file(s)")
-                        refreshAll()
-                    }
-                    .onFailure { err -> showFeedback(err.message ?: "Import failed") }
-            }
+            val dir = File(_uiState.value.currentDirPath)
+            repository.importFromUris(uris, dir)
+                .onSuccess { count ->
+                    showFeedback("Imported $count file(s)")
+                    refreshAll()
+                }
+                .onFailure { err -> showFeedback(err.message ?: "Import failed") }
         }
     }
 
     fun exportFile(item: FileItem, destinationUri: Uri) {
         viewModelScope.launch {
-            val result = item.parsedUri?.let { phoneStorage.exportUriToUri(it, destinationUri) }
-                ?: repository.exportToUri(item.file, destinationUri)
-            result
+            repository.exportToUri(item.file, destinationUri)
                 .onSuccess { showFeedback("Exported \"${item.name}\"") }
                 .onFailure { err -> showFeedback(err.message ?: "Export failed") }
         }
@@ -800,136 +701,84 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun refreshAll() {
-        viewModelScope.launch {
-            val state = _uiState.value
-            val starred = latestPrefs.starredRelativePaths
+        refreshJob?.cancel()
+        refreshJob = viewModelScope.launch {
+            val snapshot = _uiState.value
+            val starred = latestPrefs.starredPaths
             val sort = latestPrefs.sortOption
             val allFilesGranted = repository.hasAllFilesAccess()
-            val mountedList = phoneStorage.resolveMountedFolders(latestPrefs.mountedTreeUris)
+            val drives = repository.listStorageDrives()
 
-            var effectiveMode = state.storageMode
-            if (effectiveMode == StorageSourceMode.INTERNAL_STORAGE && !allFilesGranted) {
-                effectiveMode = StorageSourceMode.WORKSPACE
-            }
-            val activeMounted = if (effectiveMode == StorageSourceMode.SAF_MOUNT) {
-                state.activeMountedFolder?.let { cur -> mountedList.firstOrNull { it.treeUri == cur.treeUri } }
+            val activeDrive = drives.firstOrNull { it.id == snapshot.activeDriveId && it.isMounted && !it.rootPath.isNullOrBlank() }
+                ?: drives.firstOrNull()
+            val root = File(activeDrive?.rootPath ?: repository.internalStorageRoot.absolutePath)
+            val rootCanonical = runCatching { root.canonicalPath }.getOrDefault(root.absolutePath)
+            val rootLabel = activeDrive?.label ?: "Internal Storage"
+
+            val currentDir = File(snapshot.currentDirPath)
+                .takeIf { allFilesGranted && it.exists() && it.isDirectory && repository.isInsideRoot(it, root) }
+                ?: root
+            val currentCanonical = runCatching { currentDir.canonicalPath }.getOrDefault(currentDir.absolutePath)
+
+            val dirItems = if (!allFilesGranted) {
+                emptyList()
+            } else if (snapshot.isSearchActive && snapshot.searchQuery.isNotBlank()) {
+                repository.searchDirectory(root, snapshot.searchQuery, starred, sort)
             } else {
-                null
-            }
-            if (effectiveMode == StorageSourceMode.SAF_MOUNT && activeMounted == null) {
-                effectiveMode = if (allFilesGranted) StorageSourceMode.INTERNAL_STORAGE else StorageSourceMode.WORKSPACE
+                repository.listDirectory(currentDir, root, starred, sort)
             }
 
-            val dirItems: List<FileItem>
-            val allFolders: List<FileItem>
-            val currentPath: String
-            val crumbs: List<BreadcrumbSegment>
-            val canUp: Boolean
-
-            when (effectiveMode) {
-                StorageSourceMode.SAF_MOUNT -> {
-                    val mounted = activeMounted!!
-                    val treeUri = Uri.parse(mounted.treeUri)
-                    if (phoneNavStack.isEmpty()) {
-                        val rootDocUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, mounted.rootDocumentId).toString()
-                        phoneNavStack = listOf(
-                            BreadcrumbSegment(
-                                name = mounted.displayName,
-                                path = rootDocUri,
-                                isRoot = true,
-                                documentId = mounted.rootDocumentId,
-                            )
-                        )
-                    }
-                    val currentDocId = currentPhoneDocId(mounted)
-                    dirItems = if (state.isSearchActive && state.searchQuery.isNotBlank()) {
-                        phoneStorage.searchInTree(treeUri, mounted.rootDocumentId, state.searchQuery, starred, sort)
-                    } else {
-                        phoneStorage.listChildren(treeUri, currentDocId, starred, sort)
-                    }
-                    allFolders = phoneStorage.listFoldersInTree(treeUri, mounted.rootDocumentId, starred, maxDepth = 2)
-                    currentPath = phoneNavStack.last().path
-                    crumbs = phoneNavStack
-                    canUp = phoneNavStack.size > 1
-                }
-                StorageSourceMode.INTERNAL_STORAGE -> {
-                    val root = repository.internalStorageRoot
-                    val currentDir = File(state.currentDirPath)
-                        .takeIf { it.exists() && it.isDirectory && repository.isInsideRoot(it, root) }
-                        ?: root
-                    dirItems = if (state.isSearchActive && state.searchQuery.isNotBlank()) {
-                        repository.searchDirectory(root, state.searchQuery, starred, sort, maxDepth = 4)
-                    } else {
-                        repository.listDirectory(currentDir, root, starred, sort, fastFolderStats = true)
-                    }
-                    allFolders = repository.listFoldersUnder(root, starred, maxDepth = 1, fastFolderStats = true)
-                    currentPath = currentDir.canonicalPath
-                    crumbs = repository.buildBreadcrumbs(currentDir, root, "Internal Storage")
-                    canUp = currentPath != root.canonicalPath
-                }
-                StorageSourceMode.WORKSPACE -> {
-                    val root = repository.workspaceRoot
-                    val currentDir = File(state.currentDirPath)
-                        .takeIf { it.exists() && it.isDirectory && repository.isInsideRoot(it, root) }
-                        ?: root
-                    dirItems = if (state.isSearchActive && state.searchQuery.isNotBlank()) {
-                        repository.searchDirectory(root, state.searchQuery, starred, sort)
-                    } else {
-                        repository.listDirectory(currentDir, root, starred, sort, fastFolderStats = false)
-                    }
-                    allFolders = repository.listFoldersUnder(root, starred, maxDepth = 3, fastFolderStats = false)
-                    currentPath = currentDir.canonicalPath
-                    crumbs = repository.buildBreadcrumbs(currentDir, root, "Home")
-                    canUp = currentPath != root.canonicalPath
-                }
+            val topFolders = if (allFilesGranted) {
+                repository.listTopFolders(root, starred)
+            } else {
+                emptyList()
             }
 
             val recentSourceFiles = if (allFilesGranted) {
-                repository.listRecentInternalFiles(starred) + repository.listAllWorkspaceFiles(starred)
+                repository.listRecentFiles(starred)
             } else {
-                repository.listAllWorkspaceFiles(starred)
-            }.distinctBy { it.path }
-
-            val recentRank = latestPrefs.recentRelativePaths.withIndex().associate { it.value to it.index }
+                emptyList()
+            }
+            val recentRank = latestPrefs.recentPaths.withIndex().associate { it.value to it.index }
             val recentOrdered = recentSourceFiles.sortedWith(
-                compareBy<FileItem> { recentRank[it.starKey] ?: Int.MAX_VALUE }
+                compareBy<FileItem> { recentRank[it.path] ?: Int.MAX_VALUE }
                     .thenByDescending { it.lastModified }
             )
 
-            val localStarred = repository.listStarredItems(starred)
-            val phoneStarred = starred.filter { it.startsWith("content://") }.mapNotNull { uriStr ->
-                phoneStorage.queryItemByUri(Uri.parse(uriStr), starredKeys = starred)
+            val starredList = if (allFilesGranted) {
+                repository.listStarredItems(starred)
+            } else {
+                emptyList()
             }
-            val combinedStarred = (localStarred + phoneStarred).sortedWith(
-                compareByDescending<FileItem> { it.isDirectory }.thenBy { it.name.lowercase() }
-            )
 
             val trash = repository.listTrash()
-            val (totalBytes, breakdown) = repository.computeStorageBreakdown()
-
-            val updatedViewing = state.viewingFile?.let { viewing ->
-                if (viewing.isPhoneStorage) {
-                    dirItems.firstOrNull { it.path == viewing.path } ?: viewing.copy(isStarred = viewing.starKey in starred)
-                } else if (viewing.file.exists()) {
-                    dirItems.firstOrNull { it.path == viewing.path } ?: viewing.copy(isStarred = viewing.starKey in starred)
-                } else {
-                    null
-                }
+            val (totalBytes, breakdown) = if (allFilesGranted) {
+                repository.computeStorageBreakdown(repository.internalStorageRoot)
+            } else {
+                0L to emptyList()
             }
 
-            _uiState.update {
-                it.copy(
-                    storageMode = effectiveMode,
+            // Compute updatedViewing against LIVE state inside update{} so we NEVER close a viewer opened mid-refresh!
+            _uiState.update { current ->
+                val updatedViewing = current.viewingFile?.let { viewing ->
+                    if (viewing.file.exists()) {
+                        dirItems.firstOrNull { it.path == viewing.path }
+                            ?: viewing.copy(isStarred = viewing.path in starred)
+                    } else {
+                        null
+                    }
+                }
+                current.copy(
                     hasAllFilesAccess = allFilesGranted,
-                    mountedFolders = mountedList,
-                    activeMountedFolder = activeMounted,
-                    currentDirPath = currentPath,
-                    canNavigateUp = canUp,
-                    breadcrumbs = crumbs,
+                    drives = drives,
+                    activeDriveId = activeDrive?.id ?: current.activeDriveId,
+                    currentDirPath = currentCanonical,
+                    canNavigateUp = allFilesGranted && currentCanonical != rootCanonical,
+                    breadcrumbs = repository.buildBreadcrumbs(currentDir, root, rootLabel),
                     items = dirItems,
-                    allFolders = allFolders,
+                    allFolders = topFolders,
                     recentFiles = recentOrdered,
-                    starredItems = combinedStarred,
+                    starredItems = starredList,
                     trashEntries = trash,
                     storageTotalBytes = totalBytes,
                     storageBreakdown = breakdown,
@@ -938,18 +787,6 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                 )
             }
         }
-    }
-
-    private fun currentLocalRootDir(): File {
-        return if (_uiState.value.storageMode == StorageSourceMode.INTERNAL_STORAGE) {
-            repository.internalStorageRoot
-        } else {
-            repository.workspaceRoot
-        }
-    }
-
-    private fun currentPhoneDocId(mounted: MountedPhoneFolder): String {
-        return phoneNavStack.lastOrNull()?.documentId ?: mounted.rootDocumentId
     }
 
     private fun showFeedback(message: String, undoAction: UndoAction? = null) {

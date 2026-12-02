@@ -10,6 +10,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.FileDownload
+import androidx.compose.material.icons.rounded.Print
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarOutline
@@ -26,10 +27,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import com.example.data.FileRepository
-import com.example.data.PhoneStorageRepository
 import com.example.model.FileItem
 import com.example.model.FileType
 import com.example.model.formatFileSize
+import com.example.model.isPrintableFileType
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -37,10 +38,10 @@ fun FileViewerScreen(
     file: FileItem,
     siblingImages: List<FileItem>,
     repository: FileRepository,
-    phoneStorage: PhoneStorageRepository,
     onBack: () -> Unit,
     onSwitchImage: (FileItem) -> Unit,
     onToggleStar: (FileItem) -> Unit,
+    onPrint: (FileItem) -> Unit,
     onShare: (FileItem) -> Unit,
     onExport: (FileItem) -> Unit,
     onDelete: (FileItem) -> Unit,
@@ -86,6 +87,14 @@ fun FileViewerScreen(
                     }
                 },
                 actions = {
+                    if (isPrintableFileType(file.type)) {
+                        IconButton(
+                            onClick = { onPrint(file) },
+                            modifier = Modifier.testTag("viewer_print_button"),
+                        ) {
+                            Icon(Icons.Rounded.Print, contentDescription = "Print file")
+                        }
+                    }
                     IconButton(
                         onClick = { onToggleStar(file) },
                         modifier = Modifier.testTag("viewer_star_button"),
@@ -137,17 +146,27 @@ fun FileViewerScreen(
                 item = file,
                 modifier = contentMod,
             )
+            FileType.WORD -> WordDocumentViewerPane(
+                item = file,
+                modifier = contentMod,
+            )
+            FileType.EXCEL -> ExcelWorkbookViewerPane(
+                item = file,
+                modifier = contentMod,
+            )
+            FileType.POWERPOINT -> PowerPointViewerPane(
+                item = file,
+                modifier = contentMod,
+            )
             FileType.MARKDOWN, FileType.CODE, FileType.TEXT -> TextCodeMarkdownViewerPane(
                 item = file,
                 repository = repository,
-                phoneStorage = phoneStorage,
                 onSaved = onFileModified,
                 modifier = contentMod,
             )
             FileType.CSV -> CsvTableViewerPane(
                 item = file,
                 repository = repository,
-                phoneStorage = phoneStorage,
                 modifier = contentMod,
             )
             FileType.AUDIO -> AudioPlayerPane(
@@ -157,7 +176,6 @@ fun FileViewerScreen(
             FileType.OTHER, FileType.FOLDER -> BinaryInspectorPane(
                 item = file,
                 repository = repository,
-                phoneStorage = phoneStorage,
                 modifier = contentMod,
             )
         }

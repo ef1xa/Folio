@@ -21,26 +21,30 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.clickable
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.DeleteForever
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.History
-import androidx.compose.material.icons.rounded.LinkOff
-import androidx.compose.material.icons.rounded.PhoneAndroid
+import androidx.compose.material.icons.rounded.LockOpen
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.RestoreFromTrash
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.StarOutline
+import androidx.compose.material.icons.rounded.Storage
+import androidx.compose.material.icons.rounded.Usb
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -65,8 +69,8 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.model.FileItem
 import com.example.model.FileType
-import com.example.model.MountedPhoneFolder
 import com.example.model.StorageCategoryStats
+import com.example.model.StorageDrive
 import com.example.model.TrashEntry
 import com.example.model.formatFileSize
 import com.example.model.formatTimestamp
@@ -89,6 +93,9 @@ fun RecentFilesTab(
         null to "All",
         FileType.IMAGE to "Images",
         FileType.PDF to "PDF",
+        FileType.WORD to "Word",
+        FileType.EXCEL to "Excel",
+        FileType.POWERPOINT to "Slides",
         FileType.MARKDOWN to "Markdown",
         FileType.CODE to "Code",
         FileType.CSV to "Tables",
@@ -191,19 +198,20 @@ fun StorageAndTrashTab(
     totalBytes: Long,
     breakdown: List<StorageCategoryStats>,
     hasAllFilesAccess: Boolean,
-    mountedFolders: List<MountedPhoneFolder>,
+    drives: List<StorageDrive>,
     trashEntries: List<TrashEntry>,
     onRequestAllFilesAccess: () -> Unit,
-    onOpenInternalStorage: () -> Unit,
-    onConnectPhoneFolder: () -> Unit,
-    onOpenMountedFolder: (MountedPhoneFolder) -> Unit,
-    onDisconnectFolder: (MountedPhoneFolder) -> Unit,
+    onRefreshDrives: () -> Unit,
+    onOpenDrive: (StorageDrive) -> Unit,
+    onFormatDrive: (StorageDrive) -> Unit,
+    onOpenSystemStorageSettings: () -> Unit,
     onRestoreTrash: (TrashEntry) -> Unit,
     onDeleteForever: (TrashEntry) -> Unit,
     onEmptyTrash: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var confirmEmptyTrash by remember { mutableStateOf(false) }
+    val usbDrives = remember(drives) { drives.filter { it.isRemovable } }
 
     if (confirmEmptyTrash) {
         AlertDialog(
@@ -237,136 +245,182 @@ fun StorageAndTrashTab(
         verticalArrangement = Arrangement.spacedBy(16.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        // Storage Breakdown Visual Card
-        item(key = "storage_card") {
-            Surface(
-                shape = RoundedCornerShape(20.dp),
-                color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                modifier = Modifier
-                    .widthIn(max = 640.dp)
-                    .fillMaxWidth(),
-            ) {
-                Column(
-                    modifier = Modifier.padding(20.dp),
-                    verticalArrangement = Arrangement.spacedBy(16.dp),
+        if (!hasAllFilesAccess) {
+            item(key = "storage_access_prompt") {
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier
+                        .widthIn(max = 640.dp)
+                        .fillMaxWidth(),
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                    Column(
+                        modifier = Modifier.padding(20.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        Column {
-                            Text(
-                                text = stringResource(R.string.storage_overview_title),
-                                style = MaterialTheme.typography.titleLarge,
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Storage,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
                             )
                             Text(
-                                text = "${breakdown.sumOf { it.fileCount }} files indexed locally",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                text = stringResource(R.string.internal_storage_banner_title),
+                                style = MaterialTheme.typography.titleMedium,
                             )
                         }
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = MaterialTheme.colorScheme.primaryContainer,
+                        Text(
+                            text = stringResource(R.string.internal_storage_banner_body),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Button(
+                            onClick = onRequestAllFilesAccess,
+                            modifier = Modifier.testTag("storage_allow_access_button"),
                         ) {
-                            Text(
-                                text = formatFileSize(totalBytes),
-                                style = MaterialTheme.typography.titleSmall,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                            )
+                            Icon(Icons.Rounded.LockOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(stringResource(R.string.action_allow_access))
                         }
                     }
-
-                    // Donut chart + Category breakdown
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(20.dp),
+                }
+            }
+        } else {
+            // Storage Breakdown Visual Card
+            item(key = "storage_card") {
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier
+                        .widthIn(max = 640.dp)
+                        .fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(20.dp),
+                        verticalArrangement = Arrangement.spacedBy(16.dp),
                     ) {
-                        val trackColor = MaterialTheme.colorScheme.surfaceContainerHigh
-                        Box(
-                            modifier = Modifier.size(124.dp),
-                            contentAlignment = Alignment.Center,
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
-                            Canvas(modifier = Modifier.fillMaxSize()) {
-                                val strokeWidth = 18.dp.toPx()
-                                val inset = strokeWidth / 2f
-                                val arcSize = Size(size.width - strokeWidth, size.height - strokeWidth)
-                                val topLeft = Offset(inset, inset)
-
-                                drawArc(
-                                    color = trackColor,
-                                    startAngle = 0f,
-                                    sweepAngle = 360f,
-                                    useCenter = false,
-                                    topLeft = topLeft,
-                                    size = arcSize,
-                                    style = Stroke(width = strokeWidth),
-                                )
-
-                                if (totalBytes > 0L) {
-                                    var startAngle = -90f
-                                    breakdown.forEach { cat ->
-                                        val sweep = ((cat.bytes.toFloat() / totalBytes.toFloat()) * 360f)
-                                            .coerceAtLeast(4f)
-                                        drawArc(
-                                            color = fileTypeAccent(cat.type),
-                                            startAngle = startAngle,
-                                            sweepAngle = (sweep - 2f).coerceAtLeast(2f),
-                                            useCenter = false,
-                                            topLeft = topLeft,
-                                            size = arcSize,
-                                            style = Stroke(width = strokeWidth, cap = StrokeCap.Butt),
-                                        )
-                                        startAngle += sweep
-                                    }
-                                }
-                            }
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Column {
                                 Text(
-                                    text = formatFileSize(totalBytes),
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Bold,
+                                    text = stringResource(R.string.storage_overview_title),
+                                    style = MaterialTheme.typography.titleLarge,
                                 )
                                 Text(
-                                    text = "Used",
-                                    style = MaterialTheme.typography.labelSmall,
+                                    text = "${breakdown.sumOf { it.fileCount }} files indexed on device",
+                                    style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.primaryContainer,
+                            ) {
+                                Text(
+                                    text = formatFileSize(totalBytes),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                )
+                            }
                         }
 
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        // Donut chart + Category breakdown
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(20.dp),
                         ) {
-                            breakdown.take(5).forEach { cat ->
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(10.dp)
-                                            .clip(CircleShape)
-                                            .background(fileTypeAccent(cat.type)),
+                            val trackColor = MaterialTheme.colorScheme.surfaceContainerHigh
+                            Box(
+                                modifier = Modifier.size(124.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Canvas(modifier = Modifier.fillMaxSize()) {
+                                    val strokeWidth = 18.dp.toPx()
+                                    val inset = strokeWidth / 2f
+                                    val arcSize = Size(size.width - strokeWidth, size.height - strokeWidth)
+                                    val topLeft = Offset(inset, inset)
+
+                                    drawArc(
+                                        color = trackColor,
+                                        startAngle = 0f,
+                                        sweepAngle = 360f,
+                                        useCenter = false,
+                                        topLeft = topLeft,
+                                        size = arcSize,
+                                        style = Stroke(width = strokeWidth),
                                     )
-                                    Spacer(modifier = Modifier.width(8.dp))
+
+                                    if (totalBytes > 0L) {
+                                        var startAngle = -90f
+                                        breakdown.forEach { cat ->
+                                            val sweep = ((cat.bytes.toFloat() / totalBytes.toFloat()) * 360f)
+                                                .coerceAtLeast(4f)
+                                            drawArc(
+                                                color = fileTypeAccent(cat.type),
+                                                startAngle = startAngle,
+                                                sweepAngle = (sweep - 2f).coerceAtLeast(2f),
+                                                useCenter = false,
+                                                topLeft = topLeft,
+                                                size = arcSize,
+                                                style = Stroke(width = strokeWidth, cap = StrokeCap.Butt),
+                                            )
+                                            startAngle += sweep
+                                        }
+                                    }
+                                }
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                     Text(
-                                        text = cat.label,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f),
+                                        text = formatFileSize(totalBytes),
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
                                     )
                                     Text(
-                                        text = formatFileSize(cat.bytes),
-                                        style = MaterialTheme.typography.labelMedium,
+                                        text = "Used",
+                                        style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
+                                }
+                            }
+
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                breakdown.take(6).forEach { cat ->
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(10.dp)
+                                                .clip(CircleShape)
+                                                .background(fileTypeAccent(cat.type)),
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(
+                                            text = cat.label,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        Text(
+                                            text = formatFileSize(cat.bytes),
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -375,15 +429,16 @@ fun StorageAndTrashTab(
             }
         }
 
-        // Connected Phone Folders Card
-        item(key = "phone_folders_card") {
+        // USB & External Drives Card with Format Option
+        item(key = "usb_drives_card") {
             Surface(
                 shape = RoundedCornerShape(20.dp),
                 color = MaterialTheme.colorScheme.surface,
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                 modifier = Modifier
                     .widthIn(max = 640.dp)
-                    .fillMaxWidth(),
+                    .fillMaxWidth()
+                    .testTag("usb_drives_card"),
             ) {
                 Column(
                     modifier = Modifier.padding(20.dp),
@@ -399,113 +454,125 @@ fun StorageAndTrashTab(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.PhoneAndroid,
+                                imageVector = Icons.Rounded.Usb,
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.tertiary,
                             )
                             Text(
-                                text = stringResource(R.string.connected_phone_folders_title),
+                                text = stringResource(R.string.usb_drives_title),
                                 style = MaterialTheme.typography.titleMedium,
                             )
                         }
-                        FilledTonalButton(
-                            onClick = onConnectPhoneFolder,
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        TextButton(
+                            onClick = onRefreshDrives,
+                            modifier = Modifier.testTag("refresh_usb_drives_button"),
                         ) {
-                            Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text("Connect")
+                            Text(stringResource(R.string.action_refresh_drives))
                         }
                     }
 
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = if (hasAllFilesAccess) {
-                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
-                        } else {
-                            MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.6f)
-                        },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable {
-                                if (hasAllFilesAccess) onOpenInternalStorage() else onRequestAllFilesAccess()
-                            },
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = stringResource(R.string.internal_storage_label),
-                                    style = MaterialTheme.typography.titleSmall,
-                                )
-                                Text(
-                                    text = if (hasAllFilesAccess) {
-                                        "Full Internal Storage enabled — tap to browse"
-                                    } else {
-                                        "Tap to enable All Files Access in Settings"
-                                    },
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            Button(
-                                onClick = {
-                                    if (hasAllFilesAccess) onOpenInternalStorage() else onRequestAllFilesAccess()
-                                },
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                            ) {
-                                Text(if (hasAllFilesAccess) "Open" else "Allow")
-                            }
-                        }
-                    }
-
-                    if (mountedFolders.isEmpty()) {
+                    if (usbDrives.isEmpty()) {
                         Text(
-                            text = "You can also mount specific SD card or external folders with the Connect button above.",
+                            text = "No USB drive detected. Plug in a USB-C / OTG flash drive or SD card to browse, copy/move files, or format it.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                        OutlinedButton(
+                            onClick = onOpenSystemStorageSettings,
+                            modifier = Modifier.testTag("usb_system_settings_button"),
+                        ) {
+                            Icon(Icons.Rounded.Settings, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(stringResource(R.string.action_system_format))
+                        }
                     } else {
-                        mountedFolders.forEach { folder ->
+                        usbDrives.forEach { drive ->
                             Surface(
-                                shape = RoundedCornerShape(12.dp),
+                                shape = RoundedCornerShape(14.dp),
                                 color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clickable { onOpenMountedFolder(folder) },
+                                    .testTag("usb_drive_item_${drive.id}"),
                             ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
+                                Column(
+                                    modifier = Modifier.padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.PhoneAndroid,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.tertiary,
-                                        modifier = Modifier.size(20.dp),
-                                    )
-                                    Spacer(modifier = Modifier.width(10.dp))
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(folder.displayName, style = MaterialTheme.typography.titleSmall)
-                                        Text(
-                                            text = "Tap to browse live phone folder",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Usb,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.tertiary,
+                                            modifier = Modifier.size(22.dp),
+                                        )
+                                        Spacer(modifier = Modifier.width(10.dp))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = drive.label,
+                                                style = MaterialTheme.typography.titleSmall,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            val subtitle = if (drive.totalBytes > 0L) {
+                                                "${formatFileSize(drive.usedBytes)} used of ${formatFileSize(drive.totalBytes)} · ${drive.stateLabel}"
+                                            } else {
+                                                drive.stateLabel
+                                            }
+                                            Text(
+                                                text = subtitle,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                    }
+
+                                    if (drive.totalBytes > 0L) {
+                                        val ratio = (drive.usedBytes.toFloat() / drive.totalBytes.toFloat()).coerceIn(0f, 1f)
+                                        LinearProgressIndicator(
+                                            progress = { ratio },
+                                            color = MaterialTheme.colorScheme.tertiary,
+                                            trackColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(6.dp)
+                                                .clip(RoundedCornerShape(3.dp)),
                                         )
                                     }
-                                    IconButton(onClick = { onDisconnectFolder(folder) }) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.LinkOff,
-                                            contentDescription = "Disconnect ${folder.displayName}",
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
+
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        if (drive.isMounted && !drive.rootPath.isNullOrBlank()) {
+                                            FilledTonalButton(
+                                                onClick = { onOpenDrive(drive) },
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .testTag("open_usb_drive_${drive.id}"),
+                                            ) {
+                                                Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                Spacer(modifier = Modifier.width(6.dp))
+                                                Text("Browse")
+                                            }
+                                        }
+                                        OutlinedButton(
+                                            onClick = { onFormatDrive(drive) },
+                                            colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f)),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .testTag("format_usb_drive_${drive.id}"),
+                                        ) {
+                                            Icon(Icons.Rounded.CleaningServices, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text(stringResource(R.string.action_format_drive))
+                                        }
                                     }
                                 }
                             }

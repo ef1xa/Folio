@@ -27,6 +27,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.ContentCut
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.StarOutline
 import androidx.compose.material3.Icon
@@ -80,6 +82,16 @@ sealed interface DropTarget {
 
     data object MoveUpDock : DropTarget {
         override val key: String = "dock_move_up"
+        override val priority: Int = 3
+    }
+
+    data object CutDock : DropTarget {
+        override val key: String = "dock_cut"
+        override val priority: Int = 3
+    }
+
+    data object CopyDock : DropTarget {
+        override val key: String = "dock_copy"
         override val priority: Int = 3
     }
 
@@ -263,8 +275,8 @@ fun DragDropOverlay(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 10.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        .padding(horizontal = 8.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     if (canMoveUp) {
@@ -279,6 +291,26 @@ fun DragDropOverlay(
                                 .testTag("drop_zone_parent"),
                         )
                     }
+                    DockZoneTile(
+                        controller = controller,
+                        target = DropTarget.CutDock,
+                        icon = Icons.Rounded.ContentCut,
+                        label = stringResource(R.string.drop_cut_dock),
+                        accentColor = MaterialTheme.colorScheme.secondary,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("drop_zone_cut"),
+                    )
+                    DockZoneTile(
+                        controller = controller,
+                        target = DropTarget.CopyDock,
+                        icon = Icons.Rounded.ContentCopy,
+                        label = stringResource(R.string.drop_copy_dock),
+                        accentColor = MaterialTheme.colorScheme.tertiary,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("drop_zone_copy"),
+                    )
                     DockZoneTile(
                         controller = controller,
                         target = DropTarget.StarDock,
@@ -387,14 +419,17 @@ fun DragDropOverlay(
 
                         if (hovered != null) {
                             val hintText = when (hovered) {
-                                is DropTarget.FolderTarget -> stringResource(R.string.drop_into_folder, hovered.folderName)
-                                DropTarget.MoveUpDock -> stringResource(R.string.drop_move_up)
-                                DropTarget.StarDock -> stringResource(R.string.drop_star_toggle)
-                                DropTarget.TrashDock -> stringResource(R.string.drop_move_trash)
+                                is DropTarget.FolderTarget -> "Drop into ${hovered.folderName} (Move / Copy / Cut)"
+                                DropTarget.MoveUpDock -> "Move to Parent Folder"
+                                DropTarget.CutDock -> "Cut to Clipboard"
+                                DropTarget.CopyDock -> "Copy to Clipboard"
+                                DropTarget.StarDock -> "Toggle Star"
+                                DropTarget.TrashDock -> "Move to Trash"
                             }
                             val hintColor = when (hovered) {
                                 DropTarget.TrashDock -> MaterialTheme.colorScheme.error
-                                DropTarget.StarDock -> MaterialTheme.colorScheme.secondary
+                                DropTarget.CopyDock -> MaterialTheme.colorScheme.tertiary
+                                DropTarget.CutDock, DropTarget.StarDock -> MaterialTheme.colorScheme.secondary
                                 else -> MaterialTheme.colorScheme.primary
                             }
                             Text(

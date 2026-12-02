@@ -24,16 +24,19 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
-import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.ContentCut
+import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FolderOpen
-import androidx.compose.material.icons.rounded.Home
-import androidx.compose.material.icons.rounded.LockOpen
-import androidx.compose.material.icons.rounded.PhoneAndroid
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Storage
+import androidx.compose.material.icons.rounded.Usb
+import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -50,52 +53,54 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.model.BreadcrumbSegment
+import com.example.model.ClipboardMode
+import com.example.model.FileClipboard
 import com.example.model.FileItem
-import com.example.model.MountedPhoneFolder
+import com.example.model.StorageDrive
+import com.example.model.formatFileSize
 import com.example.ui.dragdrop.DropTarget
 import com.example.ui.dragdrop.LocalDragDropController
 import com.example.ui.dragdrop.RegisterDropTargetEffect
 import com.example.ui.dragdrop.dropTargetBounds
 import com.example.ui.theme.FolderAmber
-import com.example.viewmodel.StorageSourceMode
 
 @Composable
-fun StorageSourceBar(
-    storageMode: StorageSourceMode,
-    hasAllFilesAccess: Boolean,
-    mountedFolders: List<MountedPhoneFolder>,
-    activeMountedFolder: MountedPhoneFolder?,
-    onSelectInternalStorage: () -> Unit,
-    onSelectWorkspace: () -> Unit,
-    onSelectMountedFolder: (MountedPhoneFolder) -> Unit,
-    onDisconnectFolder: (MountedPhoneFolder) -> Unit,
-    onConnectPhoneFolder: () -> Unit,
+fun DriveSelectorBar(
+    drives: List<StorageDrive>,
+    activeDriveId: String,
+    onSelectDrive: (StorageDrive) -> Unit,
+    onFormatDrive: (StorageDrive) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    if (drives.size <= 1) return
+
     LazyRow(
         modifier = modifier
             .fillMaxWidth()
-            .testTag("storage_source_bar"),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+            .testTag("drive_selector_bar"),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        item(key = "source_internal_storage") {
-            val selected = storageMode == StorageSourceMode.INTERNAL_STORAGE
+        items(drives, key = { it.id }) { drive ->
+            val selected = drive.id == activeDriveId
+            val accent = if (drive.isRemovable) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary
             Surface(
                 shape = RoundedCornerShape(12.dp),
-                color = when {
-                    selected -> MaterialTheme.colorScheme.primary
-                    !hasAllFilesAccess -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.75f)
-                    else -> MaterialTheme.colorScheme.surface
-                },
+                color = if (selected) accent else MaterialTheme.colorScheme.surface,
                 border = BorderStroke(
                     width = 1.dp,
-                    color = if (selected || !hasAllFilesAccess) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                    color = if (selected) accent else MaterialTheme.colorScheme.outlineVariant,
                 ),
                 modifier = Modifier
-                    .clickable(onClick = onSelectInternalStorage)
-                    .testTag("source_chip_internal_storage"),
+                    .clickable {
+                        if (drive.isMounted && drive.rootPath != null) {
+                            onSelectDrive(drive)
+                        } else if (drive.isRemovable) {
+                            onFormatDrive(drive)
+                        }
+                    }
+                    .testTag("drive_chip_${drive.id}"),
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
@@ -103,136 +108,115 @@ fun StorageSourceBar(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Icon(
-                        imageVector = if (hasAllFilesAccess) Icons.Rounded.Storage else Icons.Rounded.LockOpen,
+                        imageVector = if (drive.isRemovable) Icons.Rounded.Usb else Icons.Rounded.Storage,
                         contentDescription = null,
-                        tint = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary,
+                        tint = if (selected) MaterialTheme.colorScheme.onPrimary else accent,
                         modifier = Modifier.size(16.dp),
                     )
-                    Text(
-                        text = if (hasAllFilesAccess) {
-                            stringResource(R.string.internal_storage_label)
-                        } else {
-                            "Unlock Internal Storage"
-                        },
-                        style = MaterialTheme.typography.labelLarge,
-                        color = if (selected) {
-                            MaterialTheme.colorScheme.onPrimary
-                        } else if (!hasAllFilesAccess) {
-                            MaterialTheme.colorScheme.onPrimaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.onSurface
-                        },
-                    )
+                    Column {
+                        Text(
+                            text = drive.label,
+                            style = MaterialTheme.typography.labelLarge,
+                            color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (drive.totalBytes > 0L) {
+                            Text(
+                                text = "${formatFileSize(drive.freeBytes)} free",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (selected) {
+                                    MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.85f)
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                            )
+                        }
+                    }
+                    if (drive.isRemovable) {
+                        Icon(
+                            imageVector = Icons.Rounded.Settings,
+                            contentDescription = "Format ${drive.label}",
+                            tint = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier
+                                .size(18.dp)
+                                .clickable { onFormatDrive(drive) },
+                        )
+                    }
                 }
             }
         }
+    }
+}
 
-        item(key = "source_workspace") {
-            val selected = storageMode == StorageSourceMode.WORKSPACE
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface,
-                border = BorderStroke(
-                    width = 1.dp,
-                    color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
-                ),
-                modifier = Modifier
-                    .clickable(onClick = onSelectWorkspace)
-                    .testTag("source_chip_workspace"),
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Home,
-                        contentDescription = null,
-                        tint = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Text(
-                        text = stringResource(R.string.workspace_source_label),
-                        style = MaterialTheme.typography.labelLarge,
-                        color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
-                    )
-                }
+@Composable
+fun ClipboardActionBar(
+    clipboard: FileClipboard,
+    onPasteHere: () -> Unit,
+    onClear: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val isCut = clipboard.mode == ClipboardMode.CUT
+    val count = clipboard.items.size
+    val label = if (count == 1) "\"${clipboard.items.first().name}\"" else "$count items"
+
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = if (isCut) {
+            MaterialTheme.colorScheme.secondaryContainer
+        } else {
+            MaterialTheme.colorScheme.tertiaryContainer
+        },
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (isCut) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.tertiary,
+        ),
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 6.dp)
+            .testTag("clipboard_paste_bar"),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 12.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(
+                imageVector = if (isCut) Icons.Rounded.ContentCut else Icons.Rounded.ContentCopy,
+                contentDescription = null,
+                tint = if (isCut) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.tertiary,
+                modifier = Modifier.size(20.dp),
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = if (isCut) "Ready to move (Cut)" else "Ready to copy",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
-        }
-
-        items(mountedFolders, key = { it.treeUri }) { folder ->
-            val selected = activeMountedFolder?.treeUri == folder.treeUri
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = if (selected) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.surface,
-                border = BorderStroke(
-                    width = 1.dp,
-                    color = if (selected) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.outlineVariant,
-                ),
-                modifier = Modifier
-                    .clickable { onSelectMountedFolder(folder) }
-                    .testTag("source_chip_phone_${folder.displayName}"),
+            Button(
+                onClick = onPasteHere,
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                modifier = Modifier.testTag("paste_here_button"),
             ) {
-                Row(
-                    modifier = Modifier.padding(start = 12.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.PhoneAndroid,
-                        contentDescription = null,
-                        tint = if (selected) MaterialTheme.colorScheme.onTertiary else MaterialTheme.colorScheme.tertiary,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Text(
-                        text = folder.displayName,
-                        style = MaterialTheme.typography.labelLarge,
-                        color = if (selected) MaterialTheme.colorScheme.onTertiary else MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Icon(
-                        imageVector = Icons.Rounded.Close,
-                        contentDescription = "Disconnect ${folder.displayName}",
-                        tint = if (selected) {
-                            MaterialTheme.colorScheme.onTertiary.copy(alpha = 0.85f)
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                        modifier = Modifier
-                            .size(16.dp)
-                            .clickable { onDisconnectFolder(folder) },
-                    )
-                }
+                Icon(Icons.Rounded.ContentPaste, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(stringResource(R.string.action_paste_here))
             }
-        }
-
-        item(key = "source_connect_phone") {
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
-                modifier = Modifier
-                    .clickable(onClick = onConnectPhoneFolder)
-                    .testTag("connect_phone_folder_button"),
+            IconButton(
+                onClick = onClear,
+                modifier = Modifier.size(34.dp),
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Add,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Text(
-                        text = stringResource(R.string.action_connect_phone_folder),
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                    )
-                }
+                Icon(Icons.Rounded.Close, contentDescription = "Cancel clipboard", modifier = Modifier.size(18.dp))
             }
         }
     }
@@ -315,7 +299,7 @@ fun BreadcrumbDropBar(
                 ) {
                     if (segment.isRoot) {
                         Icon(
-                            imageVector = Icons.Rounded.Home,
+                            imageVector = Icons.Rounded.Storage,
                             contentDescription = segment.name,
                             tint = contentColor,
                             modifier = Modifier.size(16.dp),
@@ -462,7 +446,7 @@ private fun QuickShelfPill(
             horizontalArrangement = Arrangement.spacedBy(7.dp),
         ) {
             Icon(
-                imageVector = if (isHome) Icons.Rounded.Home else if (isHovered) Icons.Rounded.FolderOpen else Icons.Rounded.Folder,
+                imageVector = if (isHome) Icons.Rounded.Storage else if (isHovered) Icons.Rounded.FolderOpen else Icons.Rounded.Folder,
                 contentDescription = null,
                 tint = if (isHovered) MaterialTheme.colorScheme.onPrimary else if (isHome) MaterialTheme.colorScheme.primary else FolderAmber,
                 modifier = Modifier.size(18.dp),
@@ -583,7 +567,7 @@ private fun SidebarFolderItem(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Icon(
-                imageVector = if (isHome) Icons.Rounded.Home else if (isActive || isHovered) Icons.Rounded.FolderOpen else Icons.Rounded.Folder,
+                imageVector = if (isHome) Icons.Rounded.Storage else if (isActive || isHovered) Icons.Rounded.FolderOpen else Icons.Rounded.Folder,
                 contentDescription = null,
                 tint = when {
                     isHovered -> MaterialTheme.colorScheme.onPrimary

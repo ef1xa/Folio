@@ -5,13 +5,16 @@
     <string name="nav_starred">Starred</string>
     <string name="nav_storage">Storage</string>
 
-    <string name="home_folder_label">Home</string>
+    <string name="internal_storage_label">Internal Storage</string>
+    <string name="usb_drives_title">USB &amp; External Drives</string>
     <string name="search_placeholder">Search files &amp; folders…</string>
-    <string name="drag_tip_banner">Drag any handle or long-press an item to drop into folders, breadcrumbs, or quick actions</string>
+    <string name="drag_tip_banner">Drag any handle or long-press an item to Move, Copy, Cut, Star, or Trash</string>
     <string name="drop_into_folder">Drop into %1$s</string>
-    <string name="drop_move_up">Move to Parent</string>
-    <string name="drop_star_toggle">Star / Unstar</string>
-    <string name="drop_move_trash">Move to Trash</string>
+    <string name="drop_move_up">Parent</string>
+    <string name="drop_cut_dock">Cut</string>
+    <string name="drop_copy_dock">Copy</string>
+    <string name="drop_star_toggle">Star</string>
+    <string name="drop_move_trash">Trash</string>
     <string name="drop_to_parent_breadcrumb">Drop here</string>
 
     <string name="action_new_folder">New Folder</string>
@@ -21,6 +24,10 @@
     <string name="action_rename">Rename</string>
     <string name="action_duplicate">Duplicate</string>
     <string name="action_move">Move to…</string>
+    <string name="action_copy">Copy to…</string>
+    <string name="action_cut">Cut to…</string>
+    <string name="action_paste_here">Paste Here</string>
+    <string name="action_print">Print</string>
     <string name="action_share">Share</string>
     <string name="action_export">Export Copy</string>
     <string name="action_star">Star</string>
@@ -36,6 +43,11 @@
     <string name="action_edit">Edit</string>
     <string name="action_preview">Preview</string>
     <string name="action_source">Source</string>
+    <string name="action_allow_access">Allow All Files Access</string>
+    <string name="action_format_drive">Format Drive</string>
+    <string name="action_quick_format">Quick Format (Erase All)</string>
+    <string name="action_system_format">Android Storage Format Settings</string>
+    <string name="action_refresh_drives">Refresh</string>
 
     <string name="sort_name_asc">Name (A–Z)</string>
     <string name="sort_date_desc">Newest First</string>
@@ -43,25 +55,20 @@
     <string name="sort_type">File Type</string>
 
     <string name="empty_folder_title">This folder is empty</string>
-    <string name="empty_folder_subtitle">Create a new folder, write a document, or import files from your device.</string>
+    <string name="empty_folder_subtitle">Create a new folder, write a document, paste files, or import content here.</string>
     <string name="empty_recent_title">No matching files</string>
-    <string name="empty_recent_subtitle">Try clearing your filter or create new files in the Files tab.</string>
+    <string name="empty_recent_subtitle">Try clearing your filter or enable Internal Storage access.</string>
     <string name="empty_starred_title">No starred items yet</string>
     <string name="empty_starred_subtitle">Drag a file onto the Star dock or tap the star icon to pin quick favorites here.</string>
     <string name="empty_trash_title">Trash is spotless</string>
     <string name="empty_trash_subtitle">Deleted files rest here safely until you restore or clear them.</string>
 
-    <string name="storage_overview_title">Workspace Storage</string>
+    <string name="storage_overview_title">Internal Storage</string>
     <string name="trash_section_title">Recycle Bin</string>
     <string name="quick_folders_label">Quick Drop Shelf</string>
     <string name="viewer_page_indicator">Page %1$d of %2$d</string>
     <string name="viewer_unsaved_changes">Unsaved edits</string>
     <string name="viewer_saved_notice">Saved to disk</string>
-    <string name="action_connect_phone_folder">Mount Folder</string>
-    <string name="workspace_source_label">Workspace</string>
-    <string name="internal_storage_label">Internal Storage</string>
-    <string name="connected_phone_folders_title">Phone Storage Access</string>
-    <string name="internal_storage_banner_title">Full Internal Storage Access</string>
-    <string name="internal_storage_banner_body">Enable All Files Access to browse, view, and drag-and-drop files across Downloads, Documents, DCIM, and all phone folders.</string>
-    <string name="action_allow_access">Allow Access</string>
+    <string name="internal_storage_banner_title">Internal Storage Access Required</string>
+    <string name="internal_storage_banner_body">Allow All Files Access in Android Settings to browse, view, print, and manage files across Internal Storage and USB drives.</string>
 </resources>

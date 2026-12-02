@@ -5,7 +5,6 @@ import android.graphics.BitmapFactory
 import android.graphics.pdf.PdfRenderer
 import android.media.MediaPlayer
 import android.os.ParcelFileDescriptor
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -17,8 +16,14 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -65,7 +70,9 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -87,7 +94,9 @@ import com.example.model.FileItem
 import com.example.model.formatFileSize
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
 import kotlin.math.abs
@@ -100,32 +109,54 @@ fun ImageViewerPane(
     onSwitchImage: (FileItem) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val context = LocalContext.current
+    val images = remember(item.path, siblingImages) {
+        if (siblingImages.any { it.path == item.path }) siblingImages else listOf(item)
+    }
+    val initialIndex = remember(images, item.path) {
+        images.indexOfFirst { it.path == item.path }.coerceAtLeast(0)
+    }
+    val pagerState = rememberPagerState(initialPage = initialIndex, pageCount = { images.size })
+    val scope = rememberCoroutineScope()
+
     var scale by remember(item.path) { mutableFloatStateOf(1f) }
     var offset by remember(item.path) { mutableStateOf(Offset.Zero) }
     var rotationDegrees by remember(item.path) { mutableFloatStateOf(0f) }
     var darkCanvas by remember { mutableStateOf(true) }
     var dimensionsText by remember(item.path) { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(item.path) {
-        dimensionsText = withContext(Dispatchers.IO) {
-            runCatching {
-                val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                val uri = item.parsedUri
-                if (uri != null) {
-                    context.contentResolver.openInputStream(uri)?.use { stream ->
-                        BitmapFactory.decodeStream(stream, null, opts)
-                    }
-                } else {
-                    BitmapFactory.decodeFile(item.path, opts)
-                }
-                if (opts.outWidth > 0 && opts.outHeight > 0) "${opts.outWidth} × ${opts.outHeight} px" else null
-            }.getOrNull()
+    // Sync pager when siblingImages finishes loading asynchronously or user taps another image
+    LaunchedEffect(images, item.path) {
+        val target = images.indexOfFirst { it.path == item.path }
+        if (target >= 0 && target != pagerState.currentPage && !pagerState.isScrollInProgress) {
+            pagerState.scrollToPage(target)
         }
     }
 
-    val currentIndex = remember(item.path, siblingImages) {
-        siblingImages.indexOfFirst { it.path == item.path }
+    // Notify ViewModel whenever the user swipes to a different photo
+    LaunchedEffect(pagerState, images) {
+        snapshotFlow { pagerState.settledPage }
+            .distinctUntilChanged()
+            .collect { page ->
+                val active = images.getOrNull(page)
+                if (active != null && active.path != item.path) {
+                    scale = 1f
+                    offset = Offset.Zero
+                    rotationDegrees = 0f
+                    onSwitchImage(active)
+                }
+            }
+    }
+
+    val displayedItem = images.getOrNull(pagerState.currentPage) ?: item
+
+    LaunchedEffect(displayedItem.path) {
+        dimensionsText = withContext(Dispatchers.IO) {
+            runCatching {
+                val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeFile(displayedItem.path, opts)
+                if (opts.outWidth > 0 && opts.outHeight > 0) "${opts.outWidth} × ${opts.outHeight} px" else null
+            }.getOrNull()
+        }
     }
 
     Column(
@@ -136,56 +167,92 @@ fun ImageViewerPane(
         Box(
             modifier = Modifier
                 .weight(1f)
-                .fillMaxWidth()
-                .pointerInput(item.path) {
-                    detectTapGestures(
-                        onDoubleTap = {
-                            if (scale > 1.2f) {
-                                scale = 1f
-                                offset = Offset.Zero
-                            } else {
-                                scale = 2.5f
-                            }
-                        },
-                    )
-                }
-                .pointerInput(item.path) {
-                    detectTransformGestures { _, pan, zoom, _ ->
-                        val nextScale = (scale * zoom).coerceIn(1f, 5f)
-                        scale = nextScale
-                        offset = if (nextScale > 1.02f) {
-                            Offset(
-                                x = (offset.x + pan.x).coerceIn(-900f, 900f),
-                                y = (offset.y + pan.y).coerceIn(-900f, 900f),
-                            )
-                        } else {
-                            Offset.Zero
-                        }
-                    }
-                },
+                .fillMaxWidth(),
             contentAlignment = Alignment.Center,
         ) {
-            AsyncImage(
-                model = item.coilModel,
-                contentDescription = item.name,
-                contentScale = ContentScale.Fit,
+            HorizontalPager(
+                state = pagerState,
+                userScrollEnabled = scale <= 1.05f,
                 modifier = Modifier
                     .fillMaxSize()
-                    .graphicsLayer(
-                        scaleX = scale,
-                        scaleY = scale,
-                        translationX = offset.x,
-                        translationY = offset.y,
-                        rotationZ = rotationDegrees,
+                    .testTag("viewer_image_pager"),
+            ) { pageIndex ->
+                val pageItem = images[pageIndex]
+                val isCurrentPage = pageIndex == pagerState.currentPage
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .pointerInput(pageItem.path) {
+                            detectTapGestures(
+                                onDoubleTap = {
+                                    if (scale > 1.2f) {
+                                        scale = 1f
+                                        offset = Offset.Zero
+                                    } else {
+                                        scale = 2.5f
+                                    }
+                                },
+                            )
+                        }
+                        .pointerInput(pageItem.path) {
+                            // Only intercept multi-finger pinch OR panning when zoomed in,
+                            // leaving single-finger horizontal swipes free for HorizontalPager!
+                            awaitEachGesture {
+                                awaitFirstDown(requireUnconsumed = false)
+                                do {
+                                    val event = awaitPointerEvent()
+                                    val pressedCount = event.changes.count { it.pressed }
+                                    if (pressedCount >= 2 || scale > 1.05f) {
+                                        val zoom = event.calculateZoom()
+                                        val pan = event.calculatePan()
+                                        val nextScale = (scale * zoom).coerceIn(1f, 5f)
+                                        scale = nextScale
+                                        offset = if (nextScale > 1.02f) {
+                                            Offset(
+                                                x = (offset.x + pan.x).coerceIn(-900f, 900f),
+                                                y = (offset.y + pan.y).coerceIn(-900f, 900f),
+                                            )
+                                        } else {
+                                            Offset.Zero
+                                        }
+                                        if (pressedCount >= 2 || nextScale > 1.05f) {
+                                            event.changes.forEach { it.consume() }
+                                        }
+                                    }
+                                } while (event.changes.any { it.pressed })
+                            }
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    AsyncImage(
+                        model = pageItem.file,
+                        contentDescription = pageItem.name,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer(
+                                scaleX = if (isCurrentPage) scale else 1f,
+                                scaleY = if (isCurrentPage) scale else 1f,
+                                translationX = if (isCurrentPage) offset.x else 0f,
+                                translationY = if (isCurrentPage) offset.y else 0f,
+                                rotationZ = if (isCurrentPage) rotationDegrees else 0f,
+                            )
+                            .testTag("viewer_image_canvas"),
                     )
-                    .testTag("viewer_image_canvas"),
-            )
+                }
+            }
 
             // Sibling previous/next arrows when folder has multiple images
-            if (siblingImages.size > 1 && currentIndex >= 0) {
-                if (currentIndex > 0) {
+            if (images.size > 1) {
+                if (pagerState.currentPage > 0) {
                     FilledTonalIconButton(
-                        onClick = { onSwitchImage(siblingImages[currentIndex - 1]) },
+                        onClick = {
+                            scale = 1f
+                            offset = Offset.Zero
+                            rotationDegrees = 0f
+                            scope.launch { pagerState.animateScrollToPage(pagerState.currentPage - 1) }
+                        },
                         modifier = Modifier
                             .align(Alignment.CenterStart)
                             .padding(start = 12.dp)
@@ -194,9 +261,14 @@ fun ImageViewerPane(
                         Icon(Icons.AutoMirrored.Rounded.NavigateBefore, contentDescription = "Previous image")
                     }
                 }
-                if (currentIndex < siblingImages.lastIndex) {
+                if (pagerState.currentPage < images.lastIndex) {
                     FilledTonalIconButton(
-                        onClick = { onSwitchImage(siblingImages[currentIndex + 1]) },
+                        onClick = {
+                            scale = 1f
+                            offset = Offset.Zero
+                            rotationDegrees = 0f
+                            scope.launch { pagerState.animateScrollToPage(pagerState.currentPage + 1) }
+                        },
                         modifier = Modifier
                             .align(Alignment.CenterEnd)
                             .padding(end = 12.dp)
@@ -224,9 +296,9 @@ fun ImageViewerPane(
                 Column(modifier = Modifier.weight(1f)) {
                     val info = buildString {
                         dimensionsText?.let { append(it).append(" · ") }
-                        append(formatFileSize(item.sizeBytes))
-                        if (siblingImages.size > 1 && currentIndex >= 0) {
-                            append(" · ${currentIndex + 1}/${siblingImages.size}")
+                        append(formatFileSize(displayedItem.sizeBytes))
+                        if (images.size > 1) {
+                            append(" · ${pagerState.currentPage + 1}/${images.size}")
                         }
                     }
                     Text(
@@ -235,7 +307,11 @@ fun ImageViewerPane(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Text(
-                        text = "${(scale * 100).toInt()}% zoom · Double-tap or pinch",
+                        text = if (images.size > 1) {
+                            "${(scale * 100).toInt()}% zoom · Swipe to browse · Pinch or double-tap"
+                        } else {
+                            "${(scale * 100).toInt()}% zoom · Double-tap or pinch"
+                        },
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
                     )
@@ -268,7 +344,6 @@ fun PdfViewerPane(
     item: FileItem,
     modifier: Modifier = Modifier,
 ) {
-    val context = LocalContext.current
     var pageCount by remember(item.path) { mutableIntStateOf(0) }
     var currentPage by remember(item.path) { mutableIntStateOf(0) }
     var renderedBitmap by remember(item.path) { mutableStateOf<Bitmap?>(null) }
@@ -282,12 +357,7 @@ fun PdfViewerPane(
         errorMessage = null
         val result = withContext(Dispatchers.IO) {
             runCatching {
-                val pfd = item.parsedUri?.let { uri ->
-                    context.contentResolver.openFileDescriptor(uri, "r")
-                        ?: error("Unable to open PDF on device.")
-                } ?: ParcelFileDescriptor.open(item.file, ParcelFileDescriptor.MODE_READ_ONLY)
-
-                pfd.use { fd ->
+                ParcelFileDescriptor.open(item.file, ParcelFileDescriptor.MODE_READ_ONLY).use { fd ->
                     PdfRenderer(fd).use { renderer ->
                         val total = renderer.pageCount
                         if (total <= 0) error("PDF has no pages.")
@@ -489,7 +559,6 @@ fun AudioPlayerPane(
     item: FileItem,
     modifier: Modifier = Modifier,
 ) {
-    val context = LocalContext.current
     var mediaPlayer by remember(item.path) { mutableStateOf<MediaPlayer?>(null) }
     var isPlaying by remember(item.path) { mutableStateOf(false) }
     var positionMs by remember(item.path) { mutableIntStateOf(0) }
@@ -499,12 +568,7 @@ fun AudioPlayerPane(
     DisposableEffect(item.path) {
         val player = runCatching {
             MediaPlayer().apply {
-                val uri = item.parsedUri
-                if (uri != null) {
-                    setDataSource(context, uri)
-                } else {
-                    setDataSource(item.path)
-                }
+                setDataSource(item.path)
                 prepare()
                 durationMs = duration.coerceAtLeast(1)
                 setOnCompletionListener {

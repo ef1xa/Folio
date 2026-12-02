@@ -1,6 +1,10 @@
 package com.example.ui
 
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.hardware.usb.UsbManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
@@ -8,8 +12,6 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -18,14 +20,12 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
-import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.DriveFileMove
@@ -38,6 +38,8 @@ import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.ContentCut
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.GridView
@@ -46,7 +48,6 @@ import androidx.compose.material.icons.rounded.PieChart
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.material.icons.rounded.Star
-import androidx.compose.material.icons.rounded.StarOutline
 import androidx.compose.material.icons.rounded.ViewCarousel
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -70,6 +71,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -81,20 +83,28 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.R
 import com.example.model.AppTab
+import com.example.model.ClipboardMode
 import com.example.model.FileItem
+import com.example.model.FileTransferOperation
 import com.example.model.SortOption
+import com.example.model.StorageDrive
 import com.example.model.ViewMode
 import com.example.model.inferMimeTypeFromName
 import com.example.ui.components.CreateActionSheet
 import com.example.ui.components.CreateFolderDialog
 import com.example.ui.components.CreateTextFileDialog
+import com.example.ui.components.DropActionDialog
 import com.example.ui.components.FileOptionsSheet
-import com.example.ui.components.MoveToFolderDialog
+import com.example.ui.components.FormatUsbDriveDialog
 import com.example.ui.components.RenameItemDialog
+import com.example.ui.components.TransferToFolderDialog
 import com.example.ui.dragdrop.DragDropOverlay
 import com.example.ui.dragdrop.DropTarget
 import com.example.ui.dragdrop.LocalDragDropController
@@ -113,6 +123,17 @@ private data class NavDestination(
     val unselectedIcon: ImageVector,
 )
 
+private data class PendingFolderDrop(
+    val items: List<FileItem>,
+    val folderPath: String,
+    val folderName: String,
+)
+
+private data class PendingTransferRequest(
+    val items: List<FileItem>,
+    val operation: FileTransferOperation,
+)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun FolioApp(
@@ -129,9 +150,38 @@ fun FolioApp(
     var showCreateFileDialog by remember { mutableStateOf(false) }
     var optionsSheetItem by remember { mutableStateOf<FileItem?>(null) }
     var renameDialogItem by remember { mutableStateOf<FileItem?>(null) }
-    var moveDialogItems by remember { mutableStateOf<List<FileItem>?>(null) }
+    var transferRequest by remember { mutableStateOf<PendingTransferRequest?>(null) }
+    var pendingFolderDrop by remember { mutableStateOf<PendingFolderDrop?>(null) }
+    var formatDriveDialogTarget by remember { mutableStateOf<StorageDrive?>(null) }
     var pendingExportItem by remember { mutableStateOf<FileItem?>(null) }
     var showSortMenu by remember { mutableStateOf(false) }
+
+    // Real-time USB OTG & external volume attach/detach listener
+    DisposableEffect(context) {
+        val usbReceiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                viewModel.refreshDrives(notify = false)
+            }
+        }
+        val mediaFilter = IntentFilter().apply {
+            addAction(Intent.ACTION_MEDIA_MOUNTED)
+            addAction(Intent.ACTION_MEDIA_UNMOUNTED)
+            addAction(Intent.ACTION_MEDIA_REMOVED)
+            addAction(Intent.ACTION_MEDIA_EJECT)
+            addDataScheme("file")
+        }
+        val usbFilter = IntentFilter().apply {
+            addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED)
+            addAction(UsbManager.ACTION_USB_DEVICE_DETACHED)
+        }
+        runCatching {
+            ContextCompat.registerReceiver(context, usbReceiver, mediaFilter, ContextCompat.RECEIVER_EXPORTED)
+            ContextCompat.registerReceiver(context, usbReceiver, usbFilter, ContextCompat.RECEIVER_EXPORTED)
+        }
+        onDispose {
+            runCatching { context.unregisterReceiver(usbReceiver) }
+        }
+    }
 
     // Zero-permission Android Photo Picker (Google Play policy compliant)
     val photoPickerLauncher = rememberLauncherForActivityResult(
@@ -149,15 +199,15 @@ fun FolioApp(
         },
     )
 
-    // All Files Access (MANAGE_EXTERNAL_STORAGE) Settings launcher for full Internal Storage access (API 30+)
+    // All Files Access (MANAGE_EXTERNAL_STORAGE) Settings launcher for full Internal Storage & USB access (API 30+)
     val allFilesAccessLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult(),
-        onResult = { viewModel.onCheckAllFilesPermission(autoSwitchOnGrant = true) },
+        onResult = { viewModel.onCheckAllFilesPermission() },
     )
 
-    // Automatically re-check permission whenever the user returns from Android Settings
+    // Automatically re-check permission & drives whenever the user returns from Android Settings
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
-        viewModel.onCheckAllFilesPermission(autoSwitchOnGrant = false)
+        viewModel.onCheckAllFilesPermission()
     }
 
     fun requestAllFilesAccess() {
@@ -172,19 +222,19 @@ fun FolioApp(
                     }
                 }
         } else {
-            viewModel.onCheckAllFilesPermission(autoSwitchOnGrant = true)
+            viewModel.onCheckAllFilesPermission()
         }
     }
 
-    // Zero-permission SAF folder picker to mount additional folders (e.g. SD card)
-    val openFolderTreeLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocumentTree(),
-        onResult = { treeUri ->
-            if (treeUri != null) {
-                viewModel.mountPhoneFolder(treeUri)
+    fun openSystemStorageSettings() {
+        runCatching {
+            context.startActivity(viewModel.repository.usbStorageManager.buildSystemStorageSettingsIntent())
+        }.onFailure {
+            runCatching {
+                context.startActivity(Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             }
-        },
-    )
+        }
+    }
 
     // Zero-permission Storage Access Framework exporter
     val exportDocumentLauncher = rememberLauncherForActivityResult(
@@ -201,9 +251,9 @@ fun FolioApp(
     fun shareFile(item: FileItem) {
         if (item.isDirectory) return
         runCatching {
-            val uri = item.parsedUri ?: viewModel.repository.getShareUri(item.file)
+            val uri = viewModel.repository.getShareUri(item.file)
             val intent = Intent(Intent.ACTION_SEND).apply {
-                type = item.mimeType ?: inferMimeTypeFromName(item.name)
+                type = inferMimeTypeFromName(item.name)
                 putExtra(Intent.EXTRA_STREAM, uri)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
@@ -219,8 +269,16 @@ fun FolioApp(
 
     fun handleDrop(items: List<FileItem>, target: DropTarget) {
         when (target) {
-            is DropTarget.FolderTarget -> viewModel.moveItemsToFolder(items, target.folderPath, target.folderName)
+            is DropTarget.FolderTarget -> {
+                pendingFolderDrop = PendingFolderDrop(
+                    items = items,
+                    folderPath = target.folderPath,
+                    folderName = target.folderName,
+                )
+            }
             DropTarget.MoveUpDock -> viewModel.moveItemsToParent(items)
+            DropTarget.CutDock -> viewModel.stageClipboard(items, ClipboardMode.CUT)
+            DropTarget.CopyDock -> viewModel.stageClipboard(items, ClipboardMode.COPY)
             DropTarget.StarDock -> viewModel.toggleStarItems(items)
             DropTarget.TrashDock -> viewModel.moveItemsToTrash(items)
         }
@@ -319,11 +377,14 @@ fun FolioApp(
                                         IconButton(onClick = viewModel::selectAllInCurrentView) {
                                             Icon(Icons.Rounded.SelectAll, contentDescription = "Select all")
                                         }
-                                        IconButton(onClick = { moveDialogItems = selectedItems }) {
-                                            Icon(Icons.AutoMirrored.Rounded.DriveFileMove, contentDescription = "Move selected")
+                                        IconButton(onClick = { transferRequest = PendingTransferRequest(selectedItems, FileTransferOperation.COPY) }) {
+                                            Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy selected")
                                         }
-                                        IconButton(onClick = { viewModel.toggleStarItems(selectedItems) }) {
-                                            Icon(Icons.Rounded.StarOutline, contentDescription = "Star selected")
+                                        IconButton(onClick = { transferRequest = PendingTransferRequest(selectedItems, FileTransferOperation.CUT) }) {
+                                            Icon(Icons.Rounded.ContentCut, contentDescription = "Cut selected")
+                                        }
+                                        IconButton(onClick = { transferRequest = PendingTransferRequest(selectedItems, FileTransferOperation.MOVE) }) {
+                                            Icon(Icons.AutoMirrored.Rounded.DriveFileMove, contentDescription = "Move selected")
                                         }
                                         IconButton(onClick = { viewModel.moveItemsToTrash(selectedItems) }) {
                                             Icon(
@@ -393,7 +454,7 @@ fun FolioApp(
                                         )
                                     },
                                     actions = {
-                                        if (state.currentTab == AppTab.FILES) {
+                                        if (state.currentTab == AppTab.FILES && state.hasAllFilesAccess) {
                                             IconButton(
                                                 onClick = { viewModel.setSearchActive(true) },
                                                 modifier = Modifier.testTag("search_action_button"),
@@ -462,7 +523,7 @@ fun FolioApp(
                             }
                         },
                         floatingActionButton = {
-                            if (state.currentTab == AppTab.FILES && !dragController.isDragging && !state.isMultiSelectMode) {
+                            if (state.currentTab == AppTab.FILES && state.hasAllFilesAccess && !dragController.isDragging && !state.isMultiSelectMode) {
                                 ExtendedFloatingActionButton(
                                     onClick = { showCreateSheet = true },
                                     containerColor = MaterialTheme.colorScheme.primary,
@@ -506,12 +567,11 @@ fun FolioApp(
                             AppTab.FILES -> FilesBrowserTab(
                                 state = state,
                                 activeRootPath = viewModel.activeRootPath(),
-                                onSelectInternalStorage = viewModel::switchToInternalStorage,
                                 onRequestAllFilesAccess = ::requestAllFilesAccess,
-                                onSelectWorkspace = viewModel::switchToWorkspace,
-                                onSelectMountedFolder = viewModel::openMountedPhoneFolder,
-                                onDisconnectFolder = viewModel::unmountPhoneFolder,
-                                onConnectPhoneFolder = { openFolderTreeLauncher.launch(null) },
+                                onSelectDrive = viewModel::selectDrive,
+                                onFormatDrive = { formatDriveDialogTarget = it },
+                                onPasteClipboard = viewModel::pasteClipboardHere,
+                                onClearClipboard = viewModel::clearClipboard,
                                 onNavigateFolder = viewModel::navigateToDirectory,
                                 onOpenItem = viewModel::openItem,
                                 onToggleSelect = viewModel::toggleSelection,
@@ -541,13 +601,13 @@ fun FolioApp(
                                 totalBytes = state.storageTotalBytes,
                                 breakdown = state.storageBreakdown,
                                 hasAllFilesAccess = state.hasAllFilesAccess,
-                                mountedFolders = state.mountedFolders,
+                                drives = state.drives,
                                 trashEntries = state.trashEntries,
                                 onRequestAllFilesAccess = ::requestAllFilesAccess,
-                                onOpenInternalStorage = viewModel::switchToInternalStorage,
-                                onConnectPhoneFolder = { openFolderTreeLauncher.launch(null) },
-                                onOpenMountedFolder = viewModel::openMountedPhoneFolder,
-                                onDisconnectFolder = viewModel::unmountPhoneFolder,
+                                onRefreshDrives = { viewModel.refreshDrives(notify = true) },
+                                onOpenDrive = viewModel::selectDrive,
+                                onFormatDrive = { formatDriveDialogTarget = it },
+                                onOpenSystemStorageSettings = ::openSystemStorageSettings,
                                 onRestoreTrash = viewModel::restoreTrashEntry,
                                 onDeleteForever = viewModel::deleteTrashEntryPermanently,
                                 onEmptyTrash = viewModel::emptyTrash,
@@ -575,10 +635,10 @@ fun FolioApp(
                         file = file,
                         siblingImages = state.viewerSiblingImages,
                         repository = viewModel.repository,
-                        phoneStorage = viewModel.phoneStorage,
                         onBack = viewModel::closeViewer,
                         onSwitchImage = viewModel::switchViewerFile,
                         onToggleStar = { viewModel.toggleStarItems(listOf(it)) },
+                        onPrint = { viewModel.printFile(context, it) },
                         onShare = ::shareFile,
                         onExport = ::exportFile,
                         onDelete = { viewModel.moveItemsToTrash(listOf(it)) },
@@ -603,9 +663,6 @@ fun FolioApp(
             onImportFiles = {
                 documentImportLauncher.launch(arrayOf("*/*"))
             },
-            onConnectPhoneFolder = {
-                openFolderTreeLauncher.launch(null)
-            },
         )
     }
 
@@ -628,10 +685,13 @@ fun FolioApp(
             item = item,
             onDismiss = { optionsSheetItem = null },
             onOpen = { viewModel.openItem(item) },
+            onMoveTo = { transferRequest = PendingTransferRequest(listOf(item), FileTransferOperation.MOVE) },
+            onCopyTo = { transferRequest = PendingTransferRequest(listOf(item), FileTransferOperation.COPY) },
+            onCutTo = { transferRequest = PendingTransferRequest(listOf(item), FileTransferOperation.CUT) },
             onRename = { renameDialogItem = item },
             onDuplicate = { viewModel.duplicateItem(item) },
-            onMove = { moveDialogItems = listOf(item) },
             onToggleStar = { viewModel.toggleStarItems(listOf(item)) },
+            onPrint = { viewModel.printFile(context, item) },
             onShare = { shareFile(item) },
             onExport = { exportFile(item) },
             onDelete = { viewModel.moveItemsToTrash(listOf(item)) },
@@ -646,16 +706,46 @@ fun FolioApp(
         )
     }
 
-    moveDialogItems?.let { items ->
-        MoveToFolderDialog(
-            itemsToMove = items,
+    pendingFolderDrop?.let { drop ->
+        DropActionDialog(
+            items = drop.items,
+            targetFolderName = drop.folderName,
+            onMoveHere = { viewModel.moveItemsToFolder(drop.items, drop.folderPath, drop.folderName) },
+            onCopyHere = { viewModel.copyItemsToFolder(drop.items, drop.folderPath, drop.folderName) },
+            onCutHere = { viewModel.cutItemsToFolder(drop.items, drop.folderPath, drop.folderName) },
+            onDismiss = { pendingFolderDrop = null },
+        )
+    }
+
+    transferRequest?.let { req ->
+        TransferToFolderDialog(
+            itemsToTransfer = req.items,
+            operation = req.operation,
             activeRootPath = viewModel.activeRootPath(),
             rootLabel = state.activeRootLabel,
+            drives = state.drives,
             allFolders = state.allFolders,
-            onDismiss = { moveDialogItems = null },
-            onSelectDestination = { path, name ->
-                viewModel.moveItemsToFolder(items, path, name)
+            onDismiss = { transferRequest = null },
+            onStageToClipboard = {
+                val clipMode = if (req.operation == FileTransferOperation.CUT) ClipboardMode.CUT else ClipboardMode.COPY
+                viewModel.stageClipboard(req.items, clipMode)
             },
+            onSelectDestination = { path, name ->
+                when (req.operation) {
+                    FileTransferOperation.MOVE -> viewModel.moveItemsToFolder(req.items, path, name)
+                    FileTransferOperation.COPY -> viewModel.copyItemsToFolder(req.items, path, name)
+                    FileTransferOperation.CUT -> viewModel.cutItemsToFolder(req.items, path, name)
+                }
+            },
+        )
+    }
+
+    formatDriveDialogTarget?.let { drive ->
+        FormatUsbDriveDialog(
+            drive = drive,
+            onQuickFormat = { viewModel.quickFormatUsbDrive(drive) },
+            onOpenSystemFormat = ::openSystemStorageSettings,
+            onDismiss = { formatDriveDialogTarget = null },
         )
     }
 }

@@ -6,13 +6,16 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Article
 import androidx.compose.material.icons.rounded.AudioFile
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.GridOn
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.InsertDriveFile
 import androidx.compose.material.icons.rounded.PictureAsPdf
+import androidx.compose.material.icons.rounded.Slideshow
 import androidx.compose.material.icons.rounded.TableChart
 import androidx.compose.material.icons.rounded.TextSnippet
 import androidx.compose.material3.Icon
@@ -33,14 +36,20 @@ import com.example.ui.theme.BinarySlate
 import com.example.ui.theme.CodeEmerald
 import com.example.ui.theme.CsvTeal
 import com.example.ui.theme.DocumentCobalt
+import com.example.ui.theme.ExcelGreen
 import com.example.ui.theme.FolderAmber
 import com.example.ui.theme.ImageViolet
 import com.example.ui.theme.PdfCrimson
+import com.example.ui.theme.PowerPointOrange
+import com.example.ui.theme.WordBlue
 
 fun fileTypeIcon(type: FileType): ImageVector = when (type) {
     FileType.FOLDER -> Icons.Rounded.Folder
     FileType.IMAGE -> Icons.Rounded.Image
     FileType.PDF -> Icons.Rounded.PictureAsPdf
+    FileType.WORD -> Icons.Rounded.Article
+    FileType.EXCEL -> Icons.Rounded.GridOn
+    FileType.POWERPOINT -> Icons.Rounded.Slideshow
     FileType.MARKDOWN -> Icons.Rounded.Description
     FileType.CODE -> Icons.Rounded.Code
     FileType.TEXT -> Icons.Rounded.TextSnippet
@@ -53,6 +62,9 @@ fun fileTypeAccent(type: FileType): Color = when (type) {
     FileType.FOLDER -> FolderAmber
     FileType.IMAGE -> ImageViolet
     FileType.PDF -> PdfCrimson
+    FileType.WORD -> WordBlue
+    FileType.EXCEL -> ExcelGreen
+    FileType.POWERPOINT -> PowerPointOrange
     FileType.MARKDOWN -> DocumentCobalt
     FileType.CODE -> CodeEmerald
     FileType.TEXT -> DocumentCobalt
@@ -76,9 +88,9 @@ fun FileThumbnailBadge(
             .background(accent.copy(alpha = 0.13f)),
         contentAlignment = Alignment.Center,
     ) {
-        if (item.type == FileType.IMAGE && (item.isPhoneStorage || item.file.exists())) {
+        if (item.type == FileType.IMAGE && item.file.exists()) {
             AsyncImage(
-                model = item.coilModel,
+                model = item.file,
                 contentDescription = item.name,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),

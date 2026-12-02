@@ -21,29 +21,38 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.DriveFileMove
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.ContentCut
 import androidx.compose.material.icons.rounded.CreateNewFolder
+import androidx.compose.material.icons.rounded.DeleteForever
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DriveFileRenameOutline
+import androidx.compose.material.icons.rounded.FileCopy
 import androidx.compose.material.icons.rounded.FileDownload
 import androidx.compose.material.icons.rounded.FileUpload
 import androidx.compose.material.icons.rounded.Folder
-import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.NoteAdd
-import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.PhotoLibrary
+import androidx.compose.material.icons.rounded.Print
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarOutline
+import androidx.compose.material.icons.rounded.Storage
+import androidx.compose.material.icons.rounded.Usb
 import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -59,11 +68,15 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.model.FileItem
+import com.example.model.FileTransferOperation
+import com.example.model.StorageDrive
 import com.example.model.formatFileSize
+import com.example.model.isPrintableFileType
 import com.example.ui.theme.FolderAmber
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -74,7 +87,6 @@ fun CreateActionSheet(
     onCreateDocument: () -> Unit,
     onImportPhotos: () -> Unit,
     onImportFiles: () -> Unit,
-    onConnectPhoneFolder: () -> Unit,
 ) {
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -88,21 +100,8 @@ fun CreateActionSheet(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(
-                text = "Add or Connect",
+                text = "Add to Folder",
                 style = MaterialTheme.typography.titleLarge,
-            )
-
-            ActionGridTile(
-                icon = Icons.Rounded.PhoneAndroid,
-                label = stringResource(R.string.action_connect_phone_folder),
-                accent = MaterialTheme.colorScheme.tertiary,
-                onClick = {
-                    onDismiss()
-                    onConnectPhoneFolder()
-                },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("sheet_connect_phone_folder"),
             )
 
             Row(
@@ -210,10 +209,13 @@ fun FileOptionsSheet(
     item: FileItem,
     onDismiss: () -> Unit,
     onOpen: () -> Unit,
+    onMoveTo: () -> Unit,
+    onCopyTo: () -> Unit,
+    onCutTo: () -> Unit,
     onRename: () -> Unit,
     onDuplicate: () -> Unit,
-    onMove: () -> Unit,
     onToggleStar: () -> Unit,
+    onPrint: () -> Unit,
     onShare: () -> Unit,
     onExport: () -> Unit,
     onDelete: () -> Unit,
@@ -245,7 +247,7 @@ fun FileOptionsSheet(
                     )
                     Text(
                         text = if (item.isDirectory) {
-                            "${item.childCount} items · ${formatFileSize(item.sizeBytes)}"
+                            if (item.childCount == 1) "1 item" else "${item.childCount} items"
                         } else {
                             "${item.type.label} · ${formatFileSize(item.sizeBytes)}"
                         },
@@ -256,16 +258,52 @@ fun FileOptionsSheet(
             }
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
+            // Quick Cut / Copy / Move row
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                FilledTonalButton(
+                    onClick = { onDismiss(); onMoveTo() },
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("sheet_move_to"),
+                ) {
+                    Icon(Icons.AutoMirrored.Rounded.DriveFileMove, null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Move")
+                }
+                FilledTonalButton(
+                    onClick = { onDismiss(); onCopyTo() },
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("sheet_copy_to"),
+                ) {
+                    Icon(Icons.Rounded.ContentCopy, null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Copy")
+                }
+                FilledTonalButton(
+                    onClick = { onDismiss(); onCutTo() },
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("sheet_cut_to"),
+                ) {
+                    Icon(Icons.Rounded.ContentCut, null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Cut")
+                }
+            }
+
             SheetMenuRow(Icons.Rounded.Visibility, if (item.isDirectory) "Open Folder" else "Open in Viewer") {
                 onDismiss(); onOpen()
-            }
-            SheetMenuRow(Icons.AutoMirrored.Rounded.DriveFileMove, stringResource(R.string.action_move)) {
-                onDismiss(); onMove()
             }
             SheetMenuRow(Icons.Rounded.DriveFileRenameOutline, stringResource(R.string.action_rename)) {
                 onDismiss(); onRename()
             }
-            SheetMenuRow(Icons.Rounded.ContentCopy, stringResource(R.string.action_duplicate)) {
+            SheetMenuRow(Icons.Rounded.FileCopy, stringResource(R.string.action_duplicate)) {
                 onDismiss(); onDuplicate()
             }
             SheetMenuRow(
@@ -275,6 +313,11 @@ fun FileOptionsSheet(
                 onDismiss(); onToggleStar()
             }
             if (!item.isDirectory) {
+                if (isPrintableFileType(item.type)) {
+                    SheetMenuRow(Icons.Rounded.Print, stringResource(R.string.action_print)) {
+                        onDismiss(); onPrint()
+                    }
+                }
                 SheetMenuRow(Icons.Rounded.Share, stringResource(R.string.action_share)) {
                     onDismiss(); onShare()
                 }
@@ -292,6 +335,167 @@ fun FileOptionsSheet(
             }
         }
     }
+}
+
+@Composable
+fun DropActionDialog(
+    items: List<FileItem>,
+    targetFolderName: String,
+    onMoveHere: () -> Unit,
+    onCopyHere: () -> Unit,
+    onCutHere: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val label = if (items.size == 1) "\"${items.first().name}\"" else "${items.size} items"
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                text = "Drop into $targetFolderName",
+                style = MaterialTheme.typography.titleLarge,
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "Choose how to organize $label:",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Button(
+                    onClick = {
+                        onDismiss()
+                        onMoveHere()
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("drop_action_move"),
+                ) {
+                    Icon(Icons.AutoMirrored.Rounded.DriveFileMove, null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Move to $targetFolderName")
+                }
+                FilledTonalButton(
+                    onClick = {
+                        onDismiss()
+                        onCopyHere()
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("drop_action_copy"),
+                ) {
+                    Icon(Icons.Rounded.ContentCopy, null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Copy to $targetFolderName")
+                }
+                OutlinedButton(
+                    onClick = {
+                        onDismiss()
+                        onCutHere()
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("drop_action_cut"),
+                ) {
+                    Icon(Icons.Rounded.ContentCut, null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Cut to $targetFolderName")
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.action_cancel))
+            }
+        },
+    )
+}
+
+@Composable
+fun FormatUsbDriveDialog(
+    drive: StorageDrive,
+    onQuickFormat: () -> Unit,
+    onOpenSystemFormat: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var confirmQuickErase by remember(drive.id) { mutableStateOf(false) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = {
+            Icon(
+                imageVector = Icons.Rounded.WarningAmber,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.error,
+                modifier = Modifier.size(30.dp),
+            )
+        },
+        title = { Text("Format ${drive.label}") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    text = if (confirmQuickErase) {
+                        "This will permanently erase every file and folder on \"${drive.label}\". This cannot be undone."
+                    } else {
+                        "Choose how you want to format \"${drive.label}\". Full filesystem formatting (FAT32/exFAT) is performed by Android Storage Settings; Quick Format erases all files directly."
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+
+                if (!confirmQuickErase) {
+                    Button(
+                        onClick = {
+                            onDismiss()
+                            onOpenSystemFormat()
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("usb_system_format_button"),
+                    ) {
+                        Icon(Icons.Rounded.Settings, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(stringResource(R.string.action_system_format))
+                    }
+
+                    if (drive.isMounted && !drive.rootPath.isNullOrBlank()) {
+                        OutlinedButton(
+                            onClick = { confirmQuickErase = true },
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("usb_quick_format_button"),
+                        ) {
+                            Icon(Icons.Rounded.DeleteForever, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(stringResource(R.string.action_quick_format))
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            if (confirmQuickErase) {
+                Button(
+                    onClick = {
+                        onDismiss()
+                        onQuickFormat()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                    modifier = Modifier.testTag("usb_confirm_quick_format"),
+                ) {
+                    Text("Erase All Files")
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.action_cancel))
+            }
+        },
+    )
 }
 
 @Composable
@@ -477,65 +681,120 @@ fun RenameItemDialog(
 }
 
 @Composable
-fun MoveToFolderDialog(
-    itemsToMove: List<FileItem>,
+fun TransferToFolderDialog(
+    itemsToTransfer: List<FileItem>,
+    operation: FileTransferOperation,
     activeRootPath: String,
     rootLabel: String,
+    drives: List<StorageDrive>,
     allFolders: List<FileItem>,
     onDismiss: () -> Unit,
+    onStageToClipboard: () -> Unit,
     onSelectDestination: (folderPath: String, folderName: String) -> Unit,
 ) {
-    val validFolders = remember(itemsToMove, allFolders) {
-        val movingPaths = itemsToMove.map { it.path }.toSet()
+    val validFolders = remember(itemsToTransfer, allFolders) {
+        val movingPaths = itemsToTransfer.map { it.path }.toSet()
         allFolders.filter { folder ->
             folder.path !in movingPaths &&
-                itemsToMove.none { src -> src.isDirectory && folder.path.startsWith("${src.path}/") }
+                itemsToTransfer.none { src -> src.isDirectory && folder.path.startsWith("${src.path}/") }
         }
+    }
+    val otherMountedDrives = remember(drives, activeRootPath) {
+        drives.filter { it.isMounted && !it.rootPath.isNullOrBlank() && it.rootPath != activeRootPath }
     }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
-            val label = if (itemsToMove.size == 1) "\"${itemsToMove.first().name}\"" else "${itemsToMove.size} items"
-            Text("Move $label to…")
+            val label = if (itemsToTransfer.size == 1) "\"${itemsToTransfer.first().name}\"" else "${itemsToTransfer.size} items"
+            Text("${operation.label} $label…")
         },
         text = {
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 320.dp),
-            ) {
-                item(key = "move_root") {
-                    ListItem(
-                        headlineContent = { Text(rootLabel) },
-                        leadingContent = {
-                            Icon(Icons.Rounded.Home, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                        },
-                        modifier = Modifier.clickable {
-                            onSelectDestination(activeRootPath, rootLabel)
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (operation == FileTransferOperation.COPY || operation == FileTransferOperation.CUT) {
+                    FilledTonalButton(
+                        onClick = {
                             onDismiss()
+                            onStageToClipboard()
                         },
-                    )
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Icon(
+                            imageVector = if (operation == FileTransferOperation.CUT) Icons.Rounded.ContentCut else Icons.Rounded.ContentCopy,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = if (operation == FileTransferOperation.CUT) {
+                                "Cut to Clipboard & Browse Folder"
+                            } else {
+                                "Copy to Clipboard & Browse Folder"
+                            },
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
                 }
-                items(validFolders, key = { it.path }) { folder ->
-                    ListItem(
-                        headlineContent = { Text(folder.name) },
-                        supportingContent = {
-                            Text(
-                                text = folder.relativePath,
-                                style = MaterialTheme.typography.labelSmall,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        },
-                        leadingContent = {
-                            Icon(Icons.Rounded.Folder, contentDescription = null, tint = FolderAmber)
-                        },
-                        modifier = Modifier.clickable {
-                            onSelectDestination(folder.path, folder.name)
-                            onDismiss()
-                        },
-                    )
+
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 300.dp),
+                ) {
+                    item(key = "transfer_root") {
+                        ListItem(
+                            headlineContent = { Text(rootLabel) },
+                            leadingContent = {
+                                Icon(Icons.Rounded.Storage, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                            },
+                            modifier = Modifier.clickable {
+                                onSelectDestination(activeRootPath, rootLabel)
+                                onDismiss()
+                            },
+                        )
+                    }
+                    items(otherMountedDrives, key = { "drive_${it.id}" }) { drive ->
+                        ListItem(
+                            headlineContent = { Text(drive.label) },
+                            supportingContent = {
+                                Text(
+                                    text = if (drive.isRemovable) "USB Drive" else "Internal Storage",
+                                    style = MaterialTheme.typography.labelSmall,
+                                )
+                            },
+                            leadingContent = {
+                                Icon(
+                                    imageVector = if (drive.isRemovable) Icons.Rounded.Usb else Icons.Rounded.Storage,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.tertiary,
+                                )
+                            },
+                            modifier = Modifier.clickable {
+                                onSelectDestination(drive.rootPath!!, drive.label)
+                                onDismiss()
+                            },
+                        )
+                    }
+                    items(validFolders, key = { it.path }) { folder ->
+                        ListItem(
+                            headlineContent = { Text(folder.name) },
+                            supportingContent = {
+                                Text(
+                                    text = folder.relativePath,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            },
+                            leadingContent = {
+                                Icon(Icons.Rounded.Folder, contentDescription = null, tint = FolderAmber)
+                            },
+                            modifier = Modifier.clickable {
+                                onSelectDestination(folder.path, folder.name)
+                                onDismiss()
+                            },
+                        )
+                    }
                 }
             }
         },

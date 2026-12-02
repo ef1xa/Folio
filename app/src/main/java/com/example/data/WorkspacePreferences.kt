@@ -16,9 +16,8 @@ import kotlinx.coroutines.flow.map
 private val Context.folioDataStore: DataStore<Preferences> by preferencesDataStore(name = "folio_prefs")
 
 data class UserPrefsState(
-    val starredRelativePaths: Set<String> = emptySet(),
-    val recentRelativePaths: List<String> = emptyList(),
-    val mountedTreeUris: Set<String> = emptySet(),
+    val starredPaths: Set<String> = emptySet(),
+    val recentPaths: List<String> = emptyList(),
     val viewMode: ViewMode = ViewMode.LIST,
     val sortOption: SortOption = SortOption.NAME_ASC,
     val showDragTip: Boolean = true,
@@ -30,7 +29,6 @@ class WorkspacePreferences(private val context: Context) {
     private object Keys {
         val STARRED = stringSetPreferencesKey("starred_paths")
         val RECENT = stringPreferencesKey("recent_paths_joined")
-        val MOUNTED_TREES = stringSetPreferencesKey("mounted_tree_uris")
         val VIEW_MODE = stringPreferencesKey("view_mode")
         val SORT_OPTION = stringPreferencesKey("sort_option")
         val SHOW_DRAG_TIP = booleanPreferencesKey("show_drag_tip")
@@ -50,9 +48,8 @@ class WorkspacePreferences(private val context: Context) {
             ?: emptyList()
 
         UserPrefsState(
-            starredRelativePaths = prefs[Keys.STARRED] ?: emptySet(),
-            recentRelativePaths = recents,
-            mountedTreeUris = prefs[Keys.MOUNTED_TREES] ?: emptySet(),
+            starredPaths = prefs[Keys.STARRED] ?: emptySet(),
+            recentPaths = recents,
             viewMode = viewMode,
             sortOption = sortOption,
             showDragTip = prefs[Keys.SHOW_DRAG_TIP] ?: true,
@@ -60,26 +57,10 @@ class WorkspacePreferences(private val context: Context) {
         )
     }
 
-    suspend fun addMountedTreeUri(treeUri: String) {
-        context.folioDataStore.edit { prefs ->
-            val current = prefs[Keys.MOUNTED_TREES]?.toMutableSet() ?: mutableSetOf()
-            current.add(treeUri)
-            prefs[Keys.MOUNTED_TREES] = current
-        }
-    }
-
-    suspend fun removeMountedTreeUri(treeUri: String) {
-        context.folioDataStore.edit { prefs ->
-            val current = prefs[Keys.MOUNTED_TREES]?.toMutableSet() ?: mutableSetOf()
-            current.remove(treeUri)
-            prefs[Keys.MOUNTED_TREES] = current
-        }
-    }
-
-    suspend fun setStarred(keys: Collection<String>, starred: Boolean) {
+    suspend fun setStarred(paths: Collection<String>, starred: Boolean) {
         context.folioDataStore.edit { prefs ->
             val current = prefs[Keys.STARRED]?.toMutableSet() ?: mutableSetOf()
-            if (starred) current.addAll(keys) else current.removeAll(keys.toSet())
+            if (starred) current.addAll(paths) else current.removeAll(paths.toSet())
             prefs[Keys.STARRED] = current
         }
     }
@@ -110,12 +91,12 @@ class WorkspacePreferences(private val context: Context) {
         return path
     }
 
-    suspend fun recordRecentOpen(key: String) {
+    suspend fun recordRecentOpen(path: String) {
         context.folioDataStore.edit { prefs ->
             val current = prefs[Keys.RECENT]?.split("\n")?.filter { it.isNotBlank() }?.toMutableList()
                 ?: mutableListOf()
-            current.remove(key)
-            current.add(0, key)
+            current.remove(path)
+            current.add(0, path)
             prefs[Keys.RECENT] = current.take(40).joinToString("\n")
         }
     }

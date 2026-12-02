@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -15,16 +16,19 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material3.Button
@@ -37,20 +41,22 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.model.FileItem
-import com.example.model.MountedPhoneFolder
+import com.example.model.StorageDrive
 import com.example.model.ViewMode
 import com.example.ui.components.BreadcrumbDropBar
+import com.example.ui.components.ClipboardActionBar
 import com.example.ui.components.DraggableFileGridCard
 import com.example.ui.components.DraggableFileListRow
+import com.example.ui.components.DriveSelectorBar
 import com.example.ui.components.FolderTreeSidebar
 import com.example.ui.components.QuickDropShelf
-import com.example.ui.components.StorageSourceBar
 import com.example.ui.dragdrop.DropTarget
 import com.example.viewmodel.FileManagerUiState
 
@@ -58,12 +64,11 @@ import com.example.viewmodel.FileManagerUiState
 fun FilesBrowserTab(
     state: FileManagerUiState,
     activeRootPath: String,
-    onSelectInternalStorage: () -> Unit,
     onRequestAllFilesAccess: () -> Unit,
-    onSelectWorkspace: () -> Unit,
-    onSelectMountedFolder: (MountedPhoneFolder) -> Unit,
-    onDisconnectFolder: (MountedPhoneFolder) -> Unit,
-    onConnectPhoneFolder: () -> Unit,
+    onSelectDrive: (StorageDrive) -> Unit,
+    onFormatDrive: (StorageDrive) -> Unit,
+    onPasteClipboard: () -> Unit,
+    onClearClipboard: () -> Unit,
     onNavigateFolder: (String) -> Unit,
     onOpenItem: (FileItem) -> Unit,
     onToggleSelect: (String) -> Unit,
@@ -74,6 +79,14 @@ fun FilesBrowserTab(
     modifier: Modifier = Modifier,
 ) {
     val rootLabel = state.activeRootLabel
+
+    if (!state.hasAllFilesAccess) {
+        InternalStoragePermissionGate(
+            onRequestAllFilesAccess = onRequestAllFilesAccess,
+            modifier = modifier.fillMaxSize(),
+        )
+        return
+    }
 
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         val showSidebar = maxWidth >= 720.dp
@@ -91,73 +104,25 @@ fun FilesBrowserTab(
 
             Column(modifier = Modifier.weight(1f).fillMaxSize()) {
                 if (!state.isSearchActive) {
-                    StorageSourceBar(
-                        storageMode = state.storageMode,
-                        hasAllFilesAccess = state.hasAllFilesAccess,
-                        mountedFolders = state.mountedFolders,
-                        activeMountedFolder = state.activeMountedFolder,
-                        onSelectInternalStorage = {
-                            if (state.hasAllFilesAccess) onSelectInternalStorage() else onRequestAllFilesAccess()
-                        },
-                        onSelectWorkspace = onSelectWorkspace,
-                        onSelectMountedFolder = onSelectMountedFolder,
-                        onDisconnectFolder = onDisconnectFolder,
-                        onConnectPhoneFolder = onConnectPhoneFolder,
+                    DriveSelectorBar(
+                        drives = state.drives,
+                        activeDriveId = state.activeDriveId,
+                        onSelectDrive = onSelectDrive,
+                        onFormatDrive = onFormatDrive,
                     )
-
-                    // Clear one-tap banner to enable full Internal Storage access when not yet granted
-                    AnimatedVisibility(visible = !state.hasAllFilesAccess) {
-                        Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.35f)),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 6.dp)
-                                .testTag("internal_storage_permission_banner"),
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Storage,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.secondary,
-                                    modifier = Modifier.size(26.dp),
-                                )
-                                Column(
-                                    modifier = Modifier.weight(1f),
-                                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                                ) {
-                                    Text(
-                                        text = stringResource(R.string.internal_storage_banner_title),
-                                        style = MaterialTheme.typography.titleSmall,
-                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                    )
-                                    Text(
-                                        text = stringResource(R.string.internal_storage_banner_body),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f),
-                                    )
-                                }
-                                Button(
-                                    onClick = onRequestAllFilesAccess,
-                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                                    modifier = Modifier.testTag("grant_internal_storage_button"),
-                                ) {
-                                    Text(stringResource(R.string.action_allow_access))
-                                }
-                            }
-                        }
-                    }
 
                     BreadcrumbDropBar(
                         segments = state.breadcrumbs,
                         onSegmentClick = onNavigateFolder,
+                    )
+                }
+
+                // Active Cut / Copy Clipboard Bar with one-tap Paste Here
+                state.clipboard?.let { clip ->
+                    ClipboardActionBar(
+                        clipboard = clip,
+                        onPasteHere = onPasteClipboard,
+                        onClear = onClearClipboard,
                     )
                 }
 
@@ -217,14 +182,14 @@ fun FilesBrowserTab(
                 }
 
                 if (state.items.isEmpty() && !state.isLoading) {
-                    EmptyWorkspaceState(
+                    EmptyFolderState(
                         title = if (state.isSearchActive) {
                             "No results for \"${state.searchQuery}\""
                         } else {
                             stringResource(R.string.empty_folder_title)
                         },
                         subtitle = if (state.isSearchActive) {
-                            "Try searching by file extension like .pdf, .jpg, or .md."
+                            "Try searching by file extension like .pdf, .docx, .xlsx, or .jpg."
                         } else {
                             stringResource(R.string.empty_folder_subtitle)
                         },
@@ -297,7 +262,81 @@ fun FilesBrowserTab(
 }
 
 @Composable
-private fun EmptyWorkspaceState(
+fun InternalStoragePermissionGate(
+    onRequestAllFilesAccess: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        modifier = modifier.padding(24.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Surface(
+            shape = RoundedCornerShape(24.dp),
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            tonalElevation = 2.dp,
+            modifier = Modifier
+                .widthIn(max = 440.dp)
+                .fillMaxWidth()
+                .testTag("internal_storage_permission_gate"),
+        ) {
+            Column(
+                modifier = Modifier.padding(28.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(72.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primaryContainer),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Storage,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(36.dp),
+                    )
+                }
+
+                Text(
+                    text = stringResource(R.string.internal_storage_banner_title),
+                    style = MaterialTheme.typography.headlineSmall,
+                    textAlign = TextAlign.Center,
+                )
+
+                Text(
+                    text = stringResource(R.string.internal_storage_banner_body),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                )
+
+                Spacer(modifier = Modifier.height(4.dp))
+
+                Button(
+                    onClick = onRequestAllFilesAccess,
+                    contentPadding = PaddingValues(horizontal = 24.dp, vertical = 14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("grant_internal_storage_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.LockOpen,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(stringResource(R.string.action_allow_access))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun EmptyFolderState(
     title: String,
     subtitle: String,
     showCreateButton: Boolean,
