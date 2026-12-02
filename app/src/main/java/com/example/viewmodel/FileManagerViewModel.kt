@@ -5,21 +5,29 @@ import android.content.Context
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.ArchiveManager
 import com.example.data.FileRepository
 import com.example.data.UserPrefsState
 import com.example.data.WorkspacePreferences
 import com.example.model.AppTab
+import com.example.model.ArchiveCompressionLevel
+import com.example.model.ArchiveFormat
 import com.example.model.BreadcrumbSegment
 import com.example.model.ClipboardMode
+import com.example.model.ConflictResolution
 import com.example.model.FileClipboard
 import com.example.model.FileItem
 import com.example.model.FileType
 import com.example.model.SortOption
 import com.example.model.StorageCategoryStats
 import com.example.model.StorageDrive
+import com.example.model.TransferConflict
+import com.example.model.TransferProgressState
 import com.example.model.TrashEntry
 import com.example.model.ViewMode
+import com.example.model.formatFileSize
 import com.example.print.FilePrintService
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -65,6 +73,8 @@ data class FileManagerUiState(
     val recentFilter: FileType? = null,
     val selectedPaths: Set<String> = emptySet(),
     val clipboard: FileClipboard? = null,
+    val transferProgress: TransferProgressState? = null,
+    val activeConflict: TransferConflict? = null,
     val viewingFile: FileItem? = null,
     val viewerSiblingImages: List<FileItem> = emptyList(),
     val isLoading: Boolean = true,
@@ -86,6 +96,8 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     private var hadAllFilesAccessBefore: Boolean = repository.hasAllFilesAccess()
     private var refreshJob: Job? = null
     private var usbPollJob: Job? = null
+    private var transferJob: Job? = null
+    private var conflictDeferred: CompletableDeferred<ConflictResolution>? = null
     private var hasInitializedOnce = false
 
     private val _uiState = MutableStateFlow(
@@ -396,11 +408,12 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         val verb = if (mode == ClipboardMode.CUT) "Cut" else "Copied"
         _uiState.update {
             it.copy(
+                currentTab = AppTab.FILES,
                 clipboard = FileClipboard(items = items, mode = mode),
                 selectedPaths = emptySet(),
             )
         }
-        showFeedback("$verb $label — navigate to a folder and tap Paste Here")
+        showFeedback("$verb $label — browse to destination folder and tap Paste Here")
     }
 
     fun clearClipboard() {
@@ -409,18 +422,39 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
 
     fun pasteClipboardHere() {
         val clip = _uiState.value.clipboard ?: return
+        if (_uiState.value.currentTab != AppTab.FILES) {
+            _uiState.update { it.copy(currentTab = AppTab.FILES) }
+            return
+        }
         val destPath = _uiState.value.currentDirPath
         val destName = _uiState.value.breadcrumbs.lastOrNull()?.name ?: _uiState.value.activeRootLabel
-        when (clip.mode) {
-            ClipboardMode.COPY -> {
-                copyItemsToFolder(clip.items, destPath, destName)
-                _uiState.update { it.copy(clipboard = null) }
-            }
-            ClipboardMode.CUT -> {
-                cutItemsToFolder(clip.items, destPath, destName)
-                _uiState.update { it.copy(clipboard = null) }
-            }
-        }
+        val isMove = clip.mode == ClipboardMode.CUT
+        val opLabel = if (isMove) "Moving" else "Copying"
+        executeTransfer(
+            items = clip.items,
+            targetFolderPath = destPath,
+            targetFolderName = destName,
+            isMove = isMove,
+            operationLabel = opLabel,
+            clearClipboardOnSuccess = true,
+        )
+    }
+
+    fun resolveConflict(resolution: ConflictResolution) {
+        val deferred = conflictDeferred
+        conflictDeferred = null
+        _uiState.update { it.copy(activeConflict = null) }
+        deferred?.complete(resolution)
+    }
+
+    fun cancelTransfer() {
+        conflictDeferred?.cancel()
+        conflictDeferred = null
+        transferJob?.cancel()
+        transferJob = null
+        _uiState.update { it.copy(transferProgress = null, activeConflict = null) }
+        showFeedback("Transfer cancelled")
+        refreshAll()
     }
 
     fun toggleSelection(path: String) {
@@ -533,27 +567,26 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
 
     fun copyItemsToFolder(items: List<FileItem>, targetFolderPath: String, targetFolderName: String) {
         if (items.isEmpty()) return
-        viewModelScope.launch {
-            val targetDir = File(targetFolderPath)
-            repository.copyFiles(items.map { it.file }, targetDir)
-                .onSuccess { copied ->
-                    val label = if (copied.size == 1) {
-                        "Copied \"${items.first().name}\" to $targetFolderName"
-                    } else {
-                        "Copied ${copied.size} items to $targetFolderName"
-                    }
-                    _uiState.update { it.copy(selectedPaths = emptySet()) }
-                    showFeedback(label)
-                    refreshAll()
-                }
-                .onFailure { err ->
-                    showFeedback(err.message ?: "Could not copy items")
-                }
-        }
+        executeTransfer(
+            items = items,
+            targetFolderPath = targetFolderPath,
+            targetFolderName = targetFolderName,
+            isMove = false,
+            operationLabel = "Copying",
+            clearClipboardOnSuccess = false,
+        )
     }
 
     fun cutItemsToFolder(items: List<FileItem>, targetFolderPath: String, targetFolderName: String) {
-        moveItemsToFolder(items, targetFolderPath, targetFolderName, verb = "Cut")
+        if (items.isEmpty()) return
+        executeTransfer(
+            items = items,
+            targetFolderPath = targetFolderPath,
+            targetFolderName = targetFolderName,
+            isMove = true,
+            operationLabel = "Moving",
+            clearClipboardOnSuccess = false,
+        )
     }
 
     fun moveItemsToFolder(
@@ -563,28 +596,225 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         verb: String = "Moved",
     ) {
         if (items.isEmpty()) return
-        viewModelScope.launch {
+        executeTransfer(
+            items = items,
+            targetFolderPath = targetFolderPath,
+            targetFolderName = targetFolderName,
+            isMove = true,
+            operationLabel = if (verb.equals("Cut", ignoreCase = true)) "Moving" else "Moving",
+            clearClipboardOnSuccess = false,
+        )
+    }
+
+    private fun executeTransfer(
+        items: List<FileItem>,
+        targetFolderPath: String,
+        targetFolderName: String,
+        isMove: Boolean,
+        operationLabel: String,
+        clearClipboardOnSuccess: Boolean,
+    ) {
+        if (items.isEmpty()) return
+        if (transferJob?.isActive == true) {
+            showFeedback("Another file transfer is already in progress")
+            return
+        }
+
+        _uiState.update { it.copy(selectedPaths = emptySet()) }
+        transferJob = viewModelScope.launch {
             val targetDir = File(targetFolderPath)
-            repository.moveFiles(items.map { it.file }, targetDir)
-                .onSuccess { movedAbsolutePairs ->
-                    if (movedAbsolutePairs.isEmpty()) {
-                        showFeedback("Already inside $targetFolderName")
+            val result = repository.transferFiles(
+                files = items.map { it.file },
+                targetDir = targetDir,
+                isMove = isMove,
+                operationLabel = operationLabel,
+                destinationName = targetFolderName,
+                onProgress = { progress ->
+                    _uiState.update { it.copy(transferProgress = progress) }
+                },
+                onConflict = { conflict ->
+                    val deferred = CompletableDeferred<ConflictResolution>()
+                    conflictDeferred = deferred
+                    _uiState.update { it.copy(activeConflict = conflict) }
+                    deferred.await()
+                },
+            )
+
+            _uiState.update { state ->
+                state.copy(
+                    transferProgress = null,
+                    activeConflict = null,
+                    clipboard = if (clearClipboardOnSuccess && result.isSuccess && result.getOrNull()?.cancelled == false) {
+                        null
                     } else {
-                        preferences.remapPaths(movedAbsolutePairs)
-                        val label = if (movedAbsolutePairs.size == 1) {
-                            "$verb \"${items.first().name}\" to $targetFolderName"
-                        } else {
-                            "$verb ${movedAbsolutePairs.size} items to $targetFolderName"
-                        }
-                        _uiState.update { it.copy(selectedPaths = emptySet()) }
-                        showFeedback(label, UndoAction.ReverseMove(movedAbsolutePairs))
-                        refreshAll()
+                        state.clipboard
+                    },
+                )
+            }
+            conflictDeferred = null
+
+            result.onSuccess { summary ->
+                if (summary.cancelled) {
+                    showFeedback("Transfer cancelled")
+                    refreshAll()
+                    return@onSuccess
+                }
+                if (summary.movedAbsolutePairs.isNotEmpty()) {
+                    preferences.remapPaths(summary.movedAbsolutePairs)
+                }
+                val verbPast = if (isMove) "Moved" else "Copied"
+                val message = buildString {
+                    if (summary.completedCount > 0) {
+                        append("$verbPast ${summary.completedCount} item(s) to $targetFolderName")
+                        if (summary.replacedCount > 0) append(" (${summary.replacedCount} replaced)")
+                        if (summary.skippedCount > 0) append(", ${summary.skippedCount} skipped")
+                    } else if (summary.skippedCount > 0) {
+                        append("Skipped ${summary.skippedCount} conflicting item(s)")
+                    } else {
+                        append("Nothing to transfer")
                     }
                 }
-                .onFailure { err ->
-                    showFeedback(err.message ?: "Could not move items")
+                val undo = if (isMove && summary.movedAbsolutePairs.isNotEmpty() && summary.replacedCount == 0) {
+                    UndoAction.ReverseMove(summary.movedAbsolutePairs)
+                } else {
+                    null
                 }
+                showFeedback(message, undo)
+                refreshAll()
+            }.onFailure { err ->
+                showFeedback(err.message ?: "File transfer failed")
+                refreshAll()
+            }
         }
+    }
+
+    fun packItemsToArchive(
+        items: List<FileItem>,
+        baseName: String,
+        format: ArchiveFormat,
+        level: ArchiveCompressionLevel,
+    ) {
+        if (items.isEmpty()) return
+        if (transferJob?.isActive == true) {
+            showFeedback("Another operation is already in progress")
+            return
+        }
+
+        val cleanedBase = baseName.trim()
+            .replace('/', '_')
+            .replace('\\', '_')
+            .removeSuffix(".${format.extension}")
+            .ifBlank { "Archive" }
+
+        val targetDir = if (_uiState.value.currentTab == AppTab.FILES) {
+            File(_uiState.value.currentDirPath)
+        } else {
+            items.first().file.parentFile ?: File(_uiState.value.currentDirPath)
+        }
+
+        val outputFile = resolveUniqueArchiveFile(targetDir, cleanedBase, format.extension)
+        _uiState.update { it.copy(selectedPaths = emptySet()) }
+
+        transferJob = viewModelScope.launch {
+            val result = ArchiveManager.packFiles(
+                sources = items.map { it.file },
+                outputFile = outputFile,
+                format = format,
+                compressionLevel = level,
+                onProgress = { progress ->
+                    _uiState.update { it.copy(transferProgress = progress) }
+                },
+            )
+
+            _uiState.update { it.copy(transferProgress = null, activeConflict = null) }
+
+            result.onSuccess { created ->
+                showFeedback("Packed \"${created.name}\" (${formatFileSize(created.length())})")
+                refreshAll()
+            }.onFailure { err ->
+                showFeedback(err.message ?: "Could not create archive")
+                refreshAll()
+            }
+        }
+    }
+
+    fun extractArchive(item: FileItem, extractToSubfolder: Boolean) {
+        if (item.isDirectory || !item.file.exists()) return
+        if (transferJob?.isActive == true) {
+            showFeedback("Another operation is already in progress")
+            return
+        }
+
+        val parentDir = item.file.parentFile ?: File(_uiState.value.currentDirPath)
+        val destDir = if (extractToSubfolder) {
+            val folderName = item.name.substringBeforeLast('.').ifBlank { "${item.name}_extracted" }
+            File(parentDir, folderName)
+        } else {
+            parentDir
+        }
+
+        _uiState.update { it.copy(selectedPaths = emptySet()) }
+
+        transferJob = viewModelScope.launch {
+            val result = ArchiveManager.extractArchive(
+                archiveFile = item.file,
+                destDir = destDir,
+                onProgress = { progress ->
+                    _uiState.update { it.copy(transferProgress = progress) }
+                },
+                onConflict = { conflict ->
+                    val deferred = CompletableDeferred<ConflictResolution>()
+                    conflictDeferred = deferred
+                    _uiState.update { it.copy(activeConflict = conflict) }
+                    deferred.await()
+                },
+            )
+
+            _uiState.update { it.copy(transferProgress = null, activeConflict = null) }
+            conflictDeferred = null
+
+            result.onSuccess { summary ->
+                if (summary.cancelled) {
+                    showFeedback("Extraction cancelled")
+                    refreshAll()
+                    return@onSuccess
+                }
+                val message = buildString {
+                    if (summary.completedCount > 0) {
+                        append("Extracted ${summary.completedCount} item(s) to ${destDir.name}")
+                        if (summary.replacedCount > 0) append(" (${summary.replacedCount} replaced)")
+                        if (summary.skippedCount > 0) append(", ${summary.skippedCount} skipped")
+                    } else if (summary.skippedCount > 0) {
+                        append("Skipped ${summary.skippedCount} existing item(s)")
+                    } else {
+                        append("Archive was empty")
+                    }
+                }
+                val wasViewingThis = _uiState.value.viewingFile?.path == item.path
+                if (wasViewingThis) {
+                    _uiState.update { it.copy(viewingFile = null, viewerSiblingImages = emptyList()) }
+                }
+                showFeedback(message)
+                if (extractToSubfolder && destDir.exists() && destDir.isDirectory && repository.isInsideAllowedStorage(destDir)) {
+                    navigateToDirectory(destDir.absolutePath)
+                } else {
+                    refreshAll()
+                }
+            }.onFailure { err ->
+                showFeedback(err.message ?: "Extraction failed")
+                refreshAll()
+            }
+        }
+    }
+
+    private fun resolveUniqueArchiveFile(parentDir: File, baseName: String, extension: String): File {
+        var candidate = File(parentDir, "$baseName.$extension")
+        var counter = 1
+        while (candidate.exists()) {
+            candidate = File(parentDir, "$baseName ($counter).$extension")
+            counter++
+        }
+        return candidate
     }
 
     fun moveItemsToParent(items: List<FileItem>) {

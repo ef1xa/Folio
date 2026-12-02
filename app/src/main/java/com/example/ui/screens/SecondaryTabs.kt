@@ -100,6 +100,8 @@ fun RecentFilesTab(
         FileType.CODE to "Code",
         FileType.CSV to "Tables",
         FileType.AUDIO to "Audio",
+        FileType.ARCHIVE to "Archives",
+        FileType.APK to "APKs",
     )
 
     val filtered = remember(files, selectedFilter) {

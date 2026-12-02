@@ -21,15 +21,13 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectTransformGestures
-import androidx.compose.foundation.pager.HorizontalPager
-import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -37,7 +35,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -65,9 +67,11 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -76,6 +80,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -97,6 +102,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.util.Locale
 import kotlin.math.abs
@@ -339,49 +346,77 @@ fun ImageViewerPane(
     }
 }
 
+private class ManagedPdfSession(
+    val fileDescriptor: ParcelFileDescriptor,
+    val renderer: PdfRenderer,
+    val mutex: Mutex = Mutex(),
+) {
+    val pageCount: Int = renderer.pageCount
+
+    @Volatile
+    var isClosed: Boolean = false
+
+    fun closeQuietly() {
+        isClosed = true
+        runCatching { renderer.close() }
+        runCatching { fileDescriptor.close() }
+    }
+}
+
 @Composable
 fun PdfViewerPane(
     item: FileItem,
     modifier: Modifier = Modifier,
 ) {
+    var session by remember(item.path) { mutableStateOf<ManagedPdfSession?>(null) }
     var pageCount by remember(item.path) { mutableIntStateOf(0) }
-    var currentPage by remember(item.path) { mutableIntStateOf(0) }
-    var renderedBitmap by remember(item.path) { mutableStateOf<Bitmap?>(null) }
-    var isRendering by remember(item.path) { mutableStateOf(true) }
+    var isOpening by remember(item.path) { mutableStateOf(true) }
     var errorMessage by remember(item.path) { mutableStateOf<String?>(null) }
     var zoomScale by remember(item.path) { mutableFloatStateOf(1f) }
     var panOffset by remember(item.path) { mutableStateOf(Offset.Zero) }
 
-    LaunchedEffect(item.path, currentPage) {
-        isRendering = true
+    val pageBitmaps = remember(item.path) { mutableStateMapOf<Int, Bitmap>() }
+    val pageRatios = remember(item.path) { mutableStateMapOf<Int, Float>() }
+    val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+
+    val currentPage by remember(pageCount) {
+        derivedStateOf {
+            if (pageCount <= 0) 0 else listState.firstVisibleItemIndex.coerceIn(0, pageCount - 1)
+        }
+    }
+
+    LaunchedEffect(item.path) {
+        isOpening = true
         errorMessage = null
-        val result = withContext(Dispatchers.IO) {
+        val opened = withContext(Dispatchers.IO) {
             runCatching {
-                ParcelFileDescriptor.open(item.file, ParcelFileDescriptor.MODE_READ_ONLY).use { fd ->
-                    PdfRenderer(fd).use { renderer ->
-                        val total = renderer.pageCount
-                        if (total <= 0) error("PDF has no pages.")
-                        val safePage = currentPage.coerceIn(0, total - 1)
-                        renderer.openPage(safePage).use { page ->
-                            val renderScale = 2.2f
-                            val width = (page.width * renderScale).toInt().coerceIn(300, 2200)
-                            val height = (page.height * renderScale).toInt().coerceIn(300, 3000)
-                            val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-                            bmp.eraseColor(android.graphics.Color.WHITE)
-                            page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                            total to bmp
-                        }
-                    }
+                val fd = ParcelFileDescriptor.open(item.file, ParcelFileDescriptor.MODE_READ_ONLY)
+                val renderer = PdfRenderer(fd)
+                if (renderer.pageCount <= 0) {
+                    renderer.close()
+                    fd.close()
+                    error("PDF has no pages.")
                 }
+                ManagedPdfSession(fd, renderer)
             }
         }
-        result.onSuccess { (total, bmp) ->
-            pageCount = total
-            renderedBitmap = bmp
-            isRendering = false
+        opened.onSuccess { pdfSession ->
+            session = pdfSession
+            pageCount = pdfSession.pageCount
+            isOpening = false
         }.onFailure { err ->
             errorMessage = err.message ?: "Unable to open PDF."
-            isRendering = false
+            isOpening = false
+        }
+    }
+
+    DisposableEffect(item.path) {
+        onDispose {
+            val activeSession = session
+            session = null
+            pageBitmaps.clear()
+            activeSession?.closeQuietly()
         }
     }
 
@@ -394,18 +429,45 @@ fun PdfViewerPane(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .pointerInput(item.path, currentPage) {
-                    detectTransformGestures { _, pan, zoom, _ ->
-                        val next = (zoomScale * zoom).coerceIn(1f, 3.5f)
-                        zoomScale = next
-                        panOffset = if (next > 1.02f) {
-                            Offset(
-                                x = (panOffset.x + pan.x).coerceIn(-700f, 700f),
-                                y = (panOffset.y + pan.y).coerceIn(-900f, 900f),
-                            )
-                        } else {
-                            Offset.Zero
-                        }
+                .clipToBounds()
+                .pointerInput(item.path) {
+                    detectTapGestures(
+                        onDoubleTap = {
+                            if (zoomScale > 1.2f) {
+                                zoomScale = 1f
+                                panOffset = Offset.Zero
+                            } else {
+                                zoomScale = 2.2f
+                            }
+                        },
+                    )
+                }
+                .pointerInput(item.path) {
+                    // Only intercept multi-finger pinch OR pan when zoomed in,
+                    // keeping single-finger vertical page scrolling 100% fluid at 1x zoom!
+                    awaitEachGesture {
+                        awaitFirstDown(requireUnconsumed = false)
+                        do {
+                            val event = awaitPointerEvent()
+                            val pressedCount = event.changes.count { it.pressed }
+                            if (pressedCount >= 2 || zoomScale > 1.05f) {
+                                val zoom = event.calculateZoom()
+                                val pan = event.calculatePan()
+                                val nextScale = (zoomScale * zoom).coerceIn(1f, 3.5f)
+                                zoomScale = nextScale
+                                panOffset = if (nextScale > 1.02f) {
+                                    Offset(
+                                        x = (panOffset.x + pan.x).coerceIn(-800f, 800f),
+                                        y = (panOffset.y + pan.y).coerceIn(-1000f, 1000f),
+                                    )
+                                } else {
+                                    Offset.Zero
+                                }
+                                if (pressedCount >= 2 || nextScale > 1.05f) {
+                                    event.changes.forEach { it.consume() }
+                                }
+                            }
+                        } while (event.changes.any { it.pressed })
                     }
                 },
             contentAlignment = Alignment.Center,
@@ -419,34 +481,108 @@ fun PdfViewerPane(
                         modifier = Modifier.padding(24.dp),
                     )
                 }
-                renderedBitmap != null -> {
-                    Surface(
-                        shadowElevation = 8.dp,
-                        shape = RoundedCornerShape(8.dp),
-                        color = Color.White,
+                isOpening -> {
+                    CircularProgressIndicator(modifier = Modifier.size(36.dp))
+                }
+                session != null && pageCount > 0 -> {
+                    val activeSession = session!!
+                    LazyColumn(
+                        state = listState,
+                        userScrollEnabled = zoomScale <= 1.05f,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
                         modifier = Modifier
-                            .padding(16.dp)
+                            .fillMaxSize()
                             .graphicsLayer(
                                 scaleX = zoomScale,
                                 scaleY = zoomScale,
                                 translationX = panOffset.x,
                                 translationY = panOffset.y,
-                            ),
+                            )
+                            .testTag("viewer_pdf_scroll_list"),
                     ) {
-                        Image(
-                            bitmap = renderedBitmap!!.asImageBitmap(),
-                            contentDescription = "PDF page ${currentPage + 1}",
-                            contentScale = ContentScale.Fit,
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .testTag("viewer_pdf_page"),
-                        )
+                        items(count = pageCount, key = { idx -> "${item.path}_page_$idx" }) { pageIdx ->
+                            val bmp = pageBitmaps[pageIdx]
+                            val ratio = pageRatios[pageIdx] ?: (1f / 1.414f)
+
+                            LaunchedEffect(activeSession, pageIdx) {
+                                if (pageBitmaps[pageIdx] != null || activeSession.isClosed) return@LaunchedEffect
+                                val rendered = withContext(Dispatchers.IO) {
+                                    activeSession.mutex.withLock {
+                                        if (activeSession.isClosed) return@withLock null
+                                        runCatching {
+                                            activeSession.renderer.openPage(pageIdx).use { page ->
+                                                val renderScale = 2.0f
+                                                val width = (page.width * renderScale).toInt().coerceIn(300, 1800)
+                                                val height = (page.height * renderScale).toInt().coerceIn(300, 2600)
+                                                val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+                                                bitmap.eraseColor(android.graphics.Color.WHITE)
+                                                page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                                                val aspect = (page.width.toFloat() / page.height.toFloat().coerceAtLeast(1f))
+                                                    .coerceIn(0.45f, 2.2f)
+                                                bitmap to aspect
+                                            }
+                                        }.getOrNull()
+                                    }
+                                }
+                                if (rendered != null) {
+                                    pageRatios[pageIdx] = rendered.second
+                                    pageBitmaps[pageIdx] = rendered.first
+                                    // Keep cache bounded around visible page to avoid OOM on large PDFs
+                                    if (pageBitmaps.size > 8) {
+                                        val farthest = pageBitmaps.keys.maxByOrNull { abs(it - pageIdx) }
+                                        if (farthest != null && farthest != pageIdx) {
+                                            pageBitmaps.remove(farthest)
+                                        }
+                                    }
+                                }
+                            }
+
+                            Surface(
+                                shadowElevation = 6.dp,
+                                shape = RoundedCornerShape(8.dp),
+                                color = Color.White,
+                                modifier = Modifier
+                                    .widthIn(max = 760.dp)
+                                    .fillMaxWidth()
+                                    .aspectRatio(ratio)
+                                    .testTag("viewer_pdf_page_$pageIdx"),
+                            ) {
+                                Box(
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    if (bmp != null) {
+                                        Image(
+                                            bitmap = bmp.asImageBitmap(),
+                                            contentDescription = "PDF page ${pageIdx + 1}",
+                                            contentScale = ContentScale.Fit,
+                                            modifier = Modifier.fillMaxSize(),
+                                        )
+                                    } else {
+                                        CircularProgressIndicator(modifier = Modifier.size(28.dp))
+                                    }
+
+                                    Surface(
+                                        shape = RoundedCornerShape(6.dp),
+                                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.82f),
+                                        modifier = Modifier
+                                            .align(Alignment.BottomEnd)
+                                            .padding(8.dp),
+                                    ) {
+                                        Text(
+                                            text = "${pageIdx + 1} / $pageCount",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
-            }
-
-            if (isRendering) {
-                CircularProgressIndicator(modifier = Modifier.size(36.dp))
             }
         }
 
@@ -472,9 +608,9 @@ fun PdfViewerPane(
                         FilledTonalIconButton(
                             onClick = {
                                 if (currentPage > 0) {
-                                    currentPage--
                                     zoomScale = 1f
                                     panOffset = Offset.Zero
+                                    scope.launch { listState.animateScrollToItem(currentPage - 1) }
                                 }
                             },
                             enabled = currentPage > 0,
@@ -483,21 +619,28 @@ fun PdfViewerPane(
                             Icon(Icons.AutoMirrored.Rounded.NavigateBefore, contentDescription = "Previous page")
                         }
                         Spacer(modifier = Modifier.width(10.dp))
-                        Text(
-                            text = if (pageCount > 0) {
-                                stringResource(R.string.viewer_page_indicator, currentPage + 1, pageCount)
-                            } else {
-                                "Loading PDF…"
-                            },
-                            style = MaterialTheme.typography.labelLarge,
-                        )
+                        Column {
+                            Text(
+                                text = if (pageCount > 0) {
+                                    stringResource(R.string.viewer_page_indicator, currentPage + 1, pageCount)
+                                } else {
+                                    "Loading PDF…"
+                                },
+                                style = MaterialTheme.typography.labelLarge,
+                            )
+                            Text(
+                                text = "${(zoomScale * 100).toInt()}% · Scroll pages or pinch to zoom",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                         Spacer(modifier = Modifier.width(10.dp))
                         FilledTonalIconButton(
                             onClick = {
                                 if (currentPage < pageCount - 1) {
-                                    currentPage++
                                     zoomScale = 1f
                                     panOffset = Offset.Zero
+                                    scope.launch { listState.animateScrollToItem(currentPage + 1) }
                                 }
                             },
                             enabled = currentPage < pageCount - 1,
@@ -509,7 +652,10 @@ fun PdfViewerPane(
 
                     Row {
                         IconButton(
-                            onClick = { zoomScale = (zoomScale - 0.5f).coerceAtLeast(1f) },
+                            onClick = {
+                                zoomScale = (zoomScale - 0.5f).coerceAtLeast(1f)
+                                if (zoomScale <= 1.02f) panOffset = Offset.Zero
+                            },
                             enabled = zoomScale > 1f,
                         ) {
                             Icon(Icons.Rounded.ZoomOut, contentDescription = "Zoom out")
@@ -534,9 +680,9 @@ fun PdfViewerPane(
                                 shape = RoundedCornerShape(8.dp),
                                 color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainer,
                                 modifier = Modifier.clickable {
-                                    currentPage = pageIdx
                                     zoomScale = 1f
                                     panOffset = Offset.Zero
+                                    scope.launch { listState.animateScrollToItem(pageIdx) }
                                 },
                             ) {
                                 Text(

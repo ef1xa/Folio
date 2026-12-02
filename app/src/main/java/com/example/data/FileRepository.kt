@@ -7,14 +7,20 @@ import android.os.Environment
 import android.provider.OpenableColumns
 import androidx.core.content.FileProvider
 import com.example.model.BreadcrumbSegment
+import com.example.model.ConflictResolution
 import com.example.model.FileItem
 import com.example.model.FileType
 import com.example.model.SortOption
 import com.example.model.StorageCategoryStats
 import com.example.model.StorageDrive
+import com.example.model.TransferConflict
+import com.example.model.TransferProgressState
+import com.example.model.TransferResultSummary
 import com.example.model.TrashEntry
 import com.example.model.classifyFileType
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileInputStream
@@ -242,34 +248,363 @@ class FileRepository(private val context: Context) {
         }
     }
 
-    suspend fun copyFiles(
+    suspend fun transferFiles(
         files: List<File>,
         targetDir: File,
-    ): Result<List<File>> = withContext(Dispatchers.IO) {
-        runCatching {
+        isMove: Boolean,
+        operationLabel: String,
+        destinationName: String,
+        onProgress: (TransferProgressState) -> Unit,
+        onConflict: suspend (TransferConflict) -> ConflictResolution,
+    ): Result<TransferResultSummary> = withContext(Dispatchers.IO) {
+        try {
             require(hasAllFilesAccess()) { "Storage access is required." }
             require(isInsideAllowedStorage(targetDir) && targetDir.exists() && targetDir.isDirectory) {
                 "Destination folder is unavailable."
             }
-            val copied = mutableListOf<File>()
+
+            onProgress(
+                TransferProgressState(
+                    operationLabel = operationLabel,
+                    destinationName = destinationName,
+                    currentFileName = "Calculating size…",
+                    completedFiles = 0,
+                    totalFiles = files.size,
+                    bytesTransferred = 0L,
+                    totalBytes = 0L,
+                    speedBytesPerSec = 0L,
+                    isPreparing = true,
+                )
+            )
+
+            // 1. Pre-scan total file count and byte size for accurate progress bar & speed
+            var totalFiles = 0
+            var totalBytes = 0L
+            val validSources = mutableListOf<File>()
             val targetCanonical = targetDir.canonicalPath
 
-            for (source in files) {
-                if (!source.exists() || !isInsideAllowedStorage(source)) continue
-                val sourceCanonical = source.canonicalPath
-                if (source.isDirectory && (targetCanonical == sourceCanonical || targetCanonical.startsWith("$sourceCanonical/"))) {
-                    throw IllegalArgumentException("Cannot copy \"${source.name}\" into itself.")
-                }
-                val dest = resolveUniqueTarget(targetDir, source.name)
-                if (source.isDirectory) {
-                    source.copyRecursively(dest, overwrite = false)
+            fun scanNode(node: File) {
+                ensureActive()
+                if (node.isDirectory) {
+                    val children = node.listFiles()
+                    if (children.isNullOrEmpty()) {
+                        totalFiles++
+                    } else {
+                        children.forEach { scanNode(it) }
+                    }
                 } else {
-                    source.copyTo(dest, overwrite = false)
+                    totalFiles++
+                    totalBytes += node.length().coerceAtLeast(0L)
                 }
-                copied.add(dest)
             }
-            copied
+
+            for (src in files) {
+                ensureActive()
+                if (!src.exists() || !isInsideAllowedStorage(src)) continue
+                val srcCanonical = src.canonicalPath
+                if (src.isDirectory && (targetCanonical == srcCanonical || targetCanonical.startsWith("$srcCanonical/"))) {
+                    throw IllegalArgumentException("Cannot transfer \"${src.name}\" into itself.")
+                }
+                validSources.add(src)
+                scanNode(src)
+            }
+            if (totalFiles == 0) totalFiles = validSources.size.coerceAtLeast(1)
+
+            var completedFiles = 0
+            var skippedCount = 0
+            var replacedCount = 0
+            var bytesTransferred = 0L
+            val movedPairs = mutableListOf<Pair<String, String>>()
+            var stickyResolution: ConflictResolution? = null
+
+            // Speed tracking excluding time spent paused waiting on conflict dialogs
+            var activeElapsedMs = 0L
+            var segmentStartMs = System.currentTimeMillis()
+            var windowStartMs = segmentStartMs
+            var windowBytes = 0L
+            var smoothedSpeed = 0L
+            var lastEmitMs = 0L
+            val buffer = ByteArray(128 * 1024)
+
+            fun currentSpeedBytesPerSec(nowMs: Long): Long {
+                val windowElapsed = nowMs - windowStartMs
+                if (windowElapsed >= 250L) {
+                    val instant = (windowBytes * 1000L) / windowElapsed.coerceAtLeast(1L)
+                    smoothedSpeed = if (smoothedSpeed == 0L) instant else ((smoothedSpeed * 6 + instant * 4) / 10)
+                    windowStartMs = nowMs
+                    windowBytes = 0L
+                }
+                if (smoothedSpeed > 0L) return smoothedSpeed
+                val totalElapsed = activeElapsedMs + (nowMs - segmentStartMs)
+                return if (totalElapsed > 0L) (bytesTransferred * 1000L) / totalElapsed else 0L
+            }
+
+            fun emitProgress(fileName: String, force: Boolean = false) {
+                val now = System.currentTimeMillis()
+                if (!force && now - lastEmitMs < 65L) return
+                lastEmitMs = now
+                onProgress(
+                    TransferProgressState(
+                        operationLabel = operationLabel,
+                        destinationName = destinationName,
+                        currentFileName = fileName,
+                        completedFiles = completedFiles,
+                        totalFiles = totalFiles,
+                        bytesTransferred = bytesTransferred,
+                        totalBytes = totalBytes,
+                        speedBytesPerSec = currentSpeedBytesPerSec(now),
+                        isPreparing = false,
+                    )
+                )
+            }
+
+            suspend fun resolveConflict(source: File, dest: File): Boolean {
+                // Returns true to REPLACE, false to SKIP
+                when (stickyResolution) {
+                    ConflictResolution.SKIP_ALL -> return false
+                    ConflictResolution.REPLACE_ALL -> return true
+                    else -> Unit
+                }
+                // Pause transfer speed clock while waiting for user's conflict decision
+                val pauseAt = System.currentTimeMillis()
+                activeElapsedMs += (pauseAt - segmentStartMs).coerceAtLeast(0L)
+
+                val choice = onConflict(
+                    TransferConflict(
+                        fileName = source.name,
+                        sourcePath = source.canonicalPath,
+                        destPath = dest.canonicalPath,
+                        sourceSizeBytes = if (source.isDirectory) directorySizeBytes(source) else source.length(),
+                        destSizeBytes = if (dest.isDirectory) directorySizeBytes(dest) else dest.length(),
+                        sourceLastModified = source.lastModified(),
+                        destLastModified = dest.lastModified(),
+                        isDirectory = source.isDirectory || dest.isDirectory,
+                    )
+                )
+
+                // Resume speed clock
+                segmentStartMs = System.currentTimeMillis()
+                windowStartMs = segmentStartMs
+                windowBytes = 0L
+
+                return when (choice) {
+                    ConflictResolution.SKIP -> false
+                    ConflictResolution.SKIP_ALL -> {
+                        stickyResolution = ConflictResolution.SKIP_ALL
+                        false
+                    }
+                    ConflictResolution.REPLACE -> true
+                    ConflictResolution.REPLACE_ALL -> {
+                        stickyResolution = ConflictResolution.REPLACE_ALL
+                        true
+                    }
+                }
+            }
+
+            fun streamCopyFile(source: File, dest: File) {
+                val tempDest = File(dest.parentFile ?: targetDir, ".folio_tmp_${UUID.randomUUID().toString().take(8)}_${dest.name}")
+                try {
+                    FileInputStream(source).use { input ->
+                        FileOutputStream(tempDest).use { output ->
+                            while (true) {
+                                ensureActive()
+                                val read = input.read(buffer)
+                                if (read == -1) break
+                                output.write(buffer, 0, read)
+                                bytesTransferred += read
+                                windowBytes += read
+                                emitProgress(source.name)
+                            }
+                            output.fd.sync()
+                        }
+                    }
+                    if (dest.exists()) {
+                        if (dest.isDirectory) dest.deleteRecursively() else dest.delete()
+                    }
+                    if (!tempDest.renameTo(dest)) {
+                        tempDest.copyTo(dest, overwrite = true)
+                        tempDest.delete()
+                    }
+                    runCatching { dest.setLastModified(source.lastModified()) }
+                } catch (t: Throwable) {
+                    runCatching { tempDest.delete() }
+                    throw t
+                }
+            }
+
+            suspend fun transferSingleFile(source: File, dest: File) {
+                ensureActive()
+                val sourceCanonical = source.canonicalPath
+                val destCanonical = dest.canonicalPath
+                val fileSize = source.length().coerceAtLeast(0L)
+                var wasReplaced = false
+
+                if (dest.exists()) {
+                    val shouldReplace = resolveConflict(source, dest)
+                    if (!shouldReplace) {
+                        skippedCount++
+                        completedFiles++
+                        bytesTransferred += fileSize
+                        emitProgress(source.name, force = true)
+                        return
+                    }
+                    wasReplaced = true
+                    // Guard against truncating a file if pasting onto itself in the same folder
+                    if (sourceCanonical == destCanonical) {
+                        replacedCount++
+                        completedFiles++
+                        bytesTransferred += fileSize
+                        emitProgress(source.name, force = true)
+                        return
+                    }
+                }
+
+                emitProgress(source.name, force = true)
+
+                if (isMove) {
+                    // Delete existing target before rename if replacing
+                    if (dest.exists()) {
+                        if (dest.isDirectory) dest.deleteRecursively() else dest.delete()
+                    }
+                    val renamed = source.renameTo(dest)
+                    if (renamed) {
+                        bytesTransferred += fileSize
+                        windowBytes += fileSize
+                    } else {
+                        streamCopyFile(source, dest)
+                        source.delete()
+                    }
+                    movedPairs.add(sourceCanonical to dest.canonicalPath)
+                } else {
+                    streamCopyFile(source, dest)
+                }
+
+                if (wasReplaced) replacedCount++
+                completedFiles++
+                emitProgress(source.name, force = true)
+            }
+
+            suspend fun transferDirectory(sourceDir: File, destDir: File) {
+                ensureActive()
+                val sourceCanonical = sourceDir.canonicalPath
+                val destCanonical = destDir.canonicalPath
+                if (sourceCanonical == destCanonical) {
+                    val shouldReplace = resolveConflict(sourceDir, destDir)
+                    val nodeBytes = directorySizeBytes(sourceDir)
+                    val nodeFiles = countLeafNodes(sourceDir)
+                    if (!shouldReplace) skippedCount += nodeFiles else replacedCount += nodeFiles
+                    completedFiles += nodeFiles
+                    bytesTransferred += nodeBytes
+                    emitProgress(sourceDir.name, force = true)
+                    return
+                }
+
+                // Fast path: same-volume Move when destination directory does not exist
+                if (isMove && !destDir.exists()) {
+                    emitProgress(sourceDir.name, force = true)
+                    if (sourceDir.renameTo(destDir)) {
+                        val nodeBytes = directorySizeBytes(destDir)
+                        val nodeFiles = countLeafNodes(destDir)
+                        bytesTransferred += nodeBytes
+                        windowBytes += nodeBytes
+                        completedFiles += nodeFiles
+                        movedPairs.add(sourceCanonical to destDir.canonicalPath)
+                        emitProgress(sourceDir.name, force = true)
+                        return
+                    }
+                }
+
+                // If a regular file occupies the destination folder name, ask Skip/Replace
+                if (destDir.exists() && !destDir.isDirectory) {
+                    val shouldReplace = resolveConflict(sourceDir, destDir)
+                    if (!shouldReplace) {
+                        val nodeFiles = countLeafNodes(sourceDir)
+                        skippedCount += nodeFiles
+                        completedFiles += nodeFiles
+                        bytesTransferred += directorySizeBytes(sourceDir)
+                        emitProgress(sourceDir.name, force = true)
+                        return
+                    }
+                    destDir.delete()
+                    replacedCount++
+                }
+
+                if (!destDir.exists()) {
+                    destDir.mkdirs()
+                }
+
+                val children = sourceDir.listFiles().orEmpty()
+                if (children.isEmpty()) {
+                    completedFiles++
+                    emitProgress(sourceDir.name, force = true)
+                } else {
+                    for (child in children) {
+                        ensureActive()
+                        val childDest = File(destDir, child.name)
+                        if (child.isDirectory) {
+                            transferDirectory(child, childDest)
+                        } else {
+                            transferSingleFile(child, childDest)
+                        }
+                    }
+                }
+
+                if (isMove && sourceDir.exists() && sourceDir.listFiles().isNullOrEmpty()) {
+                    sourceDir.delete()
+                }
+            }
+
+            for (source in validSources) {
+                ensureActive()
+                val dest = File(targetDir, source.name)
+                if (source.isDirectory) {
+                    transferDirectory(source, dest)
+                } else {
+                    transferSingleFile(source, dest)
+                }
+            }
+
+            Result.success(
+                TransferResultSummary(
+                    completedCount = (completedFiles - skippedCount).coerceAtLeast(0),
+                    skippedCount = skippedCount,
+                    replacedCount = replacedCount,
+                    movedAbsolutePairs = movedPairs,
+                    totalBytesTransferred = bytesTransferred,
+                    cancelled = false,
+                )
+            )
+        } catch (ce: CancellationException) {
+            Result.success(
+                TransferResultSummary(
+                    completedCount = 0,
+                    skippedCount = 0,
+                    replacedCount = 0,
+                    movedAbsolutePairs = emptyList(),
+                    totalBytesTransferred = 0L,
+                    cancelled = true,
+                )
+            )
+        } catch (t: Throwable) {
+            Result.failure(t)
         }
+    }
+
+    private fun directorySizeBytes(dir: File): Long {
+        if (!dir.exists()) return 0L
+        if (!dir.isDirectory) return dir.length().coerceAtLeast(0L)
+        var total = 0L
+        dir.listFiles()?.forEach { child ->
+            total += if (child.isDirectory) directorySizeBytes(child) else child.length().coerceAtLeast(0L)
+        }
+        return total
+    }
+
+    private fun countLeafNodes(dir: File): Int {
+        if (!dir.isDirectory) return 1
+        val children = dir.listFiles()
+        if (children.isNullOrEmpty()) return 1
+        return children.sumOf { countLeafNodes(it) }
     }
 
     suspend fun moveFiles(
@@ -546,6 +881,8 @@ class FileRepository(private val context: Context) {
             FileType.CSV to "Spreadsheets",
             FileType.TEXT to "Text Notes",
             FileType.AUDIO to "Audio",
+            FileType.APK to "APK Installers",
+            FileType.ARCHIVE to "Archives (ZIP/7z/RAR)",
             FileType.OTHER to "Other Files",
         ).mapNotNull { (type, label) ->
             val count = countByType[type] ?: 0

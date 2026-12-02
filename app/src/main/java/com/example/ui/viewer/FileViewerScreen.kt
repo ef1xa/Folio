@@ -41,6 +41,9 @@ fun FileViewerScreen(
     onBack: () -> Unit,
     onSwitchImage: (FileItem) -> Unit,
     onToggleStar: (FileItem) -> Unit,
+    onInstallApk: (FileItem) -> Unit,
+    onExtractHere: (FileItem) -> Unit,
+    onExtractToFolder: (FileItem) -> Unit,
     onPrint: (FileItem) -> Unit,
     onShare: (FileItem) -> Unit,
     onExport: (FileItem) -> Unit,
@@ -171,6 +174,17 @@ fun FileViewerScreen(
             )
             FileType.AUDIO -> AudioPlayerPane(
                 item = file,
+                modifier = contentMod,
+            )
+            FileType.APK -> ApkInstallerPane(
+                item = file,
+                onInstallApk = onInstallApk,
+                modifier = contentMod,
+            )
+            FileType.ARCHIVE -> ArchiveViewerPane(
+                item = file,
+                onExtractHere = onExtractHere,
+                onExtractToFolder = onExtractToFolder,
                 modifier = contentMod,
             )
             FileType.OTHER, FileType.FOLDER -> BinaryInspectorPane(

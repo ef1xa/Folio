@@ -30,6 +30,9 @@ import androidx.compose.material.icons.rounded.FileCopy
 import androidx.compose.material.icons.rounded.FileDownload
 import androidx.compose.material.icons.rounded.FileUpload
 import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.FolderZip
+import androidx.compose.material.icons.rounded.InstallMobile
 import androidx.compose.material.icons.rounded.NoteAdd
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Print
@@ -38,6 +41,7 @@ import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarOutline
 import androidx.compose.material.icons.rounded.Storage
+import androidx.compose.material.icons.rounded.Unarchive
 import androidx.compose.material.icons.rounded.Usb
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.WarningAmber
@@ -49,6 +53,7 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -64,6 +69,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
@@ -71,11 +77,20 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
 import com.example.R
+import com.example.model.ArchiveCompressionLevel
+import com.example.model.ArchiveFormat
+import com.example.model.ConflictResolution
 import com.example.model.FileItem
 import com.example.model.FileTransferOperation
+import com.example.model.FileType
 import com.example.model.StorageDrive
+import com.example.model.TransferConflict
+import com.example.model.TransferProgressState
 import com.example.model.formatFileSize
+import com.example.model.formatTimestamp
+import com.example.model.formatTransferSpeed
 import com.example.model.isPrintableFileType
 import com.example.ui.theme.FolderAmber
 
@@ -215,6 +230,10 @@ fun FileOptionsSheet(
     onRename: () -> Unit,
     onDuplicate: () -> Unit,
     onToggleStar: () -> Unit,
+    onInstallApk: () -> Unit,
+    onExtractHere: () -> Unit,
+    onExtractToFolder: () -> Unit,
+    onCompress: () -> Unit,
     onPrint: () -> Unit,
     onShare: () -> Unit,
     onExport: () -> Unit,
@@ -297,8 +316,44 @@ fun FileOptionsSheet(
                 }
             }
 
-            SheetMenuRow(Icons.Rounded.Visibility, if (item.isDirectory) "Open Folder" else "Open in Viewer") {
+            if (item.type == FileType.APK) {
+                SheetMenuRow(
+                    icon = Icons.Rounded.InstallMobile,
+                    label = stringResource(R.string.action_install_apk),
+                    tint = MaterialTheme.colorScheme.primary,
+                ) {
+                    onDismiss(); onInstallApk()
+                }
+            }
+            if (item.type == FileType.ARCHIVE) {
+                SheetMenuRow(
+                    icon = Icons.Rounded.FolderOpen,
+                    label = stringResource(R.string.action_extract_folder),
+                    tint = MaterialTheme.colorScheme.primary,
+                ) {
+                    onDismiss(); onExtractToFolder()
+                }
+                SheetMenuRow(
+                    icon = Icons.Rounded.Unarchive,
+                    label = stringResource(R.string.action_extract_here),
+                    tint = MaterialTheme.colorScheme.primary,
+                ) {
+                    onDismiss(); onExtractHere()
+                }
+            }
+            SheetMenuRow(
+                Icons.Rounded.Visibility,
+                when {
+                    item.isDirectory -> "Open Folder"
+                    item.type == FileType.APK -> "Inspect APK Details"
+                    item.type == FileType.ARCHIVE -> "Browse Archive Contents"
+                    else -> "Open in Viewer"
+                },
+            ) {
                 onDismiss(); onOpen()
+            }
+            SheetMenuRow(Icons.Rounded.FolderZip, stringResource(R.string.action_compress)) {
+                onDismiss(); onCompress()
             }
             SheetMenuRow(Icons.Rounded.DriveFileRenameOutline, stringResource(R.string.action_rename)) {
                 onDismiss(); onRename()
@@ -799,6 +854,359 @@ fun TransferToFolderDialog(
             }
         },
         confirmButton = {},
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.action_cancel))
+            }
+        },
+    )
+}
+
+@Composable
+fun TransferProgressDialog(
+    progress: TransferProgressState,
+    onCancel: () -> Unit,
+) {
+    val percent = (progress.progressFraction * 100f).toInt().coerceIn(0, 100)
+    AlertDialog(
+        onDismissRequest = {},
+        properties = DialogProperties(dismissOnBackPress = false, dismissOnClickOutside = false),
+        title = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "${progress.operationLabel} to ${progress.destinationName}",
+                    style = MaterialTheme.typography.titleMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = if (progress.isPreparing) "…" else "$percent%",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("transfer_progress_dialog"),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    text = progress.currentFileName,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+
+                if (progress.isPreparing) {
+                    LinearProgressIndicator(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(8.dp)
+                            .clip(RoundedCornerShape(4.dp)),
+                    )
+                } else {
+                    LinearProgressIndicator(
+                        progress = { progress.progressFraction },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(8.dp)
+                            .clip(RoundedCornerShape(4.dp)),
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = if (progress.totalBytes > 0L) {
+                            "${formatFileSize(progress.bytesTransferred)} / ${formatFileSize(progress.totalBytes)}"
+                        } else {
+                            "File ${progress.completedFiles.coerceAtMost(progress.totalFiles)} of ${progress.totalFiles}"
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                    ) {
+                        Text(
+                            text = if (progress.speedBytesPerSec > 0L) {
+                                formatTransferSpeed(progress.speedBytesPerSec)
+                            } else {
+                                "Starting…"
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                        )
+                    }
+                }
+
+                if (progress.totalBytes > 0L && progress.totalFiles > 0) {
+                    Text(
+                        text = "Item ${progress.completedFiles.coerceAtMost(progress.totalFiles)} of ${progress.totalFiles}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = {
+            TextButton(
+                onClick = onCancel,
+                modifier = Modifier.testTag("cancel_transfer_button"),
+            ) {
+                Text(stringResource(R.string.action_cancel), color = MaterialTheme.colorScheme.error)
+            }
+        },
+    )
+}
+
+@Composable
+fun FileConflictDialog(
+    conflict: TransferConflict,
+    onResolve: (ConflictResolution) -> Unit,
+    onCancelTransfer: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = {},
+        properties = DialogProperties(dismissOnBackPress = false, dismissOnClickOutside = false),
+        icon = {
+            Icon(
+                imageVector = Icons.Rounded.WarningAmber,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.secondary,
+                modifier = Modifier.size(30.dp),
+            )
+        },
+        title = {
+            Text(
+                text = stringResource(R.string.conflict_dialog_title),
+                style = MaterialTheme.typography.titleLarge,
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("file_conflict_dialog"),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    text = "\"${conflict.fileName}\" already exists in the destination folder. What would you like to do?",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = "New file: ${formatFileSize(conflict.sourceSizeBytes)} · ${formatTimestamp(conflict.sourceLastModified)}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        Text(
+                            text = "Existing: ${formatFileSize(conflict.destSizeBytes)} · ${formatTimestamp(conflict.destLastModified)}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Button(
+                        onClick = { onResolve(ConflictResolution.REPLACE) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("conflict_replace_button"),
+                    ) {
+                        Text(stringResource(R.string.action_replace), maxLines = 1)
+                    }
+                    FilledTonalButton(
+                        onClick = { onResolve(ConflictResolution.REPLACE_ALL) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("conflict_replace_all_button"),
+                    ) {
+                        Text(stringResource(R.string.action_replace_all), maxLines = 1)
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = { onResolve(ConflictResolution.SKIP) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("conflict_skip_button"),
+                    ) {
+                        Text(stringResource(R.string.action_skip), maxLines = 1)
+                    }
+                    OutlinedButton(
+                        onClick = { onResolve(ConflictResolution.SKIP_ALL) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("conflict_skip_all_button"),
+                    ) {
+                        Text(stringResource(R.string.action_skip_all), maxLines = 1)
+                    }
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = {
+            TextButton(
+                onClick = onCancelTransfer,
+                modifier = Modifier.testTag("conflict_cancel_transfer"),
+            ) {
+                Text("Cancel Transfer", color = MaterialTheme.colorScheme.error)
+            }
+        },
+    )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun CompressArchiveDialog(
+    itemsToPack: List<FileItem>,
+    onDismiss: () -> Unit,
+    onConfirm: (archiveBaseName: String, format: ArchiveFormat, level: ArchiveCompressionLevel) -> Unit,
+) {
+    val defaultName = remember(itemsToPack) {
+        if (itemsToPack.size == 1) {
+            itemsToPack.first().name.substringBeforeLast('.').ifBlank { itemsToPack.first().name }
+        } else {
+            "Archive_${itemsToPack.size}_items"
+        }
+    }
+    var archiveName by remember(defaultName) { mutableStateOf(defaultName) }
+    var selectedFormat by remember { mutableStateOf(ArchiveFormat.ZIP) }
+    var selectedLevel by remember { mutableStateOf(ArchiveCompressionLevel.NORMAL) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = {
+            Icon(
+                imageVector = Icons.Rounded.FolderZip,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(28.dp),
+            )
+        },
+        title = { Text(stringResource(R.string.archive_compress_title)) },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("compress_archive_dialog"),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                val summary = if (itemsToPack.size == 1) {
+                    "Packing \"${itemsToPack.first().name}\""
+                } else {
+                    "Packing ${itemsToPack.size} selected items"
+                }
+                Text(
+                    text = summary,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+
+                OutlinedTextField(
+                    value = archiveName,
+                    onValueChange = { archiveName = it },
+                    singleLine = true,
+                    label = { Text("Archive name") },
+                    suffix = { Text(".${selectedFormat.extension}", style = MaterialTheme.typography.labelMedium) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("compress_archive_name_input"),
+                )
+
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "Format",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ArchiveFormat.entries.forEach { format ->
+                            FilterChip(
+                                selected = selectedFormat == format,
+                                onClick = { selectedFormat = format },
+                                label = { Text(format.label) },
+                                modifier = Modifier.testTag("compress_format_${format.extension}"),
+                            )
+                        }
+                    }
+                    Text(
+                        text = "Supports extracting ZIP, 7z, and RAR. Packing creates standard ZIP or 7z archives.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "Compression level",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        ArchiveCompressionLevel.entries.forEach { level ->
+                            FilterChip(
+                                selected = selectedLevel == level,
+                                onClick = { selectedLevel = level },
+                                label = { Text(level.label, style = MaterialTheme.typography.labelSmall) },
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    if (archiveName.isNotBlank()) {
+                        onConfirm(archiveName.trim(), selectedFormat, selectedLevel)
+                        onDismiss()
+                    }
+                },
+                enabled = archiveName.isNotBlank(),
+                modifier = Modifier.testTag("confirm_compress_archive"),
+            ) {
+                Text("Pack")
+            }
+        },
         dismissButton = {
             TextButton(onClick = onDismiss) {
                 Text(stringResource(R.string.action_cancel))

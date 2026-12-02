@@ -139,51 +139,67 @@ fun DriveSelectorBar(
 @Composable
 fun ClipboardActionBar(
     clipboard: FileClipboard,
+    destinationFolderName: String,
+    isInFilesBrowser: Boolean,
     onPasteHere: () -> Unit,
     onClear: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val isCut = clipboard.mode == ClipboardMode.CUT
     val count = clipboard.items.size
-    val label = if (count == 1) "\"${clipboard.items.first().name}\"" else "$count items"
+    val itemSummary = if (count == 1) {
+        "\"${clipboard.items.first().name}\""
+    } else {
+        "$count items"
+    }
+    val sizeSuffix = if (clipboard.totalBytes > 0L) " · ${formatFileSize(clipboard.totalBytes)}" else ""
 
     Surface(
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(16.dp),
         color = if (isCut) {
             MaterialTheme.colorScheme.secondaryContainer
         } else {
-            MaterialTheme.colorScheme.tertiaryContainer
+            MaterialTheme.colorScheme.primaryContainer
         },
         border = BorderStroke(
-            width = 1.dp,
-            color = if (isCut) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.tertiary,
+            width = 1.25.dp,
+            color = if (isCut) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary,
         ),
+        tonalElevation = 6.dp,
+        shadowElevation = 6.dp,
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 6.dp)
+            .padding(horizontal = 12.dp, vertical = 6.dp)
             .testTag("clipboard_paste_bar"),
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 12.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+                .padding(start = 12.dp, end = 6.dp, top = 9.dp, bottom = 9.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Icon(
                 imageVector = if (isCut) Icons.Rounded.ContentCut else Icons.Rounded.ContentCopy,
                 contentDescription = null,
-                tint = if (isCut) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.tertiary,
-                modifier = Modifier.size(20.dp),
+                tint = if (isCut) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(22.dp),
             )
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = if (isCut) "Ready to move (Cut)" else "Ready to copy",
+                    text = if (isCut) "Cut: $itemSummary$sizeSuffix" else "Copy: $itemSummary$sizeSuffix",
                     style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = label,
+                    text = if (isInFilesBrowser) {
+                        "Browse to any folder · Target: $destinationFolderName"
+                    } else {
+                        "Tap Paste to switch to Files and pick a folder"
+                    },
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
@@ -192,16 +208,19 @@ fun ClipboardActionBar(
             }
             Button(
                 onClick = onPasteHere,
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                 modifier = Modifier.testTag("paste_here_button"),
             ) {
                 Icon(Icons.Rounded.ContentPaste, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(modifier = Modifier.width(6.dp))
-                Text(stringResource(R.string.action_paste_here))
+                Text(
+                    text = if (isInFilesBrowser) stringResource(R.string.action_paste_here) else "Open Files",
+                    maxLines = 1,
+                )
             }
             IconButton(
                 onClick = onClear,
-                modifier = Modifier.size(34.dp),
+                modifier = Modifier.size(36.dp),
             ) {
                 Icon(Icons.Rounded.Close, contentDescription = "Cancel clipboard", modifier = Modifier.size(18.dp))
             }

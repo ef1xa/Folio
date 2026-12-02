@@ -51,7 +51,6 @@ import com.example.model.FileItem
 import com.example.model.StorageDrive
 import com.example.model.ViewMode
 import com.example.ui.components.BreadcrumbDropBar
-import com.example.ui.components.ClipboardActionBar
 import com.example.ui.components.DraggableFileGridCard
 import com.example.ui.components.DraggableFileListRow
 import com.example.ui.components.DriveSelectorBar
@@ -66,8 +65,6 @@ fun FilesBrowserTab(
     activeRootPath: String,
     onRequestAllFilesAccess: () -> Unit,
     onSelectDrive: (StorageDrive) -> Unit,
-    onPasteClipboard: () -> Unit,
-    onClearClipboard: () -> Unit,
     onNavigateFolder: (String) -> Unit,
     onOpenItem: (FileItem) -> Unit,
     onToggleSelect: (String) -> Unit,
@@ -112,15 +109,6 @@ fun FilesBrowserTab(
                     BreadcrumbDropBar(
                         segments = state.breadcrumbs,
                         onSegmentClick = onNavigateFolder,
-                    )
-                }
-
-                // Active Cut / Copy Clipboard Bar with one-tap Paste Here
-                state.clipboard?.let { clip ->
-                    ClipboardActionBar(
-                        clipboard = clip,
-                        onPasteHere = onPasteClipboard,
-                        onClear = onClearClipboard,
                     )
                 }
 

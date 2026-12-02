@@ -6,11 +6,13 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Android
 import androidx.compose.material.icons.rounded.Article
 import androidx.compose.material.icons.rounded.AudioFile
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.FolderZip
 import androidx.compose.material.icons.rounded.GridOn
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.InsertDriveFile
@@ -55,6 +57,8 @@ fun fileTypeIcon(type: FileType): ImageVector = when (type) {
     FileType.TEXT -> Icons.Rounded.TextSnippet
     FileType.CSV -> Icons.Rounded.TableChart
     FileType.AUDIO -> Icons.Rounded.AudioFile
+    FileType.APK -> Icons.Rounded.Android
+    FileType.ARCHIVE -> Icons.Rounded.FolderZip
     FileType.OTHER -> Icons.Rounded.InsertDriveFile
 }
 
@@ -70,6 +74,8 @@ fun fileTypeAccent(type: FileType): Color = when (type) {
     FileType.TEXT -> DocumentCobalt
     FileType.CSV -> CsvTeal
     FileType.AUDIO -> AudioRose
+    FileType.APK -> CodeEmerald
+    FileType.ARCHIVE -> PowerPointOrange
     FileType.OTHER -> BinarySlate
 }
 

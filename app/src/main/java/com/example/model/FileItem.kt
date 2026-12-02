@@ -19,6 +19,8 @@ enum class FileType(val label: String) {
     TEXT("Text"),
     CSV("Table"),
     AUDIO("Audio"),
+    APK("APK"),
+    ARCHIVE("Archive"),
     OTHER("File"),
 }
 
@@ -49,13 +51,80 @@ enum class ClipboardMode {
 data class FileClipboard(
     val items: List<FileItem>,
     val mode: ClipboardMode,
-)
+) {
+    val totalBytes: Long get() = items.sumOf { it.sizeBytes }
+}
 
 enum class FileTransferOperation(val label: String) {
     MOVE("Move to"),
     COPY("Copy to"),
     CUT("Cut to"),
 }
+
+enum class ConflictResolution {
+    SKIP,
+    SKIP_ALL,
+    REPLACE,
+    REPLACE_ALL,
+}
+
+data class TransferConflict(
+    val fileName: String,
+    val sourcePath: String,
+    val destPath: String,
+    val sourceSizeBytes: Long,
+    val destSizeBytes: Long,
+    val sourceLastModified: Long,
+    val destLastModified: Long,
+    val isDirectory: Boolean,
+)
+
+data class TransferProgressState(
+    val operationLabel: String,
+    val destinationName: String,
+    val currentFileName: String,
+    val completedFiles: Int,
+    val totalFiles: Int,
+    val bytesTransferred: Long,
+    val totalBytes: Long,
+    val speedBytesPerSec: Long,
+    val isPreparing: Boolean = false,
+) {
+    val progressFraction: Float
+        get() = when {
+            totalBytes > 0L -> (bytesTransferred.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
+            totalFiles > 0 -> (completedFiles.toFloat() / totalFiles.toFloat()).coerceIn(0f, 1f)
+            else -> 0f
+        }
+}
+
+data class TransferResultSummary(
+    val completedCount: Int,
+    val skippedCount: Int,
+    val replacedCount: Int,
+    val movedAbsolutePairs: List<Pair<String, String>>,
+    val totalBytesTransferred: Long,
+    val cancelled: Boolean = false,
+)
+
+enum class ArchiveFormat(val extension: String, val label: String) {
+    ZIP("zip", "ZIP (.zip)"),
+    SEVEN_Z("7z", "7-Zip (.7z)"),
+}
+
+enum class ArchiveCompressionLevel(val label: String) {
+    STORE("Store (Fastest)"),
+    NORMAL("Normal"),
+    BEST("Maximum"),
+}
+
+data class ArchiveEntryInfo(
+    val name: String,
+    val isDirectory: Boolean,
+    val uncompressedBytes: Long,
+    val compressedBytes: Long,
+    val lastModified: Long,
+)
 
 data class StorageDrive(
     val id: String,
@@ -128,6 +197,8 @@ fun classifyExtension(extension: String): FileType {
         "csv", "tsv" -> FileType.CSV
         "txt", "log", "ini", "cfg", "properties" -> FileType.TEXT
         "wav", "mp3", "m4a", "ogg", "aac", "flac" -> FileType.AUDIO
+        "apk" -> FileType.APK
+        "zip", "7z", "rar" -> FileType.ARCHIVE
         else -> FileType.OTHER
     }
 }
@@ -159,6 +230,10 @@ fun inferMimeTypeFromName(name: String): String {
         "mp3" -> "audio/mpeg"
         "m4a" -> "audio/mp4"
         "ogg" -> "audio/ogg"
+        "apk" -> "application/vnd.android.package-archive"
+        "zip" -> "application/zip"
+        "7z" -> "application/x-7z-compressed"
+        "rar" -> "application/vnd.rar"
         else -> "application/octet-stream"
     }
 }
@@ -174,7 +249,7 @@ fun isPrintableFileType(type: FileType): Boolean = when (type) {
     FileType.TEXT,
     FileType.CSV,
     -> true
-    FileType.FOLDER, FileType.AUDIO, FileType.OTHER -> false
+    FileType.FOLDER, FileType.AUDIO, FileType.APK, FileType.ARCHIVE, FileType.OTHER -> false
 }
 
 fun formatFileSize(bytes: Long): String {
@@ -187,6 +262,11 @@ fun formatFileSize(bytes: Long): String {
     } else {
         String.format(Locale.US, "%.1f %s", value, units[digitGroup])
     }
+}
+
+fun formatTransferSpeed(bytesPerSec: Long): String {
+    if (bytesPerSec <= 0L) return "0 B/s"
+    return "${formatFileSize(bytesPerSec)}/s"
 }
 
 fun formatTimestamp(epochMs: Long): String {

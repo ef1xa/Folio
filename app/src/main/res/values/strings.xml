@@ -27,7 +27,17 @@
     <string name="action_copy">Copy to…</string>
     <string name="action_cut">Cut to…</string>
     <string name="action_paste_here">Paste Here</string>
+    <string name="action_skip">Skip</string>
+    <string name="action_skip_all">Skip All</string>
+    <string name="action_replace">Replace</string>
+    <string name="action_replace_all">Replace All</string>
+    <string name="conflict_dialog_title">File Already Exists</string>
     <string name="action_print">Print</string>
+    <string name="action_install_apk">Install APK</string>
+    <string name="action_compress">Compress (ZIP / 7z)…</string>
+    <string name="action_extract_here">Extract Here</string>
+    <string name="action_extract_folder">Extract to Folder</string>
+    <string name="archive_compress_title">Pack Archive</string>
     <string name="action_share">Share</string>
     <string name="action_export">Export Copy</string>
     <string name="action_star">Star</string>

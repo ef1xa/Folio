@@ -19,11 +19,13 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.material.icons.Icons
@@ -42,6 +44,7 @@ import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ContentCut
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.FolderZip
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.PieChart
@@ -97,13 +100,17 @@ import com.example.model.SortOption
 import com.example.model.StorageDrive
 import com.example.model.ViewMode
 import com.example.model.inferMimeTypeFromName
+import com.example.ui.components.ClipboardActionBar
+import com.example.ui.components.CompressArchiveDialog
 import com.example.ui.components.CreateActionSheet
 import com.example.ui.components.CreateFolderDialog
 import com.example.ui.components.CreateTextFileDialog
 import com.example.ui.components.DropActionDialog
+import com.example.ui.components.FileConflictDialog
 import com.example.ui.components.FileOptionsSheet
 import com.example.ui.components.FormatUsbDriveDialog
 import com.example.ui.components.RenameItemDialog
+import com.example.ui.components.TransferProgressDialog
 import com.example.ui.components.TransferToFolderDialog
 import com.example.ui.dragdrop.DragDropOverlay
 import com.example.ui.dragdrop.DropTarget
@@ -154,6 +161,8 @@ fun FolioApp(
     var pendingFolderDrop by remember { mutableStateOf<PendingFolderDrop?>(null) }
     var formatDriveDialogTarget by remember { mutableStateOf<StorageDrive?>(null) }
     var pendingExportItem by remember { mutableStateOf<FileItem?>(null) }
+    var pendingInstallApkItem by remember { mutableStateOf<FileItem?>(null) }
+    var compressDialogItems by remember { mutableStateOf<List<FileItem>?>(null) }
     var showSortMenu by remember { mutableStateOf(false) }
 
     // Real-time USB OTG & external volume attach/detach listener
@@ -267,6 +276,46 @@ fun FolioApp(
         exportDocumentLauncher.launch(item.name)
     }
 
+    fun launchSystemApkInstaller(item: FileItem) {
+        runCatching {
+            val apkUri = viewModel.repository.getShareUri(item.file)
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(apkUri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+        }
+    }
+
+    val unknownSourcesLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult(),
+        onResult = {
+            val pending = pendingInstallApkItem
+            pendingInstallApkItem = null
+            if (pending != null && (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || context.packageManager.canRequestPackageInstalls())) {
+                launchSystemApkInstaller(pending)
+            }
+        },
+    )
+
+    fun installApk(item: FileItem) {
+        if (item.isDirectory || !item.file.exists()) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !context.packageManager.canRequestPackageInstalls()) {
+            pendingInstallApkItem = item
+            val settingsIntent = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES).apply {
+                data = Uri.parse("package:${context.packageName}")
+            }
+            runCatching { unknownSourcesLauncher.launch(settingsIntent) }
+                .onFailure {
+                    pendingInstallApkItem = null
+                    launchSystemApkInstaller(item)
+                }
+        } else {
+            launchSystemApkInstaller(item)
+        }
+    }
+
     fun handleDrop(items: List<FileItem>, target: DropTarget) {
         when (target) {
             is DropTarget.FolderTarget -> {
@@ -377,14 +426,20 @@ fun FolioApp(
                                         IconButton(onClick = viewModel::selectAllInCurrentView) {
                                             Icon(Icons.Rounded.SelectAll, contentDescription = "Select all")
                                         }
-                                        IconButton(onClick = { transferRequest = PendingTransferRequest(selectedItems, FileTransferOperation.COPY) }) {
+                                        IconButton(onClick = { viewModel.stageClipboard(selectedItems, ClipboardMode.COPY) }) {
                                             Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy selected")
                                         }
-                                        IconButton(onClick = { transferRequest = PendingTransferRequest(selectedItems, FileTransferOperation.CUT) }) {
+                                        IconButton(onClick = { viewModel.stageClipboard(selectedItems, ClipboardMode.CUT) }) {
                                             Icon(Icons.Rounded.ContentCut, contentDescription = "Cut selected")
                                         }
                                         IconButton(onClick = { transferRequest = PendingTransferRequest(selectedItems, FileTransferOperation.MOVE) }) {
                                             Icon(Icons.AutoMirrored.Rounded.DriveFileMove, contentDescription = "Move selected")
+                                        }
+                                        IconButton(
+                                            onClick = { compressDialogItems = selectedItems },
+                                            modifier = Modifier.testTag("multiselect_compress_button"),
+                                        ) {
+                                            Icon(Icons.Rounded.FolderZip, contentDescription = "Compress selected")
                                         }
                                         IconButton(onClick = { viewModel.moveItemsToTrash(selectedItems) }) {
                                             Icon(
@@ -535,25 +590,41 @@ fun FolioApp(
                             }
                         },
                         bottomBar = {
-                            if (!useNavRail && !dragController.isDragging) {
-                                NavigationBar(
-                                    containerColor = MaterialTheme.colorScheme.surface,
-                                    tonalElevation = 2.dp,
-                                ) {
-                                    destinations.forEach { dest ->
-                                        val selected = state.currentTab == dest.tab
-                                        NavigationBarItem(
-                                            selected = selected,
-                                            onClick = { viewModel.selectTab(dest.tab) },
-                                            icon = {
-                                                Icon(
-                                                    imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
-                                                    contentDescription = stringResource(dest.labelRes),
-                                                )
-                                            },
-                                            label = { Text(stringResource(dest.labelRes)) },
-                                            modifier = Modifier.testTag("nav_bar_${dest.tab.name.lowercase()}"),
+                            if (!dragController.isDragging) {
+                                Column(modifier = Modifier.fillMaxWidth()) {
+                                    // Persistent background clipboard bar — stays docked while browsing any folder or USB drive
+                                    state.clipboard?.let { clip ->
+                                        val destName = state.breadcrumbs.lastOrNull()?.name ?: state.activeRootLabel
+                                        ClipboardActionBar(
+                                            clipboard = clip,
+                                            destinationFolderName = destName,
+                                            isInFilesBrowser = state.currentTab == AppTab.FILES,
+                                            onPasteHere = viewModel::pasteClipboardHere,
+                                            onClear = viewModel::clearClipboard,
+                                            modifier = if (useNavRail) Modifier.navigationBarsPadding() else Modifier,
                                         )
+                                    }
+                                    if (!useNavRail) {
+                                        NavigationBar(
+                                            containerColor = MaterialTheme.colorScheme.surface,
+                                            tonalElevation = 2.dp,
+                                        ) {
+                                            destinations.forEach { dest ->
+                                                val selected = state.currentTab == dest.tab
+                                                NavigationBarItem(
+                                                    selected = selected,
+                                                    onClick = { viewModel.selectTab(dest.tab) },
+                                                    icon = {
+                                                        Icon(
+                                                            imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
+                                                            contentDescription = stringResource(dest.labelRes),
+                                                        )
+                                                    },
+                                                    label = { Text(stringResource(dest.labelRes)) },
+                                                    modifier = Modifier.testTag("nav_bar_${dest.tab.name.lowercase()}"),
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -569,8 +640,6 @@ fun FolioApp(
                                 activeRootPath = viewModel.activeRootPath(),
                                 onRequestAllFilesAccess = ::requestAllFilesAccess,
                                 onSelectDrive = viewModel::selectDrive,
-                                onPasteClipboard = viewModel::pasteClipboardHere,
-                                onClearClipboard = viewModel::clearClipboard,
                                 onNavigateFolder = viewModel::navigateToDirectory,
                                 onOpenItem = viewModel::openItem,
                                 onToggleSelect = viewModel::toggleSelection,
@@ -637,6 +706,9 @@ fun FolioApp(
                         onBack = viewModel::closeViewer,
                         onSwitchImage = viewModel::switchViewerFile,
                         onToggleStar = { viewModel.toggleStarItems(listOf(it)) },
+                        onInstallApk = ::installApk,
+                        onExtractHere = { viewModel.extractArchive(it, extractToSubfolder = false) },
+                        onExtractToFolder = { viewModel.extractArchive(it, extractToSubfolder = true) },
                         onPrint = { viewModel.printFile(context, it) },
                         onShare = ::shareFile,
                         onExport = ::exportFile,
@@ -685,15 +757,29 @@ fun FolioApp(
             onDismiss = { optionsSheetItem = null },
             onOpen = { viewModel.openItem(item) },
             onMoveTo = { transferRequest = PendingTransferRequest(listOf(item), FileTransferOperation.MOVE) },
-            onCopyTo = { transferRequest = PendingTransferRequest(listOf(item), FileTransferOperation.COPY) },
-            onCutTo = { transferRequest = PendingTransferRequest(listOf(item), FileTransferOperation.CUT) },
+            onCopyTo = { viewModel.stageClipboard(listOf(item), ClipboardMode.COPY) },
+            onCutTo = { viewModel.stageClipboard(listOf(item), ClipboardMode.CUT) },
             onRename = { renameDialogItem = item },
             onDuplicate = { viewModel.duplicateItem(item) },
             onToggleStar = { viewModel.toggleStarItems(listOf(item)) },
+            onInstallApk = { installApk(item) },
+            onExtractHere = { viewModel.extractArchive(item, extractToSubfolder = false) },
+            onExtractToFolder = { viewModel.extractArchive(item, extractToSubfolder = true) },
+            onCompress = { compressDialogItems = listOf(item) },
             onPrint = { viewModel.printFile(context, item) },
             onShare = { shareFile(item) },
             onExport = { exportFile(item) },
             onDelete = { viewModel.moveItemsToTrash(listOf(item)) },
+        )
+    }
+
+    compressDialogItems?.let { items ->
+        CompressArchiveDialog(
+            itemsToPack = items,
+            onDismiss = { compressDialogItems = null },
+            onConfirm = { baseName, format, level ->
+                viewModel.packItemsToArchive(items, baseName, format, level)
+            },
         )
     }
 
@@ -745,6 +831,20 @@ fun FolioApp(
             onQuickFormat = { viewModel.quickFormatUsbDrive(drive) },
             onOpenSystemFormat = ::openSystemStorageSettings,
             onDismiss = { formatDriveDialogTarget = null },
+        )
+    }
+
+    // Live Transfer Progress (size + speed) & Duplicate Filename Conflict Resolution
+    state.activeConflict?.let { conflict ->
+        FileConflictDialog(
+            conflict = conflict,
+            onResolve = viewModel::resolveConflict,
+            onCancelTransfer = viewModel::cancelTransfer,
+        )
+    } ?: state.transferProgress?.let { progress ->
+        TransferProgressDialog(
+            progress = progress,
+            onCancel = viewModel::cancelTransfer,
         )
     }
 }
