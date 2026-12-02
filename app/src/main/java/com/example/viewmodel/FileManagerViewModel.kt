@@ -143,7 +143,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
 
     val repository = FileRepository(application)
     val safUsb = SafUsbRepository(application)
-    val appLogger = AppLogger(application)
+    val appLogger = AppLogger.getInstance(application)
     private val preferences = WorkspacePreferences(application)
 
     private var latestPrefs = UserPrefsState()

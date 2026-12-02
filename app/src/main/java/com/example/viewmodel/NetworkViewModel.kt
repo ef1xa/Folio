@@ -6,6 +6,8 @@ import android.os.Environment
 import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.AppLogCategory
+import com.example.data.AppLogger
 import com.example.data.NetworkProfileStore
 import com.example.network.DiscoveredLanHost
 import com.example.network.FtpClientManager
@@ -83,6 +85,7 @@ data class NetworkUiState(
 class NetworkViewModel(application: Application) : AndroidViewModel(application) {
 
     private val appContext = application.applicationContext
+    private val appLogger = AppLogger.getInstance(appContext)
     private val profileStore = NetworkProfileStore(appContext)
     private val ftpManager = FtpClientManager()
     private val smbManager = SmbClientManager()
@@ -150,6 +153,7 @@ class NetworkViewModel(application: Application) : AndroidViewModel(application)
 
     fun selectToolTab(tab: NetworkToolTab) {
         _uiState.update { it.copy(activeToolTab = tab) }
+        appLogger.log(AppLogCategory.NETWORK, "Switched Network tool to ${tab.label}")
         if (tab == NetworkToolTab.WIFI_TRANSFER) {
             refreshLocalIp()
         } else if (tab == NetworkToolTab.WIFI_ANALYZER) {
@@ -242,9 +246,11 @@ class NetworkViewModel(application: Application) : AndroidViewModel(application)
                         ),
                     )
                 }
+                appLogger.log(AppLogCategory.NETWORK, "Wi-Fi Transfer started at $url (root=${rootDir.absolutePath}, readOnly=${cfg.readOnly})")
                 emitFeedback("Wi-Fi Transfer active at $url")
             }.onFailure { err ->
                 val msg = err.message ?: "Could not start local Wi-Fi server"
+                appLogger.logError(AppLogCategory.NETWORK, "Wi-Fi Transfer failed to start", err)
                 _uiState.update { st ->
                     st.copy(
                         wifiTransfer = st.wifiTransfer.copy(
@@ -261,6 +267,7 @@ class NetworkViewModel(application: Application) : AndroidViewModel(application)
     fun stopWifiServer() {
         viewModelScope.launch(Dispatchers.IO) {
             localHttpServer.stop()
+            appLogger.log(AppLogCategory.NETWORK, "Wi-Fi Transfer server stopped")
             _uiState.update { st ->
                 st.copy(
                     wifiTransfer = st.wifiTransfer.copy(
@@ -321,6 +328,7 @@ class NetworkViewModel(application: Application) : AndroidViewModel(application)
     fun connectFtp(profile: FtpServerProfile) {
         viewModelScope.launch {
             _uiState.update { it.copy(isFtpBusy = true, ftpError = null) }
+            appLogger.log(AppLogCategory.NETWORK, "FTP connecting to ${profile.host}:${profile.port} (${profile.protocol.name})")
             val connResult = ftpManager.connect(profile)
             connResult.onSuccess { initialPath ->
                 val listResult = ftpManager.listDirectory(initialPath)
@@ -334,15 +342,18 @@ class NetworkViewModel(application: Application) : AndroidViewModel(application)
                             ftpError = null,
                         )
                     }
+                    appLogger.log(AppLogCategory.NETWORK, "FTP connected to ${profile.name} ($pwd, ${entries.size} entries)")
                     emitFeedback("Connected to ${profile.name}")
                 }.onFailure { err ->
                     ftpManager.disconnect()
                     val msg = err.message ?: "Failed to list FTP directory"
+                    appLogger.logError(AppLogCategory.NETWORK, "FTP list failed", err)
                     _uiState.update { it.copy(isFtpBusy = false, ftpError = msg) }
                     emitFeedback(msg)
                 }
             }.onFailure { err ->
                 val msg = err.message ?: "FTP connection failed"
+                appLogger.logError(AppLogCategory.NETWORK, "FTP connect failed (${profile.host}:${profile.port})", err)
                 _uiState.update { it.copy(isFtpBusy = false, ftpError = msg) }
                 emitFeedback(msg)
             }
@@ -534,9 +545,11 @@ class NetworkViewModel(application: Application) : AndroidViewModel(application)
         lanScanJob = viewModelScope.launch {
             val ip = withContext(Dispatchers.IO) { LocalWifiHttpServer.detectLocalWifiIpv4() }
             if (ip.isNullOrBlank()) {
+                appLogger.log(AppLogCategory.NETWORK, "LAN scan skipped: no Wi-Fi IPv4 address")
                 emitFeedback("Connect to Wi-Fi to scan your local network")
                 return@launch
             }
+            appLogger.log(AppLogCategory.NETWORK, "Started LAN SMB/FTP scan on subnet of $ip")
             _uiState.update {
                 it.copy(
                     detectedLocalIp = ip,
@@ -560,6 +573,7 @@ class NetworkViewModel(application: Application) : AndroidViewModel(application)
                     discoveredHosts = allFound,
                 )
             }
+            appLogger.log(AppLogCategory.NETWORK, "LAN scan completed: ${allFound.size} host(s) found")
             emitFeedback(
                 if (allFound.isEmpty()) {
                     "LAN scan finished — no SMB or FTP servers detected"
@@ -573,6 +587,7 @@ class NetworkViewModel(application: Application) : AndroidViewModel(application)
     fun connectSmb(profile: SmbServerProfile) {
         viewModelScope.launch {
             _uiState.update { it.copy(isSmbBusy = true, smbError = null) }
+            appLogger.log(AppLogCategory.NETWORK, "SMB connecting to \\\\${profile.host}\\${profile.shareName}")
             val connRes = smbManager.connect(profile)
             connRes.onSuccess { initialPath ->
                 smbManager.listDirectory(initialPath).onSuccess { (pwd, entries) ->
@@ -585,15 +600,18 @@ class NetworkViewModel(application: Application) : AndroidViewModel(application)
                             smbError = null,
                         )
                     }
+                    appLogger.log(AppLogCategory.NETWORK, "SMB connected to \\\\${profile.host}\\${profile.shareName} (${entries.size} entries)")
                     emitFeedback("Connected to \\\\${profile.host}\\${profile.shareName}")
                 }.onFailure { err ->
                     smbManager.disconnect()
                     val msg = err.message ?: "Failed to browse SMB share"
+                    appLogger.logError(AppLogCategory.NETWORK, "SMB list failed", err)
                     _uiState.update { it.copy(isSmbBusy = false, smbError = msg) }
                     emitFeedback(msg)
                 }
             }.onFailure { err ->
                 val msg = err.message ?: "SMB connection failed"
+                appLogger.logError(AppLogCategory.NETWORK, "SMB connect failed (\\\\${profile.host}\\${profile.shareName})", err)
                 _uiState.update { it.copy(isSmbBusy = false, smbError = msg) }
                 emitFeedback(msg)
             }
@@ -786,6 +804,12 @@ class NetworkViewModel(application: Application) : AndroidViewModel(application)
                     channelScores = result.fourth,
                     isScanningWifi = false,
                     lastWifiScanMs = System.currentTimeMillis(),
+                )
+            }
+            if (triggerActiveScan) {
+                appLogger.log(
+                    AppLogCategory.NETWORK,
+                    "Wi-Fi Analyzer scan: ssid=${result.second.ssid}, rssi=${result.second.rssiDbm} dBm, aps=${result.third.size}, locPerm=${result.first}",
                 )
             }
         }

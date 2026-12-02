@@ -1,6 +1,8 @@
 package com.example.ui.screens
 
 import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -69,6 +71,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.AppLogCategory
+import com.example.data.AppLogger
 import com.example.model.FileItem
 import com.example.model.formatFileSize
 import com.example.network.GoogleDriveClient
@@ -81,7 +85,15 @@ import com.example.ui.theme.FolderAmber
 import com.example.viewmodel.GoogleDriveUiState
 import com.google.android.gms.auth.api.identity.AuthorizationRequest
 import com.google.android.gms.auth.api.identity.Identity
+import com.google.android.gms.common.api.ApiException
+import com.google.android.gms.common.api.CommonStatusCodes
 import com.google.android.gms.common.api.Scope
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}
 
 /**
  * Reusable Google Play Services Identity AuthorizationClient launcher for Google Drive OAuth2 scopes.
@@ -94,16 +106,27 @@ fun rememberGoogleDriveAuthorizeAction(
     onError: (String) -> Unit,
 ): () -> Unit {
     val context = LocalContext.current
+    val activity = remember(context) { context.findActivity() }
+    val appLogger = remember(context) { AppLogger.getInstance(context) }
 
     val consentLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartIntentSenderForResult(),
     ) { result ->
+        appLogger.log(
+            AppLogCategory.DRIVE,
+            "OAuth consent result: resultCode=${result.resultCode}, hasData=${result.data != null}",
+        )
         if (result.resultCode == Activity.RESULT_OK && result.data != null) {
             runCatching {
-                val authResult = Identity.getAuthorizationClient(context)
-                    .getAuthorizationResultFromIntent(result.data)
+                val client = if (activity != null) {
+                    Identity.getAuthorizationClient(activity)
+                } else {
+                    Identity.getAuthorizationClient(context)
+                }
+                val authResult = client.getAuthorizationResultFromIntent(result.data)
                 val token = authResult.accessToken
                 if (!token.isNullOrBlank()) {
+                    appLogger.log(AppLogCategory.DRIVE, "OAuth interactive consent succeeded")
                     onAccessToken(token)
                 } else {
                     onBusyChanged(false)
@@ -111,17 +134,24 @@ fun rememberGoogleDriveAuthorizeAction(
                 }
             }.onFailure { err ->
                 onBusyChanged(false)
-                onError(err.localizedMessage ?: "Failed to read Google Drive authorization result.")
+                val codeInfo = (err as? ApiException)?.let {
+                    " [code=${it.statusCode} ${CommonStatusCodes.getStatusCodeString(it.statusCode)}]"
+                }.orEmpty()
+                onError((err.localizedMessage ?: "Failed to read Google Drive authorization result.") + codeInfo)
             }
         } else {
             onBusyChanged(false)
-            onError("Google Drive sign-in was cancelled.")
+            onError("Google Drive sign-in was cancelled (resultCode=${result.resultCode}).")
         }
     }
 
-    return remember(context) {
+    return remember(context, activity) {
         {
             onBusyChanged(true)
+            appLogger.log(
+                AppLogCategory.DRIVE,
+                "Starting Google Drive OAuth request (pkg=${context.packageName}, hasActivity=${activity != null})",
+            )
             val request = AuthorizationRequest.Builder()
                 .setRequestedScopes(
                     listOf(
@@ -131,9 +161,19 @@ fun rememberGoogleDriveAuthorizeAction(
                 )
                 .build()
 
-            Identity.getAuthorizationClient(context)
+            val authClient = if (activity != null) {
+                Identity.getAuthorizationClient(activity)
+            } else {
+                Identity.getAuthorizationClient(context)
+            }
+
+            authClient
                 .authorize(request)
                 .addOnSuccessListener { authResult ->
+                    appLogger.log(
+                        AppLogCategory.DRIVE,
+                        "OAuth authorize response: hasResolution=${authResult.hasResolution()}, hasToken=${!authResult.accessToken.isNullOrBlank()}",
+                    )
                     if (authResult.hasResolution()) {
                         val pendingIntent = authResult.pendingIntent
                         if (pendingIntent != null) {
@@ -160,7 +200,10 @@ fun rememberGoogleDriveAuthorizeAction(
                 }
                 .addOnFailureListener { err ->
                     onBusyChanged(false)
-                    onError(err.localizedMessage ?: "Google Drive authorization failed.")
+                    val codeInfo = (err as? ApiException)?.let {
+                        " [code=${it.statusCode} ${CommonStatusCodes.getStatusCodeString(it.statusCode)}]"
+                    }.orEmpty()
+                    onError((err.localizedMessage ?: "Google Drive authorization failed.") + codeInfo)
                 }
         }
     }

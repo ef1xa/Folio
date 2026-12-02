@@ -24,6 +24,8 @@ enum class AppLogCategory(val label: String) {
     ARCHIVE("Archive"),
     VIEWER("Viewer"),
     USB("USB"),
+    NETWORK("Network"),
+    DRIVE("Drive"),
     ERROR("Error"),
 }
 
@@ -205,5 +207,14 @@ class AppLogger(private val context: Context) {
     companion object {
         private const val LOG_FILE_NAME = "folio_app.log"
         private const val MAX_ENTRIES = 500
+
+        @Volatile
+        private var instance: AppLogger? = null
+
+        fun getInstance(context: Context): AppLogger {
+            return instance ?: synchronized(this) {
+                instance ?: AppLogger(context.applicationContext).also { instance = it }
+            }
+        }
     }
 }

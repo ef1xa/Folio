@@ -6,6 +6,8 @@ import android.os.Environment
 import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.AppLogCategory
+import com.example.data.AppLogger
 import com.example.model.FileItem
 import com.example.model.inferMimeTypeFromName
 import com.example.network.GoogleDriveAccount
@@ -51,6 +53,7 @@ data class GoogleDriveUiState(
 class GoogleDriveViewModel(application: Application) : AndroidViewModel(application) {
 
     private val appContext = application.applicationContext
+    private val appLogger = AppLogger.getInstance(appContext)
     private val driveClient = GoogleDriveClient()
 
     // Kept strictly in memory (never written to disk or logs)
@@ -68,16 +71,19 @@ class GoogleDriveViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun onAuthorizationError(message: String) {
+        appLogger.logError(AppLogCategory.DRIVE, "OAuth sign-in error: $message")
         _uiState.update { it.copy(isConnecting = false, error = message) }
         emitFeedback(message)
     }
 
     fun onAccessTokenObtained(token: String) {
         accessToken = token
+        appLogger.log(AppLogCategory.DRIVE, "OAuth token acquired; fetching Google Drive account info")
         viewModelScope.launch {
             _uiState.update { it.copy(isConnecting = true, error = null) }
             val accountRes = driveClient.fetchAccountInfo(token)
             accountRes.onSuccess { account ->
+                appLogger.log(AppLogCategory.DRIVE, "Connected Google Drive account (${account.email.ifBlank { account.displayName }})")
                 _uiState.update {
                     it.copy(
                         isConnected = true,
@@ -96,6 +102,7 @@ class GoogleDriveViewModel(application: Application) : AndroidViewModel(applicat
                     accessToken = null
                 }
                 val msg = err.message ?: "Failed to connect Google Drive"
+                appLogger.logError(AppLogCategory.DRIVE, "Failed fetching Drive account info", err)
                 _uiState.update { it.copy(isConnecting = false, error = msg) }
                 emitFeedback(msg)
             }
@@ -105,6 +112,7 @@ class GoogleDriveViewModel(application: Application) : AndroidViewModel(applicat
     fun disconnect() {
         cancelUpload()
         accessToken = null
+        appLogger.log(AppLogCategory.DRIVE, "Disconnected Google Drive")
         _uiState.update {
             GoogleDriveUiState(
                 feedbackMessage = System.nanoTime() to "Disconnected Google Drive",
@@ -450,12 +458,14 @@ class GoogleDriveViewModel(application: Application) : AndroidViewModel(applicat
                     else ->
                         "Sent ${summary.uploadedFiles} file${if (summary.uploadedFiles == 1) "" else "s"} to $destinationFolderName"
                 }
+                appLogger.log(AppLogCategory.DRIVE, msg)
                 emitFeedback(msg)
                 loadFolder(_uiState.value.currentFolderId)
                 refreshAccountQuota(token)
                 onFinished()
             }.onFailure { err ->
                 handleAuthFailure(err)
+                appLogger.logError(AppLogCategory.DRIVE, "Google Drive upload failed", err)
                 emitFeedback(err.message ?: "Google Drive upload failed")
             }
         }

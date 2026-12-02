@@ -438,6 +438,8 @@ private fun categoryColor(category: AppLogCategory, level: AppLogLevel): Color {
         AppLogCategory.ARCHIVE -> MaterialTheme.colorScheme.secondary
         AppLogCategory.VIEWER -> MaterialTheme.colorScheme.primary
         AppLogCategory.USB -> MaterialTheme.colorScheme.tertiary
+        AppLogCategory.NETWORK -> MaterialTheme.colorScheme.secondary
+        AppLogCategory.DRIVE -> MaterialTheme.colorScheme.primary
         AppLogCategory.ERROR -> MaterialTheme.colorScheme.error
     }
 }
