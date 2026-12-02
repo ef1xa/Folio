@@ -3,6 +3,7 @@ package com.example.ui.screens
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -32,6 +33,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.AddToDrive
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.CloudUpload
@@ -171,15 +173,19 @@ fun rememberGoogleDriveAuthorizeAction(
                     "OAuth intent ApiException: code=$statusCode ($statusName), pkg=${context.packageName}, sha1=$sha1, msg=${err.localizedMessage}",
                     level = AppLogLevel.ERROR,
                 )
-                val message = when (statusCode) {
-                    CommonStatusCodes.DEVELOPER_ERROR, 28444 ->
-                        "Google Play Services requires an Android OAuth client ID in Google Cloud Console (code=$statusCode $statusName). " +
-                            "Copy the Package Name & SHA-1 below to enable Direct API, or use Instant Send via the Google Drive app."
-                    CommonStatusCodes.CANCELED ->
+                val rawMsg = err.localizedMessage.orEmpty()
+                val isUnregistered = statusCode == CommonStatusCodes.DEVELOPER_ERROR ||
+                    statusCode == 28444 ||
+                    rawMsg.contains("UNREGISTERED_ON_API_CONSOLE", ignoreCase = true)
+                val message = when {
+                    isUnregistered ->
+                        "This APK's signing certificate isn't registered in Google Cloud Console yet (UNREGISTERED_ON_API_CONSOLE). " +
+                            "Add an Android OAuth 2.0 Client ID using the Package Name & SHA-1 below, or use Instant Send via the Google Drive app above."
+                    statusCode == CommonStatusCodes.CANCELED ->
                         "Google Drive sign-in was cancelled."
                     else -> {
                         val codeTag = statusCode?.let { " [code=$it $statusName]" }.orEmpty()
-                        (err.localizedMessage ?: "Google Drive authorization failed.") + codeTag
+                        rawMsg.ifBlank { "Google Drive authorization failed." } + codeTag
                     }
                 }
                 onError(message)
@@ -588,6 +594,25 @@ private fun AndroidOAuthSetupDetails(
             testTag = "drive_copy_project_button",
             onCopy = { onCopy("Cloud Project ID", projectId) },
         )
+        val context = LocalContext.current
+        OutlinedButton(
+            onClick = {
+                val url = "https://console.cloud.google.com/apis/credentials?project=$projectId"
+                runCatching {
+                    context.startActivity(
+                        Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    )
+                }
+            },
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(44.dp)
+                .testTag("drive_open_cloud_console_button"),
+        ) {
+            Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+            Text("Open Google Cloud Credentials")
+        }
     }
 }
 
