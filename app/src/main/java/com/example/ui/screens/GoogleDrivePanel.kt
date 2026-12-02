@@ -80,8 +80,12 @@ fun GoogleDrivePanel(
     }
 
     val currentFolder = remember(currentBrowsedPath) { File(currentBrowsedPath) }
-    val currentFolderName = remember(currentBrowsedPath) {
-        currentFolder.name.ifBlank { "Internal Storage" }
+    val isStorageRoot = remember(currentBrowsedPath) {
+        val normalized = currentBrowsedPath.trimEnd('/')
+        normalized == "/storage/emulated/0" || normalized == "/sdcard" || normalized == "/storage"
+    }
+    val currentFolderName = remember(currentBrowsedPath, isStorageRoot) {
+        if (isStorageRoot) "Internal Storage" else currentFolder.name.ifBlank { "Internal Storage" }
     }
 
     val sendFilesLauncher = rememberLauncherForActivityResult(
@@ -254,7 +258,7 @@ fun GoogleDrivePanel(
                             Text("Pick & Send Files to Drive")
                         }
 
-                        if (currentFolder.exists() && currentFolder.isDirectory) {
+                        if (!isStorageRoot && currentFolder.exists() && currentFolder.isDirectory) {
                             OutlinedButton(
                                 onClick = { onSendCurrentFolderAsZip(currentFolder) },
                                 enabled = !state.isBusy,

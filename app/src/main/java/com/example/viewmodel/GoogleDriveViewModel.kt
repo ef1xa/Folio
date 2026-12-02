@@ -217,15 +217,19 @@ class GoogleDriveViewModel(application: Application) : AndroidViewModel(applicat
 
             result.onSuccess { (destDir, names) ->
                 val count = names.size
+                val destLabel = when (destDir.absolutePath.trimEnd('/')) {
+                    "/storage/emulated/0", "/sdcard" -> "Internal Storage"
+                    else -> destDir.name.ifBlank { "Internal Storage" }
+                }
                 val summary = if (count == 1) {
-                    "Imported \"${names.first()}\" into ${destDir.name}"
+                    "Imported \"${names.first()}\" into $destLabel"
                 } else {
-                    "Imported $count files into ${destDir.name}"
+                    "Imported $count files into $destLabel"
                 }
                 appLogger.log(AppLogCategory.DRIVE, summary)
                 recordTransfer(
                     title = if (count == 1) "Imported \"${names.first()}\"" else "Imported $count files from Drive",
-                    subtitle = "Saved to ${destDir.absolutePath}",
+                    subtitle = "Saved to $destLabel",
                     direction = DriveTransferDirection.IMPORTED,
                 )
                 _uiState.update {
