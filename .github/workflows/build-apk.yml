@@ -50,28 +50,14 @@ jobs:
         with:
           gradle-version: '9.3.1'
 
-      - name: Generate debug keystore if absent
-        run: |
-          if [ ! -f debug.keystore ]; then
-            keytool -genkeypair -v \
-              -keystore debug.keystore \
-              -storepass android \
-              -alias androiddebugkey \
-              -keypass android \
-              -keyalg RSA \
-              -keysize 2048 \
-              -validity 10000 \
-              -dname "CN=Android Debug,O=Android,C=US"
-          fi
-
-      - name: Build Debug APK
-        run: gradle :app:assembleDebug --no-daemon --stacktrace -Dorg.gradle.jvmargs="-Xmx3g -Dfile.encoding=UTF-8"
+      - name: Build Debug APK via build-apk.sh
+        run: bash build-apk.sh debug
 
       - name: Upload Debug APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: Folio-debug-apk
-          path: app/build/outputs/apk/debug/*.apk
+          path: dist/Folio-debug.apk
           if-no-files-found: error
           retention-days: 30
 
@@ -86,7 +72,7 @@ jobs:
         run: |
           if [ -n "$KEYSTORE_BASE64" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ]; then
             echo "$KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_PATH"
-            gradle :app:assembleRelease --no-daemon --stacktrace -Dorg.gradle.jvmargs="-Xmx3g -Dfile.encoding=UTF-8"
+            bash build-apk.sh release
             rm -f "$KEYSTORE_PATH"
             echo "built=true" >> "$GITHUB_OUTPUT"
           else
@@ -99,7 +85,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: Folio-release-apk
-          path: app/build/outputs/apk/release/*.apk
+          path: dist/Folio-release.apk
           if-no-files-found: error
           retention-days: 90
 
@@ -109,7 +95,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="${GITHUB_REF_NAME}"
-          APK_FILES=$(find app/build/outputs/apk -name "*.apk" | tr '\n' ' ')
+          APK_FILES=$(find dist -maxdepth 1 -name "*.apk" | tr '\n' ' ')
           if [ -n "$APK_FILES" ]; then
             if gh release view "$TAG" >/dev/null 2>&1; then
               gh release upload "$TAG" $APK_FILES --clobber
