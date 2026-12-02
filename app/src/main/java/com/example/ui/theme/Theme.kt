@@ -61,6 +61,9 @@ private val FolioDarkColorScheme = darkColorScheme(
     surfaceContainerHighest = DarkOutlineVariant,
     outline = DarkOutline,
     outlineVariant = DarkOutlineVariant,
+    inverseSurface = CharcoalSurfaceHigh,
+    inverseOnSurface = ChalkOnBackground,
+    inversePrimary = DarkCobaltPrimary,
 )
 
 private val FolioLightColorScheme = lightColorScheme(
@@ -93,6 +96,9 @@ private val FolioLightColorScheme = lightColorScheme(
     surfaceContainerHighest = HairlineOutlineVariant,
     outline = HairlineOutline,
     outlineVariant = HairlineOutlineVariant,
+    inverseSurface = PaperSurfaceHigh,
+    inverseOnSurface = InkOnBackground,
+    inversePrimary = CobaltPrimary,
 )
 
 fun buildFolioShapes(cornerStyle: CornerStyle): Shapes = Shapes(
@@ -273,6 +279,9 @@ private fun buildCustomColorScheme(
             surfaceContainerHighest = surfHighest,
             outline = outline,
             outlineVariant = outlineVar,
+            inverseSurface = surfHigh,
+            inverseOnSurface = ChalkOnBackground,
+            inversePrimary = primary,
         )
     } else {
         val primary = seedPrimary
@@ -367,6 +376,9 @@ private fun buildCustomColorScheme(
             surfaceContainerHighest = surfHighest,
             outline = outline,
             outlineVariant = outlineVar,
+            inverseSurface = surfHigh,
+            inverseOnSurface = InkOnBackground,
+            inversePrimary = primary,
         )
     }
 }
@@ -402,15 +414,21 @@ fun FolioTheme(
         when {
             themeConfig.useDynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
                 val base = if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+                val harmonized = base.copy(
+                    inverseSurface = base.surfaceContainerHigh,
+                    inverseOnSurface = base.onSurface,
+                    inversePrimary = base.primary,
+                )
                 if (darkTheme && themeConfig.amoledPureBlack) {
-                    base.copy(
+                    harmonized.copy(
                         background = Color(0xFF000000),
                         surface = Color(0xFF0B0D12),
                         surfaceContainerLowest = Color(0xFF000000),
                         surfaceContainerLow = Color(0xFF0F1218),
+                        inverseSurface = Color(0xFF1C222E),
                     )
                 } else {
-                    base
+                    harmonized
                 }
             }
             else -> buildCustomColorScheme(themeConfig, darkTheme)

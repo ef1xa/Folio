@@ -72,6 +72,7 @@ fun FilesBrowserTab(
     onDropComplete: (List<FileItem>, DropTarget) -> Unit,
     onDismissDragTip: () -> Unit,
     onRequestCreateFolder: () -> Unit,
+    onQuickShelfHeightChange: (Float) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val rootLabel = state.activeRootLabel
@@ -119,6 +120,8 @@ fun FilesBrowserTab(
                         currentDirPath = state.currentDirPath,
                         activeRootPath = activeRootPath,
                         rootLabel = rootLabel,
+                        shelfHeightDp = state.quickShelfHeightDp,
+                        onShelfHeightChange = onQuickShelfHeightChange,
                         onFolderClick = onNavigateFolder,
                     )
                 }

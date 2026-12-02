@@ -5,8 +5,13 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -19,6 +24,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -31,6 +39,8 @@ import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Storage
+import androidx.compose.material.icons.rounded.UnfoldLess
+import androidx.compose.material.icons.rounded.UnfoldMore
 import androidx.compose.material.icons.rounded.Usb
 import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
@@ -40,11 +50,18 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -332,61 +349,228 @@ fun BreadcrumbDropBar(
     }
 }
 
+private data class ShelfFolderEntry(
+    val key: String,
+    val path: String,
+    val label: String,
+    val isHome: Boolean,
+)
+
 @Composable
 fun QuickDropShelf(
     folders: List<FileItem>,
     currentDirPath: String,
     activeRootPath: String,
     rootLabel: String,
+    shelfHeightDp: Float,
+    onShelfHeightChange: (Float) -> Unit,
     onFolderClick: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val controller = LocalDragDropController.current
-    val topFolders = remember(folders, currentDirPath) {
-        folders.filter { it.path != currentDirPath }.take(8)
-    }
-    if (topFolders.isEmpty() && currentDirPath == activeRootPath) return
+    val density = LocalDensity.current
 
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(bottom = 4.dp),
-    ) {
-        Text(
-            text = if (controller.isDragging) {
-                "DROP INTO ANY FOLDER"
-            } else {
-                stringResource(R.string.quick_folders_label).uppercase()
-            },
-            style = MaterialTheme.typography.labelSmall,
-            color = if (controller.isDragging) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-            fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-        )
-
-        LazyRow(
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 2.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.testTag("quick_drop_shelf"),
-        ) {
+    val entries = remember(folders, currentDirPath, activeRootPath, rootLabel) {
+        buildList {
             if (currentDirPath != activeRootPath) {
-                item(key = "shelf_root") {
-                    QuickShelfPill(
+                add(
+                    ShelfFolderEntry(
                         key = "shelf_root_target",
-                        folderPath = activeRootPath,
+                        path = activeRootPath,
                         label = rootLabel,
                         isHome = true,
-                        onClick = { onFolderClick(activeRootPath) },
+                    )
+                )
+            }
+            folders
+                .filter { it.path != currentDirPath }
+                .take(24)
+                .forEach { folder ->
+                    add(
+                        ShelfFolderEntry(
+                            key = "shelf_${folder.path}",
+                            path = folder.path,
+                            label = folder.name,
+                            isHome = false,
+                        )
                     )
                 }
+        }
+    }
+    if (entries.isEmpty()) return
+
+    val minHeightDp = 52f
+    val maxHeightDp = 260f
+    var liveHeightDp by remember { mutableFloatStateOf(shelfHeightDp.coerceIn(minHeightDp, maxHeightDp)) }
+    var isResizing by remember { mutableStateOf(false) }
+
+    LaunchedEffect(shelfHeightDp) {
+        if (!isResizing) {
+            liveHeightDp = shelfHeightDp.coerceIn(minHeightDp, maxHeightDp)
+        }
+    }
+
+    fun cyclePresetHeight() {
+        val next = when {
+            liveHeightDp < 92f -> 124f
+            liveHeightDp < 168f -> 204f
+            else -> 60f
+        }
+        liveHeightDp = next
+        onShelfHeightChange(next)
+    }
+
+    Surface(
+        color = if (controller.isDragging) {
+            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f)
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerLow
+        },
+        border = BorderStroke(
+            width = if (isResizing || controller.isDragging) 1.25.dp else 1.dp,
+            color = if (isResizing || controller.isDragging) {
+                MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)
+            } else {
+                MaterialTheme.colorScheme.outlineVariant
+            },
+        ),
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(bottom = 4.dp)
+            .testTag("quick_drop_shelf_container"),
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            // Compact Header Row
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 14.dp, end = 8.dp, top = 4.dp, bottom = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = when {
+                        controller.isDragging -> "DROP INTO ANY FOLDER"
+                        isResizing -> "${stringResource(R.string.quick_folders_label).uppercase()} · ${liveHeightDp.toInt()}dp"
+                        else -> "${stringResource(R.string.quick_folders_label).uppercase()} (${entries.size})"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (controller.isDragging || isResizing) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    fontWeight = FontWeight.SemiBold,
+                )
+
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.75f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { cyclePresetHeight() }
+                        .testTag("quick_shelf_resize_cycle_button"),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        Icon(
+                            imageVector = if (liveHeightDp >= 168f) Icons.Rounded.UnfoldLess else Icons.Rounded.UnfoldMore,
+                            contentDescription = "Resize Quick Drop Shelf",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Text(
+                            text = when {
+                                liveHeightDp < 92f -> "Expand"
+                                liveHeightDp < 168f -> "More"
+                                else -> "Compact"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
             }
-            items(topFolders, key = { "shelf_${it.path}" }) { folder ->
-                QuickShelfPill(
-                    key = "shelf_${folder.path}",
-                    folderPath = folder.path,
-                    label = folder.name,
-                    isHome = false,
-                    onClick = { onFolderClick(folder.path) },
+
+            // Full-Width Adaptive Multi-Column Drop Grid
+            BoxWithConstraints(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(liveHeightDp.dp),
+            ) {
+                val maxCols = (maxWidth / 118.dp).toInt().coerceIn(2, 5)
+                val columns = minOf(entries.size, maxCols).coerceAtLeast(1)
+
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(columns),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(liveHeightDp.dp)
+                        .testTag("quick_drop_shelf"),
+                ) {
+                    items(entries, key = { it.key }) { entry ->
+                        QuickShelfPill(
+                            key = entry.key,
+                            folderPath = entry.path,
+                            label = entry.label,
+                            isHome = entry.isHome,
+                            onClick = { onFolderClick(entry.path) },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                }
+            }
+
+            // Full-Width Draggable Resize Handle Bar
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(24.dp)
+                    .pointerInput(Unit) {
+                        detectTapGestures(
+                            onDoubleTap = { cyclePresetHeight() },
+                        )
+                    }
+                    .pointerInput(density) {
+                        detectVerticalDragGestures(
+                            onDragStart = { isResizing = true },
+                            onVerticalDrag = { change, dragAmountPx ->
+                                change.consume()
+                                val deltaDp = with(density) { dragAmountPx.toDp().value }
+                                liveHeightDp = (liveHeightDp + deltaDp).coerceIn(minHeightDp, maxHeightDp)
+                            },
+                            onDragEnd = {
+                                isResizing = false
+                                onShelfHeightChange(liveHeightDp)
+                            },
+                            onDragCancel = {
+                                isResizing = false
+                                onShelfHeightChange(liveHeightDp)
+                            },
+                        )
+                    }
+                    .testTag("quick_shelf_resize_handle"),
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .width(if (isResizing) 56.dp else 40.dp)
+                        .height(4.dp)
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(
+                            if (isResizing) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
+                            }
+                        ),
                 )
             }
         }
@@ -400,6 +584,7 @@ private fun QuickShelfPill(
     label: String,
     isHome: Boolean,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val controller = LocalDragDropController.current
     val target = remember(key, folderPath, label) {
@@ -415,14 +600,14 @@ private fun QuickShelfPill(
     val isDragging = controller.isDragging
 
     val scale by animateFloatAsState(
-        targetValue = if (isHovered) 1.07f else 1f,
+        targetValue = if (isHovered) 1.04f else 1f,
         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
         label = "shelf_pill_scale",
     )
     val bgColor by animateColorAsState(
         targetValue = when {
             isHovered -> MaterialTheme.colorScheme.primary
-            isDragging -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+            isDragging -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
             else -> MaterialTheme.colorScheme.surface
         },
         label = "shelf_pill_bg",
@@ -430,24 +615,26 @@ private fun QuickShelfPill(
     val borderColor by animateColorAsState(
         targetValue = when {
             isHovered -> MaterialTheme.colorScheme.primary
-            isDragging -> MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)
+            isDragging -> MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
             else -> MaterialTheme.colorScheme.outlineVariant
         },
         label = "shelf_pill_border",
     )
 
     Surface(
-        shape = RoundedCornerShape(12.dp),
+        shape = MaterialTheme.shapes.small,
         color = bgColor,
         border = BorderStroke(if (isHovered || isDragging) 1.5.dp else 1.dp, borderColor),
-        modifier = Modifier
+        modifier = modifier
             .scale(scale)
             .dropTargetBounds(controller, target)
             .clickable(onClick = onClick)
             .testTag("shelf_folder_$label"),
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(7.dp),
         ) {
@@ -463,6 +650,7 @@ private fun QuickShelfPill(
                 color = if (isHovered) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
             )
         }
     }

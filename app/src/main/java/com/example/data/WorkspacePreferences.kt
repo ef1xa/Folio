@@ -5,6 +5,7 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -27,6 +28,8 @@ data class UserPrefsState(
     val sortOption: SortOption = SortOption.NAME_ASC,
     val showDragTip: Boolean = true,
     val showQuickShelf: Boolean = true,
+    val quickShelfHeightDp: Float = 64f,
+    val recentTabsHeightDp: Float = 56f,
     val dragAndDropEnabled: Boolean = true,
     val appLoggingEnabled: Boolean = false,
     val recycleBinEnabled: Boolean = true,
@@ -41,6 +44,8 @@ class WorkspacePreferences(private val context: Context) {
         val SORT_OPTION = stringPreferencesKey("sort_option")
         val SHOW_DRAG_TIP = booleanPreferencesKey("show_drag_tip")
         val SHOW_QUICK_SHELF = booleanPreferencesKey("show_quick_shelf")
+        val QUICK_SHELF_HEIGHT_DP = floatPreferencesKey("quick_shelf_height_dp")
+        val RECENT_TABS_HEIGHT_DP = floatPreferencesKey("recent_tabs_height_dp")
         val DRAG_AND_DROP_ENABLED = booleanPreferencesKey("drag_and_drop_enabled")
         val APP_LOGGING_ENABLED = booleanPreferencesKey("app_logging_enabled")
         val RECYCLE_BIN_ENABLED = booleanPreferencesKey("recycle_bin_enabled")
@@ -107,6 +112,8 @@ class WorkspacePreferences(private val context: Context) {
             sortOption = sortOption,
             showDragTip = prefs[Keys.SHOW_DRAG_TIP] ?: true,
             showQuickShelf = prefs[Keys.SHOW_QUICK_SHELF] ?: true,
+            quickShelfHeightDp = (prefs[Keys.QUICK_SHELF_HEIGHT_DP] ?: 64f).coerceIn(52f, 280f),
+            recentTabsHeightDp = (prefs[Keys.RECENT_TABS_HEIGHT_DP] ?: 56f).coerceIn(48f, 240f),
             dragAndDropEnabled = prefs[Keys.DRAG_AND_DROP_ENABLED] ?: true,
             appLoggingEnabled = prefs[Keys.APP_LOGGING_ENABLED] ?: false,
             recycleBinEnabled = prefs[Keys.RECYCLE_BIN_ENABLED] ?: true,
@@ -159,6 +166,14 @@ class WorkspacePreferences(private val context: Context) {
 
     suspend fun setShowQuickShelf(show: Boolean) {
         context.folioDataStore.edit { it[Keys.SHOW_QUICK_SHELF] = show }
+    }
+
+    suspend fun setQuickShelfHeightDp(heightDp: Float) {
+        context.folioDataStore.edit { it[Keys.QUICK_SHELF_HEIGHT_DP] = heightDp.coerceIn(52f, 280f) }
+    }
+
+    suspend fun setRecentTabsHeightDp(heightDp: Float) {
+        context.folioDataStore.edit { it[Keys.RECENT_TABS_HEIGHT_DP] = heightDp.coerceIn(48f, 240f) }
     }
 
     suspend fun setDragAndDropEnabled(enabled: Boolean) {

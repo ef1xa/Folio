@@ -79,7 +79,6 @@ import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarDuration
-import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
@@ -124,6 +123,7 @@ import com.example.ui.components.DeleteConfirmationDialog
 import com.example.ui.components.DropActionDialog
 import com.example.ui.components.FileConflictDialog
 import com.example.ui.components.FileOptionsSheet
+import com.example.ui.components.FolioNotificationHost
 import com.example.ui.components.FormatUsbDriveDialog
 import com.example.ui.components.RenameItemDialog
 import com.example.ui.components.TransferProgressDialog
@@ -432,9 +432,10 @@ fun FolioApp(
         }
     }
 
-    // Snackbar feedback with optional Undo action
+    // Folio notification feedback with optional Undo action
     LaunchedEffect(state.feedback?.id) {
         val fb = state.feedback ?: return@LaunchedEffect
+        snackbarHostState.currentSnackbarData?.dismiss()
         val result = snackbarHostState.showSnackbar(
             message = fb.message,
             actionLabel = if (fb.undoAction != null) "Undo" else null,
@@ -521,7 +522,7 @@ fun FolioApp(
                         modifier = Modifier.weight(1f),
                         containerColor = MaterialTheme.colorScheme.background,
                         contentWindowInsets = WindowInsets.safeDrawing,
-                        snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+                        snackbarHost = { FolioNotificationHost(hostState = snackbarHostState) },
                         topBar = {
                             if (state.isMultiSelectMode) {
                                 TopAppBar(
@@ -832,11 +833,14 @@ fun FolioApp(
                                 onDropComplete = ::handleDrop,
                                 onDismissDragTip = viewModel::dismissDragTip,
                                 onRequestCreateFolder = { showCreateFolderDialog = true },
+                                onQuickShelfHeightChange = viewModel::setQuickShelfHeightDp,
                                 modifier = bodyModifier,
                             )
                             AppTab.RECENT -> RecentFilesTab(
                                 files = state.recentFiles,
                                 selectedFilter = state.recentFilter,
+                                tabsHeightDp = state.recentTabsHeightDp,
+                                onTabsHeightChange = viewModel::setRecentTabsHeightDp,
                                 onSelectFilter = viewModel::setRecentFilter,
                                 onOpenItem = viewModel::openItem,
                                 onOpenOptions = { optionsSheetItem = it },

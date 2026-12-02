@@ -1,10 +1,15 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -17,11 +22,14 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.DeleteForever
 import androidx.compose.material.icons.rounded.DeleteOutline
@@ -34,6 +42,8 @@ import androidx.compose.material.icons.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.RestoreFromTrash
 import androidx.compose.material.icons.rounded.Storage
+import androidx.compose.material.icons.rounded.UnfoldLess
+import androidx.compose.material.icons.rounded.UnfoldMore
 import androidx.compose.material.icons.rounded.Usb
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -41,7 +51,6 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -53,7 +62,9 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -64,6 +75,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -84,10 +97,17 @@ import com.example.ui.components.fileTypeAccent
 import com.example.ui.components.fileTypeIcon
 import com.example.ui.dragdrop.DropTarget
 
+private data class RecentFilterOption(
+    val type: FileType?,
+    val label: String,
+)
+
 @Composable
 fun RecentFilesTab(
     files: List<FileItem>,
     selectedFilter: FileType?,
+    tabsHeightDp: Float,
+    onTabsHeightChange: (Float) -> Unit,
     onSelectFilter: (FileType?) -> Unit,
     onOpenItem: (FileItem) -> Unit,
     onOpenOptions: (FileItem) -> Unit,
@@ -95,40 +115,42 @@ fun RecentFilesTab(
     dragAndDropEnabled: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
-    val filters = listOf(
-        null to "All",
-        FileType.IMAGE to "Images",
-        FileType.VIDEO to "Videos",
-        FileType.AUDIO to "Audio",
-        FileType.PDF to "PDF",
-        FileType.WORD to "Word",
-        FileType.EXCEL to "Excel",
-        FileType.POWERPOINT to "Slides",
-        FileType.MARKDOWN to "Markdown",
-        FileType.CODE to "Code",
-        FileType.CSV to "Tables",
-        FileType.ARCHIVE to "Archives",
-        FileType.APK to "APKs",
-    )
+    val filters = remember {
+        listOf(
+            RecentFilterOption(null, "All"),
+            RecentFilterOption(FileType.IMAGE, "Images"),
+            RecentFilterOption(FileType.VIDEO, "Videos"),
+            RecentFilterOption(FileType.AUDIO, "Audio"),
+            RecentFilterOption(FileType.PDF, "PDF"),
+            RecentFilterOption(FileType.WORD, "Word"),
+            RecentFilterOption(FileType.EXCEL, "Excel"),
+            RecentFilterOption(FileType.POWERPOINT, "Slides"),
+            RecentFilterOption(FileType.MARKDOWN, "Markdown"),
+            RecentFilterOption(FileType.CODE, "Code"),
+            RecentFilterOption(FileType.CSV, "Tables"),
+            RecentFilterOption(FileType.ARCHIVE, "Archives"),
+            RecentFilterOption(FileType.APK, "APKs"),
+        )
+    }
+
+    val countsByType = remember(files) {
+        files.groupingBy { it.type }.eachCount()
+    }
 
     val filtered = remember(files, selectedFilter) {
         if (selectedFilter == null) files else files.filter { it.type == selectedFilter }
     }
 
     Column(modifier = modifier.fillMaxSize()) {
-        LazyRow(
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.testTag("recent_filter_row"),
-        ) {
-            items(filters) { (type, label) ->
-                FilterChip(
-                    selected = selectedFilter == type,
-                    onClick = { onSelectFilter(type) },
-                    label = { Text(label) },
-                )
-            }
-        }
+        RecentFilterTabsTray(
+            filters = filters,
+            totalFilesCount = files.size,
+            countsByType = countsByType,
+            selectedFilter = selectedFilter,
+            tabsHeightDp = tabsHeightDp,
+            onTabsHeightChange = onTabsHeightChange,
+            onSelectFilter = onSelectFilter,
+        )
 
         if (filtered.isEmpty()) {
             CenteredEmptyMessage(
@@ -143,7 +165,7 @@ fun RecentFilesTab(
                     .weight(1f)
                     .fillMaxWidth()
                     .testTag("recent_files_list"),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 100.dp),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 100.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 items(filtered, key = { it.path }) { item ->
@@ -160,6 +182,269 @@ fun RecentFilesTab(
                         dragEnabled = dragAndDropEnabled,
                     )
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RecentFilterTabsTray(
+    filters: List<RecentFilterOption>,
+    totalFilesCount: Int,
+    countsByType: Map<FileType, Int>,
+    selectedFilter: FileType?,
+    tabsHeightDp: Float,
+    onTabsHeightChange: (Float) -> Unit,
+    onSelectFilter: (FileType?) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val density = LocalDensity.current
+    val minHeightDp = 48f
+    val maxHeightDp = 240f
+    var liveHeightDp by remember { mutableFloatStateOf(tabsHeightDp.coerceIn(minHeightDp, maxHeightDp)) }
+    var isResizing by remember { mutableStateOf(false) }
+
+    LaunchedEffect(tabsHeightDp) {
+        if (!isResizing) {
+            liveHeightDp = tabsHeightDp.coerceIn(minHeightDp, maxHeightDp)
+        }
+    }
+
+    fun cyclePresetHeight() {
+        val next = when {
+            liveHeightDp < 88f -> 122f
+            liveHeightDp < 176f -> 228f
+            else -> 56f
+        }
+        liveHeightDp = next
+        onTabsHeightChange(next)
+    }
+
+    val activeFilterLabel = remember(filters, selectedFilter) {
+        filters.firstOrNull { it.type == selectedFilter }?.label ?: "All"
+    }
+
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(
+            width = if (isResizing) 1.25.dp else 1.dp,
+            color = if (isResizing) {
+                MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)
+            } else {
+                MaterialTheme.colorScheme.outlineVariant
+            },
+        ),
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(bottom = 4.dp)
+            .testTag("recent_tabs_tray"),
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            // Compact Header Row
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 14.dp, end = 8.dp, top = 4.dp, bottom = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = if (isResizing) {
+                        "RECENT TABS · ${liveHeightDp.toInt()}dp"
+                    } else {
+                        "RECENT TABS · ${activeFilterLabel.uppercase()}"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (isResizing) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    fontWeight = FontWeight.SemiBold,
+                )
+
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.75f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { cyclePresetHeight() }
+                        .testTag("recent_tabs_resize_cycle_button"),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        Icon(
+                            imageVector = if (liveHeightDp >= 176f) Icons.Rounded.UnfoldLess else Icons.Rounded.UnfoldMore,
+                            contentDescription = "Resize Recent Tabs",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Text(
+                            text = when {
+                                liveHeightDp < 88f -> "Expand"
+                                liveHeightDp < 176f -> "All"
+                                else -> "Compact"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+
+            // Full-Width Adaptive Multi-Column Tabs Grid
+            BoxWithConstraints(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(liveHeightDp.dp),
+            ) {
+                val columns = (maxWidth / 106.dp).toInt().coerceIn(3, 6)
+
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(columns),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(liveHeightDp.dp)
+                        .testTag("recent_filter_row"),
+                ) {
+                    items(filters, key = { it.label }) { option ->
+                        val count = if (option.type == null) totalFilesCount else (countsByType[option.type] ?: 0)
+                        RecentFilterTabTile(
+                            option = option,
+                            count = count,
+                            selected = selectedFilter == option.type,
+                            onClick = { onSelectFilter(option.type) },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                }
+            }
+
+            // Full-Width Draggable Resize Handle Bar
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(24.dp)
+                    .pointerInput(Unit) {
+                        detectTapGestures(
+                            onDoubleTap = { cyclePresetHeight() },
+                        )
+                    }
+                    .pointerInput(density) {
+                        detectVerticalDragGestures(
+                            onDragStart = { isResizing = true },
+                            onVerticalDrag = { change, dragAmountPx ->
+                                change.consume()
+                                val deltaDp = with(density) { dragAmountPx.toDp().value }
+                                liveHeightDp = (liveHeightDp + deltaDp).coerceIn(minHeightDp, maxHeightDp)
+                            },
+                            onDragEnd = {
+                                isResizing = false
+                                onTabsHeightChange(liveHeightDp)
+                            },
+                            onDragCancel = {
+                                isResizing = false
+                                onTabsHeightChange(liveHeightDp)
+                            },
+                        )
+                    }
+                    .testTag("recent_tabs_resize_handle"),
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .width(if (isResizing) 56.dp else 40.dp)
+                        .height(4.dp)
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(
+                            if (isResizing) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
+                            }
+                        ),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun RecentFilterTabTile(
+    option: RecentFilterOption,
+    count: Int,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val bgColor by animateColorAsState(
+        targetValue = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface,
+        label = "recent_tab_bg",
+    )
+    val borderColor by animateColorAsState(
+        targetValue = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+        label = "recent_tab_border",
+    )
+    val contentColor by animateColorAsState(
+        targetValue = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+        label = "recent_tab_fg",
+    )
+    val iconTint = if (selected) {
+        MaterialTheme.colorScheme.onPrimary
+    } else if (option.type == null) {
+        MaterialTheme.colorScheme.primary
+    } else {
+        fileTypeAccent(option.type)
+    }
+
+    Surface(
+        shape = MaterialTheme.shapes.small,
+        color = bgColor,
+        border = BorderStroke(if (selected) 1.5.dp else 1.dp, borderColor),
+        modifier = modifier
+            .clip(MaterialTheme.shapes.small)
+            .clickable(onClick = onClick)
+            .testTag("recent_tab_${option.label.lowercase()}"),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 9.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            Icon(
+                imageVector = if (option.type == null) Icons.Rounded.Apps else fileTypeIcon(option.type),
+                contentDescription = null,
+                tint = iconTint,
+                modifier = Modifier.size(16.dp),
+            )
+            Text(
+                text = option.label,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                color = contentColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            if (count > 0) {
+                Text(
+                    text = "$count",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (selected) {
+                        MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.85f)
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                )
             }
         }
     }

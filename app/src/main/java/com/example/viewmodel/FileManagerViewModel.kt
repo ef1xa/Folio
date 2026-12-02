@@ -86,6 +86,8 @@ data class FileManagerUiState(
     val sortOption: SortOption = SortOption.NAME_ASC,
     val showDragTip: Boolean = true,
     val showQuickShelf: Boolean = true,
+    val quickShelfHeightDp: Float = 64f,
+    val recentTabsHeightDp: Float = 56f,
     val dragAndDropEnabled: Boolean = true,
     val searchQuery: String = "",
     val isSearchActive: Boolean = false,
@@ -164,6 +166,8 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                         sortOption = prefs.sortOption,
                         showDragTip = prefs.showDragTip,
                         showQuickShelf = prefs.showQuickShelf,
+                        quickShelfHeightDp = prefs.quickShelfHeightDp,
+                        recentTabsHeightDp = prefs.recentTabsHeightDp,
                         dragAndDropEnabled = prefs.dragAndDropEnabled,
                         appLoggingEnabled = prefs.appLoggingEnabled,
                         recycleBinEnabled = prefs.recycleBinEnabled,
@@ -183,6 +187,18 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                 _uiState.update { it.copy(appLogEntries = entries) }
             }
         }
+    }
+
+    fun setQuickShelfHeightDp(heightDp: Float) {
+        val clamped = heightDp.coerceIn(52f, 280f)
+        _uiState.update { it.copy(quickShelfHeightDp = clamped) }
+        viewModelScope.launch { preferences.setQuickShelfHeightDp(clamped) }
+    }
+
+    fun setRecentTabsHeightDp(heightDp: Float) {
+        val clamped = heightDp.coerceIn(48f, 240f)
+        _uiState.update { it.copy(recentTabsHeightDp = clamped) }
+        viewModelScope.launch { preferences.setRecentTabsHeightDp(clamped) }
     }
 
     fun setDragAndDropEnabled(enabled: Boolean) {
@@ -990,7 +1006,6 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                 selectedPaths = emptySet(),
             )
         }
-        showFeedback("$verb $label — browse to destination folder and tap Paste Here")
     }
 
     fun clearClipboard() {
