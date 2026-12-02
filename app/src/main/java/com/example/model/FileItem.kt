@@ -136,8 +136,13 @@ data class StorageDrive(
     val totalBytes: Long = 0L,
     val freeBytes: Long = 0L,
     val stateLabel: String = "Mounted",
+    val safTreeUri: String? = null,
+    val volumeUuid: String? = null,
 ) {
     val usedBytes: Long get() = (totalBytes - freeBytes).coerceAtLeast(0L)
+    val isSafDrive: Boolean get() = !safTreeUri.isNullOrBlank()
+    val isDirectlyAccessible: Boolean get() = !rootPath.isNullOrBlank() || isSafDrive
+    val needsSafGrant: Boolean get() = isRemovable && isMounted && rootPath.isNullOrBlank() && safTreeUri.isNullOrBlank()
 }
 
 data class FileItem(
@@ -150,7 +155,10 @@ data class FileItem(
     val type: FileType,
     val childCount: Int = 0,
     val isStarred: Boolean = false,
+    val safTreeUri: String? = null,
+    val safDocumentId: String? = null,
 ) {
+    val isSafUri: Boolean get() = path.startsWith("content://")
     val file: File get() = File(path)
     val extension: String
         get() = if (isDirectory) "" else name.substringAfterLast('.', "").lowercase(Locale.ROOT)

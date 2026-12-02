@@ -8,6 +8,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.ArchiveManager
 import com.example.data.FileRepository
+import com.example.data.SafUsbRepository
 import com.example.data.UserPrefsState
 import com.example.data.WorkspacePreferences
 import com.example.model.AppTab
@@ -78,6 +79,7 @@ data class FileManagerUiState(
     val activeConflict: TransferConflict? = null,
     val viewingFile: FileItem? = null,
     val viewerSiblingImages: List<FileItem> = emptyList(),
+    val pendingSafGrantDrive: StorageDrive? = null,
     val isLoading: Boolean = true,
     val feedback: SnackFeedback? = null,
 ) {
@@ -91,6 +93,7 @@ data class FileManagerUiState(
 class FileManagerViewModel(application: Application) : AndroidViewModel(application) {
 
     val repository = FileRepository(application)
+    val safUsb = SafUsbRepository(application)
     private val preferences = WorkspacePreferences(application)
 
     private var latestPrefs = UserPrefsState()
@@ -99,6 +102,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     private var usbPollJob: Job? = null
     private var transferJob: Job? = null
     private var conflictDeferred: CompletableDeferred<ConflictResolution>? = null
+    private var viewingSafOrigin: Pair<String, String>? = null // (localCachePath, safDocUri)
     private var hasInitializedOnce = false
 
     private val _uiState = MutableStateFlow(
@@ -141,13 +145,54 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun activeRootPath(): String {
-        val driveRoot = _uiState.value.activeDrive?.rootPath
+        val drive = _uiState.value.activeDrive
+        if (drive?.isSafDrive == true && !drive.safTreeUri.isNullOrBlank()) {
+            return safUsb.rootDocUriString(Uri.parse(drive.safTreeUri))
+        }
+        val driveRoot = drive?.rootPath
         if (!driveRoot.isNullOrBlank()) return driveRoot
         return runCatching { repository.internalStorageRoot.canonicalPath }
             .getOrDefault(repository.internalStorageRoot.absolutePath)
     }
 
-    private fun activeRootFile(): File = File(activeRootPath())
+    private fun activeRootFile(): File = File(
+        _uiState.value.activeDrive?.rootPath ?: repository.internalStorageRoot.absolutePath
+    )
+
+    fun dismissSafGrantPrompt() {
+        _uiState.update { it.copy(pendingSafGrantDrive = null) }
+    }
+
+    fun onSafUsbPermissionGranted(drive: StorageDrive?, treeUri: Uri) {
+        val resolver = getApplication<Application>().contentResolver
+        val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+        runCatching { resolver.takePersistableUriPermission(treeUri, flags) }
+        repository.usbStorageManager.logEvent("SAF USB unlocked: $treeUri")
+
+        val drives = repository.listStorageDrives()
+        val matched = drives.firstOrNull {
+            it.isSafDrive && it.safTreeUri.equals(treeUri.toString(), ignoreCase = true)
+        } ?: drives.firstOrNull {
+            drive != null && it.id == drive.id && it.isDirectlyAccessible
+        } ?: drives.firstOrNull {
+            it.isRemovable && it.isDirectlyAccessible
+        } ?: StorageDrive(
+            id = drive?.id ?: "saf_${treeUri.hashCode()}",
+            label = drive?.label ?: "USB Drive",
+            rootPath = null,
+            isInternal = false,
+            isRemovable = true,
+            isMounted = true,
+            stateLabel = "Mounted",
+            safTreeUri = treeUri.toString(),
+            volumeUuid = drive?.volumeUuid,
+        )
+
+        val updatedDrives = if (drives.any { it.id == matched.id }) drives else drives + matched
+        _uiState.update { it.copy(pendingSafGrantDrive = null) }
+        openMountedDrive(matched, updatedDrives)
+        showFeedback("Unlocked \"${matched.label}\" inside Folio")
+    }
 
     fun onCheckAllFilesPermission() {
         val granted = repository.hasAllFilesAccess()
@@ -179,7 +224,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     fun refreshDrives(notify: Boolean = false) {
         val drives = repository.listStorageDrives()
         val currentActiveId = _uiState.value.activeDriveId
-        val activeStillMounted = drives.any { it.id == currentActiveId && it.isMounted && !it.rootPath.isNullOrBlank() }
+        val activeStillMounted = drives.any { it.id == currentActiveId && it.isMounted && it.isDirectlyAccessible }
 
         if (!activeStillMounted) {
             val fallback = drives.firstOrNull()
@@ -254,10 +299,15 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     fun onExternalUsbAttachIntent() {
         repository.usbStorageManager.logEvent("Intent: USB_DEVICE_ATTACHED")
         val drives = repository.listStorageDrives()
-        val mountedUsb = drives.firstOrNull { it.isRemovable && it.isMounted && !it.rootPath.isNullOrBlank() }
+        val mountedUsb = drives.firstOrNull { it.isRemovable && it.isMounted && it.isDirectlyAccessible }
         if (mountedUsb != null) {
             openMountedDrive(mountedUsb, drives)
             showFeedback("Opened ${mountedUsb.label}")
+            return
+        }
+        val needsUnlock = drives.firstOrNull { it.needsSafGrant }
+        if (needsUnlock != null) {
+            _uiState.update { it.copy(currentTab = AppTab.FILES, drives = drives, pendingSafGrantDrive = needsUnlock) }
             return
         }
         _uiState.update { it.copy(currentTab = AppTab.FILES, drives = drives) }
@@ -267,10 +317,15 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
             repeat(6) {
                 delay(750L)
                 val latest = repository.listStorageDrives()
-                val ready = latest.firstOrNull { it.isRemovable && it.isMounted && !it.rootPath.isNullOrBlank() }
+                val ready = latest.firstOrNull { it.isRemovable && it.isMounted && it.isDirectlyAccessible }
                 if (ready != null) {
                     openMountedDrive(ready, latest)
                     showFeedback("Opened ${ready.label}")
+                    return@launch
+                }
+                val grantable = latest.firstOrNull { it.needsSafGrant }
+                if (grantable != null) {
+                    _uiState.update { it.copy(drives = latest, pendingSafGrantDrive = grantable) }
                     return@launch
                 }
                 _uiState.update { it.copy(drives = latest) }
@@ -303,59 +358,99 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
 
         val latestDrives = repository.listStorageDrives()
         val matched = latestDrives.firstOrNull { drive ->
-            drive.isMounted && !drive.rootPath.isNullOrBlank() && (
+            drive.isMounted && drive.isDirectlyAccessible && (
                 drive.id.equals(hintPathOrUuid, ignoreCase = true) ||
-                    File(drive.rootPath).name.equals(hintPathOrUuid, ignoreCase = true) ||
-                    drive.rootPath.equals(hintPathOrUuid, ignoreCase = true)
+                    drive.volumeUuid.equals(hintPathOrUuid, ignoreCase = true) ||
+                    (drive.rootPath != null && (
+                        File(drive.rootPath).name.equals(hintPathOrUuid, ignoreCase = true) ||
+                            drive.rootPath.equals(hintPathOrUuid, ignoreCase = true)
+                        ))
                 )
-        } ?: latestDrives.firstOrNull { it.isRemovable && it.isMounted && !it.rootPath.isNullOrBlank() }
+        } ?: latestDrives.firstOrNull { it.isRemovable && it.isMounted && it.isDirectlyAccessible }
 
         if (matched != null) {
             openMountedDrive(matched, latestDrives)
             showFeedback("Opened ${matched.label}")
         } else {
-            onExternalUsbAttachIntent()
+            val unlockCandidate = latestDrives.firstOrNull { it.needsSafGrant }
+            if (unlockCandidate != null) {
+                _uiState.update { it.copy(currentTab = AppTab.FILES, drives = latestDrives, pendingSafGrantDrive = unlockCandidate) }
+            } else {
+                onExternalUsbAttachIntent()
+            }
         }
     }
 
     fun selectDrive(drive: StorageDrive) {
-        repository.usbStorageManager.logEvent("selectDrive: id=${drive.id} label=${drive.label} mounted=${drive.isMounted} path=${drive.rootPath}")
+        repository.usbStorageManager.logEvent("selectDrive: id=${drive.id} label=${drive.label} mounted=${drive.isMounted} path=${drive.rootPath} saf=${drive.safTreeUri}")
         val latestDrives = repository.listStorageDrives()
-        val resolved = latestDrives.firstOrNull { it.id == drive.id && it.isMounted && !it.rootPath.isNullOrBlank() }
+        val resolved = latestDrives.firstOrNull { it.id == drive.id && it.isMounted && it.isDirectlyAccessible }
             ?: latestDrives.firstOrNull { !drive.rootPath.isNullOrBlank() && it.rootPath == drive.rootPath && it.isMounted }
             ?: if (drive.isRemovable) {
-                latestDrives.firstOrNull { it.isRemovable && it.isMounted && !it.rootPath.isNullOrBlank() }
+                latestDrives.firstOrNull { it.isRemovable && it.isMounted && it.isDirectlyAccessible }
             } else {
                 latestDrives.firstOrNull { it.isInternal }
             }
             ?: latestDrives.firstOrNull { it.id == drive.id }
             ?: drive
 
-        val path = resolved.rootPath
-        if (!resolved.isMounted || path.isNullOrBlank()) {
-            _uiState.update { it.copy(drives = latestDrives) }
-            showFeedback("Mounting ${resolved.label}…")
-            usbPollJob?.cancel()
-            usbPollJob = viewModelScope.launch {
-                repeat(4) {
-                    delay(800L)
-                    val refreshed = repository.listStorageDrives()
-                    val ready = refreshed.firstOrNull { it.id == resolved.id && it.isMounted && !it.rootPath.isNullOrBlank() }
-                        ?: refreshed.firstOrNull { it.isRemovable && it.isMounted && !it.rootPath.isNullOrBlank() }
-                    if (ready != null && !ready.rootPath.isNullOrBlank()) {
-                        openMountedDrive(ready, refreshed)
-                        return@launch
-                    }
-                    _uiState.update { it.copy(drives = refreshed) }
-                }
-                showFeedback("${resolved.label} is not mounted yet — check the USB connection or tap Refresh")
-            }
+        if (resolved.isDirectlyAccessible) {
+            openMountedDrive(resolved, latestDrives)
             return
         }
-        openMountedDrive(resolved, latestDrives)
+
+        if (resolved.needsSafGrant) {
+            repository.usbStorageManager.logEvent("Prompting one-time SAF unlock for ${resolved.label} (uuid=${resolved.volumeUuid})")
+            _uiState.update { it.copy(drives = latestDrives, pendingSafGrantDrive = resolved) }
+            return
+        }
+
+        _uiState.update { it.copy(drives = latestDrives) }
+        showFeedback("Mounting ${resolved.label}…")
+        usbPollJob?.cancel()
+        usbPollJob = viewModelScope.launch {
+            repeat(4) {
+                delay(800L)
+                val refreshed = repository.listStorageDrives()
+                val ready = refreshed.firstOrNull { it.id == resolved.id && it.isMounted && it.isDirectlyAccessible }
+                    ?: refreshed.firstOrNull { it.isRemovable && it.isMounted && it.isDirectlyAccessible }
+                if (ready != null) {
+                    openMountedDrive(ready, refreshed)
+                    return@launch
+                }
+                val grantable = refreshed.firstOrNull { it.needsSafGrant }
+                if (grantable != null) {
+                    _uiState.update { it.copy(drives = refreshed, pendingSafGrantDrive = grantable) }
+                    return@launch
+                }
+                _uiState.update { it.copy(drives = refreshed) }
+            }
+            showFeedback("${resolved.label} is not mounted yet — check the USB connection or tap Refresh")
+        }
     }
 
     private fun openMountedDrive(drive: StorageDrive, latestDrives: List<StorageDrive>) {
+        if (drive.isSafDrive && !drive.safTreeUri.isNullOrBlank()) {
+            val treeUri = Uri.parse(drive.safTreeUri)
+            val rootDocUri = safUsb.rootDocUriString(treeUri)
+            _uiState.update {
+                it.copy(
+                    currentTab = AppTab.FILES,
+                    drives = latestDrives,
+                    activeDriveId = drive.id,
+                    currentDirPath = rootDocUri,
+                    canNavigateUp = false,
+                    breadcrumbs = safUsb.buildBreadcrumbs(treeUri, rootDocUri, drive.label),
+                    selectedPaths = emptySet(),
+                    isSearchActive = false,
+                    searchQuery = "",
+                    isLoading = true,
+                )
+            }
+            refreshAll()
+            return
+        }
+
         val path = drive.rootPath ?: return
         val root = File(path)
         _uiState.update {
@@ -377,30 +472,24 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
 
     fun quickFormatUsbDrive(drive: StorageDrive) {
         viewModelScope.launch {
-            repository.quickFormatUsbDrive(drive)
-                .onSuccess { deletedCount ->
-                    val drives = repository.listStorageDrives()
-                    val refreshedDrive = drives.firstOrNull { it.id == drive.id }
-                    if (_uiState.value.activeDriveId == drive.id && refreshedDrive?.rootPath != null) {
-                        val root = File(refreshedDrive.rootPath)
-                        _uiState.update {
-                            it.copy(
-                                drives = drives,
-                                currentDirPath = root.absolutePath,
-                                canNavigateUp = false,
-                                breadcrumbs = repository.buildBreadcrumbs(root, root, refreshedDrive.label),
-                                selectedPaths = emptySet(),
-                            )
-                        }
-                    } else {
-                        _uiState.update { it.copy(drives = drives) }
-                    }
-                    showFeedback("Formatted \"${drive.label}\" ($deletedCount item(s) erased)")
-                    refreshAll()
+            val result = if (drive.isSafDrive && !drive.safTreeUri.isNullOrBlank()) {
+                safUsb.quickFormatDrive(Uri.parse(drive.safTreeUri))
+            } else {
+                repository.quickFormatUsbDrive(drive)
+            }
+            result.onSuccess { deletedCount ->
+                val drives = repository.listStorageDrives()
+                val refreshedDrive = drives.firstOrNull { it.id == drive.id }
+                if (_uiState.value.activeDriveId == drive.id && refreshedDrive != null && refreshedDrive.isDirectlyAccessible) {
+                    openMountedDrive(refreshedDrive, drives)
+                } else {
+                    _uiState.update { it.copy(drives = drives) }
                 }
-                .onFailure { err ->
-                    showFeedback(err.message ?: "Could not format ${drive.label}")
-                }
+                showFeedback("Formatted \"${drive.label}\" ($deletedCount item(s) erased)")
+                refreshAll()
+            }.onFailure { err ->
+                showFeedback(err.message ?: "Could not format ${drive.label}")
+            }
         }
     }
 
@@ -417,6 +506,33 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun navigateToDirectory(path: String) {
+        if (path.startsWith("content://")) {
+            val drives = _uiState.value.drives.ifEmpty { repository.listStorageDrives() }
+            val matchingDrive = drives.firstOrNull { it.id == _uiState.value.activeDriveId && it.isSafDrive }
+                ?: drives.firstOrNull { drive ->
+                    drive.isSafDrive && !drive.volumeUuid.isNullOrBlank() &&
+                        path.contains(drive.volumeUuid, ignoreCase = true)
+                }
+                ?: drives.firstOrNull { it.isSafDrive }
+                ?: return
+            val treeUri = Uri.parse(matchingDrive.safTreeUri!!)
+            val rootUriStr = safUsb.rootDocUriString(treeUri)
+            _uiState.update {
+                it.copy(
+                    currentTab = AppTab.FILES,
+                    activeDriveId = matchingDrive.id,
+                    currentDirPath = path,
+                    canNavigateUp = path != rootUriStr,
+                    breadcrumbs = safUsb.buildBreadcrumbs(treeUri, path, matchingDrive.label),
+                    selectedPaths = emptySet(),
+                    isSearchActive = false,
+                    searchQuery = "",
+                )
+            }
+            refreshAll()
+            return
+        }
+
         val dir = File(path)
         if (!dir.exists() || !dir.isDirectory || !repository.isInsideAllowedStorage(dir)) return
         val canonicalDir = runCatching { dir.canonicalPath }.getOrDefault(dir.absolutePath)
@@ -447,8 +563,15 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun navigateUp(): Boolean {
+        val currentPath = _uiState.value.currentDirPath
+        if (currentPath.startsWith("content://")) {
+            val safTree = _uiState.value.activeDrive?.safTreeUri ?: return false
+            val parent = safUsb.parentDocUriString(Uri.parse(safTree), currentPath) ?: return false
+            navigateToDirectory(parent)
+            return true
+        }
         val rootPath = activeRootPath()
-        val current = File(_uiState.value.currentDirPath)
+        val current = File(currentPath)
         val currentCanonical = runCatching { current.canonicalPath }.getOrDefault(current.absolutePath)
         if (currentCanonical == rootPath) return false
         val parent = current.parentFile ?: activeRootFile()
@@ -462,6 +585,31 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
             return
         }
 
+        if (item.isSafUri) {
+            viewModelScope.launch {
+                showFeedback("Opening \"${item.name}\" from USB…")
+                safUsb.materializeToCache(item)
+                    .onSuccess { cachedFile ->
+                        val localPreviewItem = item.copy(
+                            path = cachedFile.absolutePath,
+                            sizeBytes = cachedFile.length(),
+                        )
+                        viewingSafOrigin = cachedFile.absolutePath to item.path
+                        _uiState.update {
+                            it.copy(
+                                viewingFile = localPreviewItem,
+                                viewerSiblingImages = if (item.type == FileType.IMAGE) listOf(localPreviewItem) else emptyList(),
+                            )
+                        }
+                    }
+                    .onFailure { err ->
+                        showFeedback(err.message ?: "Could not open \"${item.name}\" from USB")
+                    }
+            }
+            return
+        }
+
+        viewingSafOrigin = null
         // Open viewer IMMEDIATELY on single tap — no async delay, cannot be clobbered by DataStore refresh!
         val immediateSiblings = if (item.type == FileType.IMAGE) {
             val fromCurrentList = _uiState.value.items.filter { it.type == FileType.IMAGE }
@@ -641,9 +789,34 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         viewModelScope.launch { preferences.setShowQuickShelf(next) }
     }
 
+    fun onViewerFileModified() {
+        val origin = viewingSafOrigin
+        if (origin != null) {
+            val (localCachePath, safDocUri) = origin
+            viewModelScope.launch {
+                safUsb.writeLocalFileBackToSaf(File(localCachePath), safDocUri)
+                    .onFailure { err -> showFeedback(err.message ?: "Could not save edits back to USB") }
+                refreshAll()
+            }
+        } else {
+            refreshAll()
+        }
+    }
+
     fun createFolder(name: String) {
         viewModelScope.launch {
-            val dir = File(_uiState.value.currentDirPath)
+            val currentPath = _uiState.value.currentDirPath
+            val safTree = _uiState.value.activeDrive?.safTreeUri
+            if (currentPath.startsWith("content://") && !safTree.isNullOrBlank()) {
+                safUsb.createFolder(Uri.parse(safTree), currentPath, name)
+                    .onSuccess { createdName ->
+                        showFeedback("Created folder \"$createdName\"")
+                        refreshAll()
+                    }
+                    .onFailure { err -> showFeedback(err.message ?: "Could not create folder") }
+                return@launch
+            }
+            val dir = File(currentPath)
             repository.createFolder(dir, name)
                 .onSuccess { created ->
                     showFeedback("Created folder \"${created.name}\"")
@@ -655,7 +828,18 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
 
     fun createTextFile(name: String, content: String) {
         viewModelScope.launch {
-            val dir = File(_uiState.value.currentDirPath)
+            val currentPath = _uiState.value.currentDirPath
+            val safTree = _uiState.value.activeDrive?.safTreeUri
+            if (currentPath.startsWith("content://") && !safTree.isNullOrBlank()) {
+                safUsb.createTextFile(Uri.parse(safTree), currentPath, name, content)
+                    .onSuccess { createdName ->
+                        showFeedback("Created \"$createdName\"")
+                        refreshAll()
+                    }
+                    .onFailure { err -> showFeedback(err.message ?: "Could not create file") }
+                return@launch
+            }
+            val dir = File(currentPath)
             repository.createTextFile(dir, name, content)
                 .onSuccess { created ->
                     showFeedback("Created \"${created.name}\"")
@@ -667,6 +851,15 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
 
     fun renameItem(item: FileItem, newName: String) {
         viewModelScope.launch {
+            if (item.isSafUri) {
+                safUsb.renameItem(item.path, newName)
+                    .onSuccess {
+                        showFeedback("Renamed to \"$newName\"")
+                        refreshAll()
+                    }
+                    .onFailure { err -> showFeedback(err.message ?: "Rename failed") }
+                return@launch
+            }
             repository.renameFile(item.file, newName)
                 .onSuccess { pair ->
                     preferences.remapPaths(listOf(pair))
@@ -745,23 +938,58 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
 
         _uiState.update { it.copy(selectedPaths = emptySet()) }
         transferJob = viewModelScope.launch {
-            val targetDir = File(targetFolderPath)
-            val result = repository.transferFiles(
-                files = items.map { it.file },
-                targetDir = targetDir,
-                isMove = isMove,
-                operationLabel = operationLabel,
-                destinationName = targetFolderName,
-                onProgress = { progress ->
-                    _uiState.update { it.copy(transferProgress = progress) }
-                },
-                onConflict = { conflict ->
-                    val deferred = CompletableDeferred<ConflictResolution>()
-                    conflictDeferred = deferred
-                    _uiState.update { it.copy(activeConflict = conflict) }
-                    deferred.await()
-                },
-            )
+            val targetIsSaf = targetFolderPath.startsWith("content://")
+            val anySourceIsSaf = items.any { it.isSafUri }
+
+            val result = if (targetIsSaf || anySourceIsSaf) {
+                val targetSafTree = if (targetIsSaf) {
+                    val drives = _uiState.value.drives.ifEmpty { repository.listStorageDrives() }
+                    val matched = drives.firstOrNull { it.id == _uiState.value.activeDriveId && it.isSafDrive }
+                        ?: drives.firstOrNull { d ->
+                            d.isSafDrive && !d.volumeUuid.isNullOrBlank() &&
+                                targetFolderPath.contains(d.volumeUuid, ignoreCase = true)
+                        }
+                        ?: drives.firstOrNull { it.isSafDrive }
+                    matched?.safTreeUri?.let { Uri.parse(it) }
+                } else {
+                    null
+                }
+                safUsb.transferCrossStorage(
+                    sources = items,
+                    targetDirPath = targetFolderPath,
+                    targetSafTreeUri = targetSafTree,
+                    isMove = isMove,
+                    operationLabel = operationLabel,
+                    destinationName = targetFolderName,
+                    onProgress = { progress ->
+                        _uiState.update { it.copy(transferProgress = progress) }
+                    },
+                    onConflict = { conflict ->
+                        val deferred = CompletableDeferred<ConflictResolution>()
+                        conflictDeferred = deferred
+                        _uiState.update { it.copy(activeConflict = conflict) }
+                        deferred.await()
+                    },
+                )
+            } else {
+                val targetDir = File(targetFolderPath)
+                repository.transferFiles(
+                    files = items.map { it.file },
+                    targetDir = targetDir,
+                    isMove = isMove,
+                    operationLabel = operationLabel,
+                    destinationName = targetFolderName,
+                    onProgress = { progress ->
+                        _uiState.update { it.copy(transferProgress = progress) }
+                    },
+                    onConflict = { conflict ->
+                        val deferred = CompletableDeferred<ConflictResolution>()
+                        conflictDeferred = deferred
+                        _uiState.update { it.copy(activeConflict = conflict) }
+                        deferred.await()
+                    },
+                )
+            }
 
             _uiState.update { state ->
                 state.copy(
@@ -941,9 +1169,21 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun moveItemsToParent(items: List<FileItem>) {
-        val rootPath = activeRootPath()
+        val currentPath = _uiState.value.currentDirPath
         val rootLabel = _uiState.value.activeRootLabel
-        val current = File(_uiState.value.currentDirPath)
+        if (currentPath.startsWith("content://")) {
+            val safTree = _uiState.value.activeDrive?.safTreeUri ?: return
+            val parent = safUsb.parentDocUriString(Uri.parse(safTree), currentPath)
+            if (parent == null) {
+                showFeedback("Already at $rootLabel")
+                return
+            }
+            val parentName = _uiState.value.breadcrumbs.dropLast(1).lastOrNull()?.name ?: rootLabel
+            moveItemsToFolder(items, parent, parentName)
+            return
+        }
+        val rootPath = activeRootPath()
+        val current = File(currentPath)
         val currentCanonical = runCatching { current.canonicalPath }.getOrDefault(current.absolutePath)
         if (currentCanonical == rootPath) {
             showFeedback("Already at $rootLabel")
@@ -975,8 +1215,20 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
 
     fun moveItemsToTrash(items: List<FileItem>) {
         if (items.isEmpty()) return
+        val safItems = items.filter { it.isSafUri }
+        val localItems = items.filterNot { it.isSafUri }
         viewModelScope.launch {
-            repository.moveToTrash(items.map { it.file })
+            if (safItems.isNotEmpty() && localItems.isEmpty()) {
+                safUsb.deleteItems(safItems)
+                    .onSuccess { deleted ->
+                        _uiState.update { it.copy(selectedPaths = emptySet()) }
+                        showFeedback("Deleted $deleted item(s) from USB drive")
+                        refreshAll()
+                    }
+                    .onFailure { err -> showFeedback(err.message ?: "Could not delete USB items") }
+                return@launch
+            }
+            repository.moveToTrash(localItems.map { it.file })
                 .onSuccess { entries ->
                     if (entries.isNotEmpty()) {
                         val label = if (entries.size == 1) {
@@ -1095,29 +1347,56 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
             val allFilesGranted = repository.hasAllFilesAccess()
             val drives = repository.listStorageDrives()
 
-            val activeDrive = drives.firstOrNull { it.id == snapshot.activeDriveId && it.isMounted && !it.rootPath.isNullOrBlank() }
+            val activeDrive = drives.firstOrNull { it.id == snapshot.activeDriveId && it.isMounted && it.isDirectlyAccessible }
                 ?: drives.firstOrNull()
-            val root = File(activeDrive?.rootPath ?: repository.internalStorageRoot.absolutePath)
-            val rootCanonical = runCatching { root.canonicalPath }.getOrDefault(root.absolutePath)
             val rootLabel = activeDrive?.label ?: "Internal Storage"
 
-            val currentDir = File(snapshot.currentDirPath)
-                .takeIf { allFilesGranted && it.exists() && it.isDirectory && repository.isInsideRoot(it, root) }
-                ?: root
-            val currentCanonical = runCatching { currentDir.canonicalPath }.getOrDefault(currentDir.absolutePath)
+            val resolvedCurrentPath: String
+            val resolvedCanNavigateUp: Boolean
+            val resolvedBreadcrumbs: List<BreadcrumbSegment>
+            val dirItems: List<FileItem>
+            val topFolders: List<FileItem>
 
-            val dirItems = if (!allFilesGranted) {
-                emptyList()
-            } else if (snapshot.isSearchActive && snapshot.searchQuery.isNotBlank()) {
-                repository.searchDirectory(root, snapshot.searchQuery, starred, sort)
+            if (activeDrive?.isSafDrive == true && !activeDrive.safTreeUri.isNullOrBlank()) {
+                val treeUri = Uri.parse(activeDrive.safTreeUri)
+                val rootUriStr = safUsb.rootDocUriString(treeUri)
+                val currentUriStr = if (snapshot.currentDirPath.startsWith("content://")) {
+                    snapshot.currentDirPath
+                } else {
+                    rootUriStr
+                }
+                resolvedCurrentPath = currentUriStr
+                resolvedCanNavigateUp = currentUriStr != rootUriStr
+                resolvedBreadcrumbs = safUsb.buildBreadcrumbs(treeUri, currentUriStr, rootLabel)
+                dirItems = if (snapshot.isSearchActive && snapshot.searchQuery.isNotBlank()) {
+                    safUsb.searchDirectory(treeUri, snapshot.searchQuery, starred, sort)
+                } else {
+                    safUsb.listDirectory(treeUri, currentUriStr, starred, sort)
+                }
+                topFolders = safUsb.listTopFolders(treeUri, starred)
             } else {
-                repository.listDirectory(currentDir, root, starred, sort)
-            }
+                val root = File(activeDrive?.rootPath ?: repository.internalStorageRoot.absolutePath)
+                val rootCanonical = runCatching { root.canonicalPath }.getOrDefault(root.absolutePath)
+                val currentDir = File(snapshot.currentDirPath)
+                    .takeIf { allFilesGranted && !snapshot.currentDirPath.startsWith("content://") && it.exists() && it.isDirectory && repository.isInsideRoot(it, root) }
+                    ?: root
+                val currentCanonical = runCatching { currentDir.canonicalPath }.getOrDefault(currentDir.absolutePath)
 
-            val topFolders = if (allFilesGranted) {
-                repository.listTopFolders(root, starred)
-            } else {
-                emptyList()
+                resolvedCurrentPath = currentCanonical
+                resolvedCanNavigateUp = allFilesGranted && currentCanonical != rootCanonical
+                resolvedBreadcrumbs = repository.buildBreadcrumbs(currentDir, root, rootLabel)
+                dirItems = if (!allFilesGranted) {
+                    emptyList()
+                } else if (snapshot.isSearchActive && snapshot.searchQuery.isNotBlank()) {
+                    repository.searchDirectory(root, snapshot.searchQuery, starred, sort)
+                } else {
+                    repository.listDirectory(currentDir, root, starred, sort)
+                }
+                topFolders = if (allFilesGranted) {
+                    repository.listTopFolders(root, starred)
+                } else {
+                    emptyList()
+                }
             }
 
             val recentSourceFiles = if (allFilesGranted) {
@@ -1158,9 +1437,9 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                     hasAllFilesAccess = allFilesGranted,
                     drives = drives,
                     activeDriveId = activeDrive?.id ?: current.activeDriveId,
-                    currentDirPath = currentCanonical,
-                    canNavigateUp = allFilesGranted && currentCanonical != rootCanonical,
-                    breadcrumbs = repository.buildBreadcrumbs(currentDir, root, rootLabel),
+                    currentDirPath = resolvedCurrentPath,
+                    canNavigateUp = resolvedCanNavigateUp,
+                    breadcrumbs = resolvedBreadcrumbs,
                     items = dirItems,
                     allFolders = topFolders,
                     recentFiles = recentOrdered,

@@ -115,7 +115,7 @@ fun DriveSelectorBar(
                         )
                         val subtext = when {
                             drive.totalBytes > 0L -> "${formatFileSize(drive.freeBytes)} free"
-                            !drive.isMounted -> drive.stateLabel
+                            drive.needsSafGrant || !drive.isMounted -> drive.stateLabel
                             else -> null
                         }
                         if (subtext != null) {

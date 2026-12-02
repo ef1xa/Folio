@@ -669,10 +669,10 @@ fun StorageAndTrashTab(
                                         Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
                                         Spacer(modifier = Modifier.width(6.dp))
                                         Text(
-                                            text = if (drive.isMounted && !drive.rootPath.isNullOrBlank()) {
-                                                stringResource(R.string.action_open_drive)
-                                            } else {
-                                                stringResource(R.string.action_mount_drive)
+                                            text = when {
+                                                drive.isMounted && drive.isDirectlyAccessible -> stringResource(R.string.action_open_drive)
+                                                drive.needsSafGrant -> "Unlock & Open Drive"
+                                                else -> stringResource(R.string.action_mount_drive)
                                             }
                                         )
                                     }

@@ -54,7 +54,10 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material.icons.rounded.Usb
 import androidx.compose.material.icons.rounded.ViewCarousel
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -74,6 +77,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -220,6 +224,20 @@ fun FolioApp(
     val allFilesAccessLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult(),
         onResult = { viewModel.onCheckAllFilesPermission() },
+    )
+
+    // One-time Android Storage Access Framework volume unlock launcher for SELinux-restricted /mnt/media_rw USB drives
+    var launchingSafDrive by remember { mutableStateOf<StorageDrive?>(null) }
+    val safUsbTreeLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult(),
+        onResult = { result ->
+            val targetDrive = launchingSafDrive
+            launchingSafDrive = null
+            val treeUri = result.data?.data
+            if (treeUri != null) {
+                viewModel.onSafUsbPermissionGranted(targetDrive, treeUri)
+            }
+        },
     )
 
     // Automatically re-check permission & drives whenever the user returns from Android Settings
@@ -768,7 +786,7 @@ fun FolioApp(
                         onShare = ::shareFile,
                         onExport = ::exportFile,
                         onDelete = { viewModel.moveItemsToTrash(listOf(it)) },
-                        onFileModified = viewModel::refreshAll,
+                        onFileModified = viewModel::onViewerFileModified,
                     )
                 }
             }
@@ -875,6 +893,46 @@ fun FolioApp(
                     FileTransferOperation.MOVE -> viewModel.moveItemsToFolder(req.items, path, name)
                     FileTransferOperation.COPY -> viewModel.copyItemsToFolder(req.items, path, name)
                     FileTransferOperation.CUT -> viewModel.cutItemsToFolder(req.items, path, name)
+                }
+            },
+        )
+    }
+
+    state.pendingSafGrantDrive?.let { usbDrive ->
+        AlertDialog(
+            onDismissRequest = viewModel::dismissSafGrantPrompt,
+            icon = {
+                Icon(
+                    imageVector = Icons.Rounded.Usb,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.tertiary,
+                )
+            },
+            title = { Text("Unlock \"${usbDrive.label}\" in Folio") },
+            text = {
+                Text(
+                    text = "Android restricts direct access to this USB drive's exFAT mount point. " +
+                        "Tap Continue, then tap \"Use this folder\" → \"Allow\" at the bottom of the permission screen. " +
+                        "You will return directly into Folio with full read, write, cut, copy, and paste access.",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        launchingSafDrive = usbDrive
+                        viewModel.dismissSafGrantPrompt()
+                        val intent = viewModel.repository.usbStorageManager.buildOpenVolumeTreeIntent(usbDrive.volumeUuid)
+                        runCatching { safUsbTreeLauncher.launch(intent) }
+                    },
+                    modifier = Modifier.testTag("confirm_unlock_usb_saf"),
+                ) {
+                    Text("Continue")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = viewModel::dismissSafGrantPrompt) {
+                    Text(stringResource(R.string.action_cancel))
                 }
             },
         )

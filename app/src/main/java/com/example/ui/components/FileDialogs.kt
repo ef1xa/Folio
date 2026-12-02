@@ -514,7 +514,7 @@ fun FormatUsbDriveDialog(
                         Text(stringResource(R.string.action_system_format))
                     }
 
-                    if (drive.isMounted && !drive.rootPath.isNullOrBlank()) {
+                    if (drive.isMounted && drive.isDirectlyAccessible) {
                         OutlinedButton(
                             onClick = { confirmQuickErase = true },
                             colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
@@ -755,7 +755,18 @@ fun TransferToFolderDialog(
         }
     }
     val otherMountedDrives = remember(drives, activeRootPath) {
-        drives.filter { it.isMounted && !it.rootPath.isNullOrBlank() && it.rootPath != activeRootPath }
+        drives.filter { drive ->
+            val dest = drive.rootPath ?: drive.safTreeUri?.let { tree ->
+                runCatching {
+                    val uri = android.net.Uri.parse(tree)
+                    android.provider.DocumentsContract.buildDocumentUriUsingTree(
+                        uri,
+                        android.provider.DocumentsContract.getTreeDocumentId(uri),
+                    ).toString()
+                }.getOrNull()
+            }
+            drive.isMounted && !dest.isNullOrBlank() && dest != activeRootPath
+        }
     }
 
     AlertDialog(
@@ -825,8 +836,17 @@ fun TransferToFolderDialog(
                                 )
                             },
                             modifier = Modifier.clickable {
-                                onSelectDestination(drive.rootPath!!, drive.label)
-                                onDismiss()
+                                val dest = drive.rootPath ?: drive.safTreeUri?.let { tree ->
+                                    val uri = android.net.Uri.parse(tree)
+                                    android.provider.DocumentsContract.buildDocumentUriUsingTree(
+                                        uri,
+                                        android.provider.DocumentsContract.getTreeDocumentId(uri),
+                                    ).toString()
+                                }
+                                if (!dest.isNullOrBlank()) {
+                                    onSelectDestination(dest, drive.label)
+                                    onDismiss()
+                                }
                             },
                         )
                     }

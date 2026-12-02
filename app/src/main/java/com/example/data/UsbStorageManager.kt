@@ -9,6 +9,7 @@ import android.os.Environment
 import android.os.StatFs
 import android.os.storage.StorageManager
 import android.os.storage.StorageVolume
+import android.provider.DocumentsContract
 import android.provider.Settings
 import com.example.model.StorageDrive
 import java.io.File
@@ -19,6 +20,7 @@ import java.util.concurrent.CopyOnWriteArraySet
 
 class UsbStorageManager(private val context: Context) {
 
+    private val safUsbRepository = SafUsbRepository(context)
     private val observedMountPaths = CopyOnWriteArraySet<String>()
     private val eventLog = ArrayDeque<String>()
 
@@ -116,32 +118,46 @@ class UsbStorageManager(private val context: Context) {
                 seenVolumeNames.add(volNameKey)
             }
 
-            val dirAccessible = isListableDirectory(resolvedDir) ||
-                (isStateMounted && resolvedDir != null && resolvedDir.exists())
-            val mounted = (isStateMounted || canonical in externalRootsByPath) && dirAccessible && canonical != null
+            val dirAccessible = isListableDirectory(resolvedDir)
+            val posixMounted = (isStateMounted || canonical in externalRootsByPath) && dirAccessible && canonical != null
+            val persistedSafUri = if (!posixMounted && isStateMounted) {
+                safUsbRepository.findPersistedTreeUriForUuid(uuid)
+            } else {
+                null
+            }
+            val effectiveMounted = posixMounted || persistedSafUri != null || isStateMounted
 
-            val (total, free) = if (mounted && canonical != null) queryStatFs(canonical) else (0L to 0L)
+            val (total, free) = when {
+                posixMounted && canonical != null -> queryStatFs(canonical)
+                persistedSafUri != null -> safUsbRepository.queryDriveSpace(persistedSafUri)
+                else -> 0L to 0L
+            }
             val description = runCatching { volume.getDescription(context) }.getOrNull()
                 ?.takeIf { it.isNotBlank() }
                 ?: uuid
                 ?: resolvedDir?.name?.takeIf { it.isNotBlank() }
                 ?: "USB Drive"
 
+            val resolvedStateLabel = when {
+                posixMounted -> if (state == Environment.MEDIA_MOUNTED_READ_ONLY) "Read-only" else "Mounted"
+                persistedSafUri != null -> if (state == Environment.MEDIA_MOUNTED_READ_ONLY) "Read-only" else "Mounted"
+                isStateMounted -> "Tap to unlock"
+                else -> formatVolumeState(state)
+            }
+
             removableDrives.add(
                 StorageDrive(
                     id = uuid ?: "vol_${canonical ?: description.lowercase(Locale.ROOT)}",
                     label = description,
-                    rootPath = if (mounted) canonical else null,
+                    rootPath = if (posixMounted) canonical else null,
                     isInternal = false,
                     isRemovable = true,
-                    isMounted = mounted,
+                    isMounted = effectiveMounted,
                     totalBytes = total,
                     freeBytes = free,
-                    stateLabel = if (mounted) {
-                        if (state == Environment.MEDIA_MOUNTED_READ_ONLY) "Read-only" else "Mounted"
-                    } else {
-                        formatVolumeState(state)
-                    },
+                    stateLabel = resolvedStateLabel,
+                    safTreeUri = persistedSafUri?.toString(),
+                    volumeUuid = uuid,
                 )
             )
         }
@@ -167,15 +183,19 @@ class UsbStorageManager(private val context: Context) {
                     totalBytes = total,
                     freeBytes = free,
                     stateLabel = "Mounted",
+                    volumeUuid = folderName,
                 )
             )
         }
 
-        // 4. Deduplicate removable drives: if we have mounted removable volume(s), drop unmounted/pathless
-        //    stub entries so a single physical USB drive NEVER shows up as two tabs.
-        val mountedRemovable = removableDrives.filter { it.isMounted && !it.rootPath.isNullOrBlank() }
-        if (mountedRemovable.isNotEmpty()) {
-            drives.addAll(mountedRemovable)
+        // 4. Deduplicate removable drives: prefer directly accessible (POSIX or SAF-granted) drives first;
+        //    otherwise keep mounted volumes awaiting one-time SAF unlock so a physical USB drive never duplicates.
+        val accessibleRemovable = removableDrives.filter { it.isMounted && it.isDirectlyAccessible }
+        val mountedAnyRemovable = removableDrives.filter { it.isMounted }
+        if (accessibleRemovable.isNotEmpty()) {
+            drives.addAll(accessibleRemovable)
+        } else if (mountedAnyRemovable.isNotEmpty()) {
+            drives.addAll(mountedAnyRemovable.distinctBy { it.id.lowercase(Locale.ROOT) })
         } else if (removableDrives.isNotEmpty()) {
             drives.addAll(removableDrives.distinctBy { it.label.lowercase(Locale.ROOT) })
         } else {
@@ -223,6 +243,47 @@ class UsbStorageManager(private val context: Context) {
     fun buildSystemStorageSettingsIntent(): Intent {
         return Intent(Settings.ACTION_INTERNAL_STORAGE_SETTINGS).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+    }
+
+    /**
+     * Builds Android's official one-time folder-permission intent targeting the exact USB volume
+     * (via StorageVolume.createOpenDocumentTreeIntent on API 29+) so the user simply taps
+     * "Use this folder" -> "Allow" to unlock full read/write access inside Folio.
+     */
+    fun buildOpenVolumeTreeIntent(volumeUuid: String?): Intent {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val sm = context.getSystemService(Context.STORAGE_SERVICE) as? StorageManager
+            val volumes = runCatching { sm?.storageVolumes.orEmpty() }.getOrDefault(emptyList())
+            val targetVol = volumes.firstOrNull { vol ->
+                !vol.isPrimary && !vol.isEmulated &&
+                    !volumeUuid.isNullOrBlank() &&
+                    vol.uuid.equals(volumeUuid, ignoreCase = true)
+            } ?: volumes.firstOrNull { !it.isPrimary && !it.isEmulated && it.state == Environment.MEDIA_MOUNTED }
+
+            if (targetVol != null) {
+                runCatching { targetVol.createOpenDocumentTreeIntent() }.getOrNull()?.let { intent ->
+                    intent.addFlags(
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                            Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+                            Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or
+                            Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
+                    )
+                    return intent
+                }
+            }
+        }
+        return Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+            if (!volumeUuid.isNullOrBlank() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val initial = DocumentsContract.buildRootUri("com.android.externalstorage.documents", volumeUuid)
+                putExtra(DocumentsContract.EXTRA_INITIAL_URI, initial)
+            }
+            addFlags(
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                    Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+                    Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or
+                    Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
+            )
         }
     }
 
@@ -315,7 +376,14 @@ class UsbStorageManager(private val context: Context) {
         appendLine("-- Resolved Folio Drives --")
         val resolved = listStorageDrives()
         resolved.forEach { d ->
-            appendLine("  id=${d.id} label=\"${d.label}\" removable=${d.isRemovable} mounted=${d.isMounted} state=${d.stateLabel} path=${d.rootPath} total=${d.totalBytes}")
+            appendLine("  id=${d.id} label=\"${d.label}\" removable=${d.isRemovable} mounted=${d.isMounted} state=${d.stateLabel} path=${d.rootPath} saf=${d.safTreeUri} total=${d.totalBytes}")
+        }
+        appendLine()
+
+        appendLine("-- Persisted SAF Grants --")
+        val safPerms = runCatching { context.contentResolver.persistedUriPermissions }.getOrDefault(emptyList())
+        if (safPerms.isEmpty()) appendLine("(none)") else safPerms.forEach { p ->
+            appendLine("  ${p.uri} read=${p.isReadPermission} write=${p.isWritePermission}")
         }
         appendLine()
 
