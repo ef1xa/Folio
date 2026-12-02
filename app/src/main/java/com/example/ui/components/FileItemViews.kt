@@ -247,10 +247,14 @@ fun DraggableFileListRow(
 
                 val subtitle = if (item.isDirectory) {
                     if (item.isPhoneStorage) {
-                        "Phone Folder · ${formatTimestamp(item.lastModified)}"
+                        "Mounted Folder · ${formatTimestamp(item.lastModified)}"
                     } else {
                         val countText = if (item.childCount == 1) "1 item" else "${item.childCount} items"
-                        "$countText · ${formatFileSize(item.sizeBytes)}"
+                        if (item.sizeBytes > 0L) {
+                            "$countText · ${formatFileSize(item.sizeBytes)}"
+                        } else {
+                            "$countText · ${formatTimestamp(item.lastModified)}"
+                        }
                     }
                 } else {
                     "${item.type.label.uppercase()} · ${formatFileSize(item.sizeBytes)} · ${formatTimestamp(item.lastModified)}"

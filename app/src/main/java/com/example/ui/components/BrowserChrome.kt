@@ -29,7 +29,9 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.PhoneAndroid
+import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -55,11 +57,15 @@ import com.example.ui.dragdrop.LocalDragDropController
 import com.example.ui.dragdrop.RegisterDropTargetEffect
 import com.example.ui.dragdrop.dropTargetBounds
 import com.example.ui.theme.FolderAmber
+import com.example.viewmodel.StorageSourceMode
 
 @Composable
 fun StorageSourceBar(
+    storageMode: StorageSourceMode,
+    hasAllFilesAccess: Boolean,
     mountedFolders: List<MountedPhoneFolder>,
     activeMountedFolder: MountedPhoneFolder?,
+    onSelectInternalStorage: () -> Unit,
     onSelectWorkspace: () -> Unit,
     onSelectMountedFolder: (MountedPhoneFolder) -> Unit,
     onDisconnectFolder: (MountedPhoneFolder) -> Unit,
@@ -74,8 +80,55 @@ fun StorageSourceBar(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        item(key = "source_internal_storage") {
+            val selected = storageMode == StorageSourceMode.INTERNAL_STORAGE
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = when {
+                    selected -> MaterialTheme.colorScheme.primary
+                    !hasAllFilesAccess -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.75f)
+                    else -> MaterialTheme.colorScheme.surface
+                },
+                border = BorderStroke(
+                    width = 1.dp,
+                    color = if (selected || !hasAllFilesAccess) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                ),
+                modifier = Modifier
+                    .clickable(onClick = onSelectInternalStorage)
+                    .testTag("source_chip_internal_storage"),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(
+                        imageVector = if (hasAllFilesAccess) Icons.Rounded.Storage else Icons.Rounded.LockOpen,
+                        contentDescription = null,
+                        tint = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Text(
+                        text = if (hasAllFilesAccess) {
+                            stringResource(R.string.internal_storage_label)
+                        } else {
+                            "Unlock Internal Storage"
+                        },
+                        style = MaterialTheme.typography.labelLarge,
+                        color = if (selected) {
+                            MaterialTheme.colorScheme.onPrimary
+                        } else if (!hasAllFilesAccess) {
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onSurface
+                        },
+                    )
+                }
+            }
+        }
+
         item(key = "source_workspace") {
-            val selected = activeMountedFolder == null
+            val selected = storageMode == StorageSourceMode.WORKSPACE
             Surface(
                 shape = RoundedCornerShape(12.dp),
                 color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface,

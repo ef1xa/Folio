@@ -2,6 +2,8 @@ package com.example.data
 
 import android.content.Context
 import android.net.Uri
+import android.os.Build
+import android.os.Environment
 import android.provider.OpenableColumns
 import androidx.core.content.FileProvider
 import com.example.model.BreadcrumbSegment
@@ -22,8 +24,18 @@ import java.util.UUID
 class FileRepository(private val context: Context) {
 
     val workspaceRoot: File = File(context.filesDir, "FolioWorkspace").apply { mkdirs() }
+    val internalStorageRoot: File = Environment.getExternalStorageDirectory()
+
     private val trashRoot: File = File(context.filesDir, "FolioTrash").apply { mkdirs() }
     private val trashIndexFile: File = File(context.filesDir, "folio_trash_index.tsv")
+
+    fun hasAllFilesAccess(): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            Environment.isExternalStorageManager()
+        } else {
+            internalStorageRoot.canRead()
+        }
+    }
 
     suspend fun ensureInitialized(): List<String> = withContext(Dispatchers.IO) {
         workspaceRoot.mkdirs()
@@ -31,31 +43,46 @@ class FileRepository(private val context: Context) {
         SampleWorkspaceSeeder.seedIfNeeded(context, workspaceRoot)
     }
 
-    fun relativePathOf(file: File): String {
-        val rootPath = workspaceRoot.canonicalPath
-        val filePath = file.canonicalPath
-        return if (filePath == rootPath) {
-            ""
-        } else {
-            filePath.removePrefix("$rootPath/")
-        }
-    }
-
-    private fun isInsideWorkspace(file: File): Boolean {
-        val rootCanonical = workspaceRoot.canonicalPath
-        val targetCanonical = file.canonicalPath
+    fun isInsideRoot(file: File, root: File): Boolean {
+        val rootCanonical = runCatching { root.canonicalPath }.getOrDefault(root.absolutePath)
+        val targetCanonical = runCatching { file.canonicalPath }.getOrDefault(file.absolutePath)
         return targetCanonical == rootCanonical || targetCanonical.startsWith("$rootCanonical/")
     }
 
-    fun buildBreadcrumbs(currentDir: File): List<BreadcrumbSegment> {
-        val rootPath = workspaceRoot.canonicalPath
-        val safeDir = if (isInsideWorkspace(currentDir)) currentDir.canonicalFile else workspaceRoot.canonicalFile
+    fun isInsideAllowedStorage(file: File): Boolean {
+        return isInsideRoot(file, workspaceRoot) ||
+            (hasAllFilesAccess() && isInsideRoot(file, internalStorageRoot))
+    }
+
+    fun relativePathOf(file: File, root: File = workspaceRoot): String {
+        val rootPath = runCatching { root.canonicalPath }.getOrDefault(root.absolutePath)
+        val filePath = runCatching { file.canonicalPath }.getOrDefault(file.absolutePath)
+        return if (filePath == rootPath) {
+            ""
+        } else if (filePath.startsWith("$rootPath/")) {
+            filePath.removePrefix("$rootPath/")
+        } else {
+            filePath
+        }
+    }
+
+    fun buildBreadcrumbs(
+        currentDir: File,
+        rootDir: File = workspaceRoot,
+        rootLabel: String = "Home",
+    ): List<BreadcrumbSegment> {
+        val rootPath = runCatching { rootDir.canonicalPath }.getOrDefault(rootDir.absolutePath)
+        val safeDir = if (isInsideRoot(currentDir, rootDir)) {
+            runCatching { currentDir.canonicalFile }.getOrDefault(currentDir)
+        } else {
+            runCatching { rootDir.canonicalFile }.getOrDefault(rootDir)
+        }
         val segments = mutableListOf(
-            BreadcrumbSegment(name = "Home", path = rootPath, isRoot = true)
+            BreadcrumbSegment(name = rootLabel, path = rootPath, isRoot = true)
         )
-        val rel = relativePathOf(safeDir)
-        if (rel.isNotEmpty()) {
-            var acc = workspaceRoot.canonicalFile
+        val rel = relativePathOf(safeDir, rootDir)
+        if (rel.isNotEmpty() && !rel.startsWith("/")) {
+            var acc = File(rootPath)
             rel.split("/").filter { it.isNotBlank() }.forEach { part ->
                 acc = File(acc, part)
                 segments.add(BreadcrumbSegment(name = part, path = acc.absolutePath, isRoot = false))
@@ -66,37 +93,46 @@ class FileRepository(private val context: Context) {
 
     suspend fun listDirectory(
         directory: File,
-        starredRelativePaths: Set<String>,
+        rootDir: File,
+        starredKeys: Set<String>,
         sortOption: SortOption,
+        fastFolderStats: Boolean = false,
     ): List<FileItem> = withContext(Dispatchers.IO) {
-        val safeDir = if (isInsideWorkspace(directory) && directory.exists()) directory else workspaceRoot
+        val safeDir = if (isInsideRoot(directory, rootDir) && directory.exists()) directory else rootDir
         val children = safeDir.listFiles()?.filter { !it.name.startsWith(".") } ?: emptyList()
-        val mapped = children.map { file -> file.toFileItem(starredRelativePaths) }
+        val mapped = children.map { file -> file.toFileItem(rootDir, starredKeys, fastFolderStats) }
         sortItems(mapped, sortOption)
     }
 
-    suspend fun listAllFolders(starredRelativePaths: Set<String>): List<FileItem> = withContext(Dispatchers.IO) {
+    suspend fun listFoldersUnder(
+        rootDir: File,
+        starredKeys: Set<String>,
+        maxDepth: Int = 3,
+        fastFolderStats: Boolean = false,
+    ): List<FileItem> = withContext(Dispatchers.IO) {
         val result = mutableListOf<FileItem>()
-        fun walk(dir: File) {
-            dir.listFiles()?.filter { it.isDirectory && !it.name.startsWith(".") }
+        fun walk(dir: File, depth: Int) {
+            if (depth > maxDepth) return
+            dir.listFiles()
+                ?.filter { it.isDirectory && !it.name.startsWith(".") && it.name != "Android" }
                 ?.sortedBy { it.name.lowercase(Locale.ROOT) }
                 ?.forEach { folder ->
-                    result.add(folder.toFileItem(starredRelativePaths))
-                    walk(folder)
+                    result.add(folder.toFileItem(rootDir, starredKeys, fastFolderStats))
+                    walk(folder, depth + 1)
                 }
         }
-        walk(workspaceRoot)
+        walk(rootDir, 1)
         result
     }
 
-    suspend fun listAllFiles(starredRelativePaths: Set<String>): List<FileItem> = withContext(Dispatchers.IO) {
+    suspend fun listAllWorkspaceFiles(starredKeys: Set<String>): List<FileItem> = withContext(Dispatchers.IO) {
         val result = mutableListOf<FileItem>()
         fun walk(dir: File) {
             dir.listFiles()?.filter { !it.name.startsWith(".") }?.forEach { child ->
                 if (child.isDirectory) {
                     walk(child)
                 } else {
-                    result.add(child.toFileItem(starredRelativePaths))
+                    result.add(child.toFileItem(workspaceRoot, starredKeys, fastFolderStats = false))
                 }
             }
         }
@@ -104,34 +140,62 @@ class FileRepository(private val context: Context) {
         result.sortedByDescending { it.lastModified }
     }
 
-    suspend fun listStarredItems(starredRelativePaths: Set<String>): List<FileItem> = withContext(Dispatchers.IO) {
-        starredRelativePaths.mapNotNull { rel ->
-            val file = File(workspaceRoot, rel)
-            if (file.exists() && isInsideWorkspace(file)) {
-                file.toFileItem(starredRelativePaths)
+    suspend fun listRecentInternalFiles(
+        starredKeys: Set<String>,
+        maxFiles: Int = 60,
+    ): List<FileItem> = withContext(Dispatchers.IO) {
+        if (!hasAllFilesAccess()) return@withContext emptyList()
+        val collected = mutableListOf<FileItem>()
+        fun walk(dir: File, depth: Int) {
+            if (depth > 3 || collected.size >= 400) return
+            dir.listFiles()?.filter { !it.name.startsWith(".") && it.name != "Android" }?.forEach { child ->
+                if (child.isDirectory) {
+                    walk(child, depth + 1)
+                } else {
+                    collected.add(child.toFileItem(internalStorageRoot, starredKeys, fastFolderStats = true))
+                }
+            }
+        }
+        walk(internalStorageRoot, 1)
+        collected.sortedByDescending { it.lastModified }.take(maxFiles)
+    }
+
+    suspend fun listStarredItems(starredKeys: Set<String>): List<FileItem> = withContext(Dispatchers.IO) {
+        starredKeys.filterNot { it.startsWith("content://") }.mapNotNull { key ->
+            val file = if (key.startsWith("/")) File(key) else File(workspaceRoot, key)
+            if (file.exists() && isInsideAllowedStorage(file)) {
+                val root = if (isInsideRoot(file, workspaceRoot)) workspaceRoot else internalStorageRoot
+                file.toFileItem(root, starredKeys, fastFolderStats = root == internalStorageRoot)
             } else {
                 null
             }
         }.sortedWith(compareByDescending<FileItem> { it.isDirectory }.thenBy { it.name.lowercase(Locale.ROOT) })
     }
 
-    suspend fun searchWorkspace(
+    suspend fun searchDirectory(
+        rootDir: File,
         query: String,
-        starredRelativePaths: Set<String>,
+        starredKeys: Set<String>,
         sortOption: SortOption,
+        maxDepth: Int = 4,
+        maxResults: Int = 120,
     ): List<FileItem> = withContext(Dispatchers.IO) {
         val trimmed = query.trim().lowercase(Locale.ROOT)
         if (trimmed.isEmpty()) return@withContext emptyList()
+        val fastStats = rootDir.canonicalPath == internalStorageRoot.canonicalPath
         val matches = mutableListOf<FileItem>()
-        fun walk(dir: File) {
-            dir.listFiles()?.filter { !it.name.startsWith(".") }?.forEach { child ->
+
+        fun walk(dir: File, depth: Int) {
+            if (depth > maxDepth || matches.size >= maxResults) return
+            dir.listFiles()?.filter { !it.name.startsWith(".") && !(fastStats && it.name == "Android") }?.forEach { child ->
+                if (matches.size >= maxResults) return@forEach
                 if (child.name.lowercase(Locale.ROOT).contains(trimmed)) {
-                    matches.add(child.toFileItem(starredRelativePaths))
+                    matches.add(child.toFileItem(rootDir, starredKeys, fastStats))
                 }
-                if (child.isDirectory) walk(child)
+                if (child.isDirectory) walk(child, depth + 1)
             }
         }
-        walk(workspaceRoot)
+        walk(rootDir, 1)
         sortItems(matches, sortOption)
     }
 
@@ -139,7 +203,7 @@ class FileRepository(private val context: Context) {
         runCatching {
             val cleanName = sanitizeName(rawName)
             require(cleanName.isNotBlank()) { "Folder name cannot be empty." }
-            require(isInsideWorkspace(parentDir)) { "Invalid destination." }
+            require(isInsideAllowedStorage(parentDir)) { "Storage access not granted for this location." }
             val target = resolveUniqueTarget(parentDir, cleanName)
             check(target.mkdirs()) { "Could not create folder." }
             target
@@ -154,7 +218,7 @@ class FileRepository(private val context: Context) {
         runCatching {
             val cleanName = sanitizeName(rawName)
             require(cleanName.isNotBlank()) { "File name cannot be empty." }
-            require(isInsideWorkspace(parentDir)) { "Invalid destination." }
+            require(isInsideAllowedStorage(parentDir)) { "Storage access not granted for this location." }
             val target = resolveUniqueTarget(parentDir, cleanName)
             target.writeText(initialContent)
             target
@@ -165,19 +229,19 @@ class FileRepository(private val context: Context) {
         runCatching {
             val cleanName = sanitizeName(rawNewName)
             require(cleanName.isNotBlank()) { "Name cannot be empty." }
-            require(isInsideWorkspace(file) && file.exists()) { "File not found." }
+            require(isInsideAllowedStorage(file) && file.exists()) { "File not found." }
             val parent = file.parentFile ?: workspaceRoot
             val target = File(parent, cleanName)
             require(!target.exists()) { "An item named \"$cleanName\" already exists." }
-            val oldRel = relativePathOf(file)
+            val oldKey = starKeyForLocalFile(file)
             check(file.renameTo(target)) { "Could not rename item." }
-            oldRel to relativePathOf(target)
+            oldKey to starKeyForLocalFile(target)
         }
     }
 
     suspend fun duplicateFile(file: File): Result<File> = withContext(Dispatchers.IO) {
         runCatching {
-            require(isInsideWorkspace(file) && file.exists()) { "File not found." }
+            require(isInsideAllowedStorage(file) && file.exists()) { "File not found." }
             val parent = file.parentFile ?: workspaceRoot
             val target = resolveUniqueTarget(parent, file.name)
             if (file.isDirectory) {
@@ -194,21 +258,20 @@ class FileRepository(private val context: Context) {
         targetDir: File,
     ): Result<List<Pair<String, String>>> = withContext(Dispatchers.IO) {
         runCatching {
-            require(isInsideWorkspace(targetDir) && targetDir.exists() && targetDir.isDirectory) {
+            require(isInsideAllowedStorage(targetDir) && targetDir.exists() && targetDir.isDirectory) {
                 "Destination folder is unavailable."
             }
-            val remappings = mutableListOf<Pair<String, String>>()
+            val movedAbsolutePairs = mutableListOf<Pair<String, String>>()
             val targetCanonical = targetDir.canonicalPath
 
             for (source in files) {
-                if (!source.exists() || !isInsideWorkspace(source)) continue
+                if (!source.exists() || !isInsideAllowedStorage(source)) continue
                 val sourceCanonical = source.canonicalPath
                 if (source.parentFile?.canonicalPath == targetCanonical) continue
                 if (source.isDirectory && (targetCanonical == sourceCanonical || targetCanonical.startsWith("$sourceCanonical/"))) {
                     throw IllegalArgumentException("Cannot move \"${source.name}\" into itself.")
                 }
 
-                val oldRel = relativePathOf(source)
                 val dest = resolveUniqueTarget(targetDir, source.name)
                 val moved = source.renameTo(dest)
                 if (!moved) {
@@ -220,9 +283,9 @@ class FileRepository(private val context: Context) {
                         source.delete()
                     }
                 }
-                remappings.add(oldRel to relativePathOf(dest))
+                movedAbsolutePairs.add(sourceCanonical to dest.canonicalPath)
             }
-            remappings
+            movedAbsolutePairs
         }
     }
 
@@ -233,11 +296,11 @@ class FileRepository(private val context: Context) {
             val now = System.currentTimeMillis()
 
             for (file in files) {
-                if (!file.exists() || !isInsideWorkspace(file)) continue
+                if (!file.exists() || !isInsideAllowedStorage(file)) continue
                 val id = UUID.randomUUID().toString().take(8)
                 val trashTarget = File(trashRoot, "${id}_${file.name}")
-                val relPath = relativePathOf(file)
-                val size = computeRecursiveSize(file)
+                val originalPath = file.canonicalPath
+                val size = if (file.isDirectory) 0L else file.length()
                 val isDir = file.isDirectory
                 val fileType = classifyFileType(file)
 
@@ -255,7 +318,7 @@ class FileRepository(private val context: Context) {
                 val entry = TrashEntry(
                     id = id,
                     trashPath = trashTarget.absolutePath,
-                    originalRelativePath = relPath,
+                    originalRelativePath = originalPath,
                     displayName = file.name,
                     isDirectory = isDir,
                     sizeBytes = size,
@@ -280,7 +343,11 @@ class FileRepository(private val context: Context) {
         runCatching {
             val trashedFile = File(entry.trashPath)
             require(trashedFile.exists()) { "Item no longer exists in Trash." }
-            val originalTarget = File(workspaceRoot, entry.originalRelativePath)
+            val originalTarget = if (entry.originalRelativePath.startsWith("/")) {
+                File(entry.originalRelativePath)
+            } else {
+                File(workspaceRoot, entry.originalRelativePath)
+            }
             val parent = originalTarget.parentFile ?: workspaceRoot
             parent.mkdirs()
             val finalTarget = resolveUniqueTarget(parent, originalTarget.name)
@@ -323,7 +390,7 @@ class FileRepository(private val context: Context) {
 
     suspend fun importFromUris(uris: List<Uri>, targetDir: File): Result<Int> = withContext(Dispatchers.IO) {
         runCatching {
-            require(isInsideWorkspace(targetDir) && targetDir.exists()) { "Invalid target directory." }
+            require(isInsideAllowedStorage(targetDir) && targetDir.exists()) { "Invalid target directory." }
             var importedCount = 0
             for (uri in uris) {
                 val displayName = queryDisplayName(uri) ?: "Imported_${System.currentTimeMillis()}.bin"
@@ -353,7 +420,7 @@ class FileRepository(private val context: Context) {
 
     suspend fun readTextFile(file: File): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
-            require(isInsideWorkspace(file) && file.exists() && file.isFile) { "File unavailable." }
+            require(isInsideAllowedStorage(file) && file.exists() && file.isFile) { "File unavailable." }
             val maxBytes = 2 * 1024 * 1024
             if (file.length() > maxBytes) {
                 FileInputStream(file).use { input ->
@@ -369,7 +436,7 @@ class FileRepository(private val context: Context) {
 
     suspend fun writeTextFile(file: File, content: String): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
-            require(isInsideWorkspace(file) && file.exists() && file.isFile) { "File unavailable." }
+            require(isInsideAllowedStorage(file) && file.exists() && file.isFile) { "File unavailable." }
             file.writeText(content, Charsets.UTF_8)
         }
     }
@@ -409,10 +476,11 @@ class FileRepository(private val context: Context) {
         val countByType = mutableMapOf<FileType, Int>()
         var totalBytes = 0L
 
-        fun walk(dir: File) {
-            dir.listFiles()?.filter { !it.name.startsWith(".") }?.forEach { child ->
+        fun walk(dir: File, depth: Int, skipAndroid: Boolean) {
+            if (depth > 5) return
+            dir.listFiles()?.filter { !it.name.startsWith(".") && !(skipAndroid && it.name == "Android") }?.forEach { child ->
                 if (child.isDirectory) {
-                    walk(child)
+                    walk(child, depth + 1, skipAndroid)
                 } else {
                     val type = classifyFileType(child)
                     val len = child.length()
@@ -422,7 +490,12 @@ class FileRepository(private val context: Context) {
                 }
             }
         }
-        walk(workspaceRoot)
+
+        if (hasAllFilesAccess()) {
+            walk(internalStorageRoot, 1, skipAndroid = true)
+        } else {
+            walk(workspaceRoot, 1, skipAndroid = false)
+        }
 
         val stats = listOf(
             FileType.IMAGE to "Images",
@@ -458,20 +531,38 @@ class FileRepository(private val context: Context) {
         )
     }
 
-    private fun File.toFileItem(starredRelativePaths: Set<String>): FileItem {
-        val rel = relativePathOf(this)
+    private fun starKeyForLocalFile(file: File): String {
+        return if (isInsideRoot(file, workspaceRoot)) {
+            relativePathOf(file, workspaceRoot)
+        } else {
+            runCatching { file.canonicalPath }.getOrDefault(file.absolutePath)
+        }
+    }
+
+    private fun File.toFileItem(
+        rootDir: File,
+        starredKeys: Set<String>,
+        fastFolderStats: Boolean,
+    ): FileItem {
+        val rel = relativePathOf(this, rootDir)
+        val starKey = starKeyForLocalFile(this)
         val isDir = isDirectory
         val children = if (isDir) listFiles()?.count { !it.name.startsWith(".") } ?: 0 else 0
+        val size = when {
+            !isDir -> length()
+            fastFolderStats -> 0L
+            else -> computeRecursiveSize(this)
+        }
         return FileItem(
             path = absolutePath,
-            relativePath = rel,
+            relativePath = if (isInsideRoot(this, workspaceRoot)) rel else absolutePath,
             name = name,
             isDirectory = isDir,
-            sizeBytes = if (isDir) computeRecursiveSize(this) else length(),
+            sizeBytes = size,
             lastModified = lastModified(),
             type = classifyFileType(this),
             childCount = children,
-            isStarred = rel in starredRelativePaths,
+            isStarred = starKey in starredKeys || rel in starredKeys || absolutePath in starredKeys,
         )
     }
 

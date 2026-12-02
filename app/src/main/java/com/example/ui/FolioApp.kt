@@ -1,10 +1,15 @@
 package com.example.ui
 
 import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -144,7 +149,34 @@ fun FolioApp(
         },
     )
 
-    // Zero-permission SAF folder picker to mount real phone folders (Documents, Pictures, SD card, etc.)
+    // All Files Access (MANAGE_EXTERNAL_STORAGE) Settings launcher for full Internal Storage access (API 30+)
+    val allFilesAccessLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult(),
+        onResult = { viewModel.onCheckAllFilesPermission(autoSwitchOnGrant = true) },
+    )
+
+    // Automatically re-check permission whenever the user returns from Android Settings
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        viewModel.onCheckAllFilesPermission(autoSwitchOnGrant = false)
+    }
+
+    fun requestAllFilesAccess() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val appIntent = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply {
+                data = Uri.parse("package:${context.packageName}")
+            }
+            runCatching { allFilesAccessLauncher.launch(appIntent) }
+                .onFailure {
+                    runCatching {
+                        allFilesAccessLauncher.launch(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+                    }
+                }
+        } else {
+            viewModel.onCheckAllFilesPermission(autoSwitchOnGrant = true)
+        }
+    }
+
+    // Zero-permission SAF folder picker to mount additional folders (e.g. SD card)
     val openFolderTreeLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocumentTree(),
         onResult = { treeUri ->
@@ -473,7 +505,9 @@ fun FolioApp(
                         when (state.currentTab) {
                             AppTab.FILES -> FilesBrowserTab(
                                 state = state,
-                                workspaceRootPath = viewModel.repository.workspaceRoot.canonicalPath,
+                                activeRootPath = viewModel.activeRootPath(),
+                                onSelectInternalStorage = viewModel::switchToInternalStorage,
+                                onRequestAllFilesAccess = ::requestAllFilesAccess,
                                 onSelectWorkspace = viewModel::switchToWorkspace,
                                 onSelectMountedFolder = viewModel::openMountedPhoneFolder,
                                 onDisconnectFolder = viewModel::unmountPhoneFolder,
@@ -506,8 +540,11 @@ fun FolioApp(
                             AppTab.STORAGE -> StorageAndTrashTab(
                                 totalBytes = state.storageTotalBytes,
                                 breakdown = state.storageBreakdown,
+                                hasAllFilesAccess = state.hasAllFilesAccess,
                                 mountedFolders = state.mountedFolders,
                                 trashEntries = state.trashEntries,
+                                onRequestAllFilesAccess = ::requestAllFilesAccess,
+                                onOpenInternalStorage = viewModel::switchToInternalStorage,
                                 onConnectPhoneFolder = { openFolderTreeLauncher.launch(null) },
                                 onOpenMountedFolder = viewModel::openMountedPhoneFolder,
                                 onDisconnectFolder = viewModel::unmountPhoneFolder,
@@ -610,12 +647,10 @@ fun FolioApp(
     }
 
     moveDialogItems?.let { items ->
-        val activeRoot = state.activeRootPath.ifEmpty { viewModel.repository.workspaceRoot.canonicalPath }
-        val activeLabel = state.activeMountedFolder?.displayName ?: stringResource(R.string.home_folder_label)
         MoveToFolderDialog(
             itemsToMove = items,
-            activeRootPath = activeRoot,
-            rootLabel = activeLabel,
+            activeRootPath = viewModel.activeRootPath(),
+            rootLabel = state.activeRootLabel,
             allFolders = state.allFolders,
             onDismiss = { moveDialogItems = null },
             onSelectDestination = { path, name ->

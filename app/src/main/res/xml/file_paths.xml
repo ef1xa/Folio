@@ -3,6 +3,9 @@
     <files-path
         name="folio_workspace"
         path="FolioWorkspace/" />
+    <external-path
+        name="internal_storage"
+        path="." />
     <cache-path
         name="folio_cache"
         path="." />

@@ -25,7 +25,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.TouchApp
+import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -55,7 +57,9 @@ import com.example.viewmodel.FileManagerUiState
 @Composable
 fun FilesBrowserTab(
     state: FileManagerUiState,
-    workspaceRootPath: String,
+    activeRootPath: String,
+    onSelectInternalStorage: () -> Unit,
+    onRequestAllFilesAccess: () -> Unit,
     onSelectWorkspace: () -> Unit,
     onSelectMountedFolder: (MountedPhoneFolder) -> Unit,
     onDisconnectFolder: (MountedPhoneFolder) -> Unit,
@@ -69,8 +73,7 @@ fun FilesBrowserTab(
     onRequestCreateFolder: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val activeRootPath = state.activeRootPath.ifEmpty { workspaceRootPath }
-    val rootLabel = state.activeMountedFolder?.displayName ?: stringResource(R.string.home_folder_label)
+    val rootLabel = state.activeRootLabel
 
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         val showSidebar = maxWidth >= 720.dp
@@ -89,13 +92,68 @@ fun FilesBrowserTab(
             Column(modifier = Modifier.weight(1f).fillMaxSize()) {
                 if (!state.isSearchActive) {
                     StorageSourceBar(
+                        storageMode = state.storageMode,
+                        hasAllFilesAccess = state.hasAllFilesAccess,
                         mountedFolders = state.mountedFolders,
                         activeMountedFolder = state.activeMountedFolder,
+                        onSelectInternalStorage = {
+                            if (state.hasAllFilesAccess) onSelectInternalStorage() else onRequestAllFilesAccess()
+                        },
                         onSelectWorkspace = onSelectWorkspace,
                         onSelectMountedFolder = onSelectMountedFolder,
                         onDisconnectFolder = onDisconnectFolder,
                         onConnectPhoneFolder = onConnectPhoneFolder,
                     )
+
+                    // Clear one-tap banner to enable full Internal Storage access when not yet granted
+                    AnimatedVisibility(visible = !state.hasAllFilesAccess) {
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.35f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 6.dp)
+                                .testTag("internal_storage_permission_banner"),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Storage,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.secondary,
+                                    modifier = Modifier.size(26.dp),
+                                )
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.internal_storage_banner_title),
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.internal_storage_banner_body),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f),
+                                    )
+                                }
+                                Button(
+                                    onClick = onRequestAllFilesAccess,
+                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                                    modifier = Modifier.testTag("grant_internal_storage_button"),
+                                ) {
+                                    Text(stringResource(R.string.action_allow_access))
+                                }
+                            }
+                        }
+                    }
 
                     BreadcrumbDropBar(
                         segments = state.breadcrumbs,

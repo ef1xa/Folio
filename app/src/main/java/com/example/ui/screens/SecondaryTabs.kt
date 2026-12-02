@@ -190,8 +190,11 @@ fun StarredItemsTab(
 fun StorageAndTrashTab(
     totalBytes: Long,
     breakdown: List<StorageCategoryStats>,
+    hasAllFilesAccess: Boolean,
     mountedFolders: List<MountedPhoneFolder>,
     trashEntries: List<TrashEntry>,
+    onRequestAllFilesAccess: () -> Unit,
+    onOpenInternalStorage: () -> Unit,
     onConnectPhoneFolder: () -> Unit,
     onOpenMountedFolder: (MountedPhoneFolder) -> Unit,
     onDisconnectFolder: (MountedPhoneFolder) -> Unit,
@@ -415,9 +418,55 @@ fun StorageAndTrashTab(
                         }
                     }
 
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (hasAllFilesAccess) {
+                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                        } else {
+                            MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.6f)
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                if (hasAllFilesAccess) onOpenInternalStorage() else onRequestAllFilesAccess()
+                            },
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = stringResource(R.string.internal_storage_label),
+                                    style = MaterialTheme.typography.titleSmall,
+                                )
+                                Text(
+                                    text = if (hasAllFilesAccess) {
+                                        "Full Internal Storage enabled — tap to browse"
+                                    } else {
+                                        "Tap to enable All Files Access in Settings"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Button(
+                                onClick = {
+                                    if (hasAllFilesAccess) onOpenInternalStorage() else onRequestAllFilesAccess()
+                                },
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            ) {
+                                Text(if (hasAllFilesAccess) "Open" else "Allow")
+                            }
+                        }
+                    }
+
                     if (mountedFolders.isEmpty()) {
                         Text(
-                            text = "Grant access to any folder on your phone (Documents, Pictures, Downloads, SD card) using Android's folder picker to browse, view, and drag-and-drop files directly.",
+                            text = "You can also mount specific SD card or external folders with the Connect button above.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )

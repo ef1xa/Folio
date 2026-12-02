@@ -57,7 +57,11 @@
     <string name="viewer_page_indicator">Page %1$d of %2$d</string>
     <string name="viewer_unsaved_changes">Unsaved edits</string>
     <string name="viewer_saved_notice">Saved to disk</string>
-    <string name="action_connect_phone_folder">Connect Phone Folder</string>
-    <string name="workspace_source_label">Folio Workspace</string>
-    <string name="connected_phone_folders_title">Connected Phone Folders</string>
+    <string name="action_connect_phone_folder">Mount Folder</string>
+    <string name="workspace_source_label">Workspace</string>
+    <string name="internal_storage_label">Internal Storage</string>
+    <string name="connected_phone_folders_title">Phone Storage Access</string>
+    <string name="internal_storage_banner_title">Full Internal Storage Access</string>
+    <string name="internal_storage_banner_body">Enable All Files Access to browse, view, and drag-and-drop files across Downloads, Documents, DCIM, and all phone folders.</string>
+    <string name="action_allow_access">Allow Access</string>
 </resources>
