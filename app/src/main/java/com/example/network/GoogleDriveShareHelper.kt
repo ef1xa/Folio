@@ -16,7 +16,6 @@ import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
-import java.security.MessageDigest
 import java.util.Locale
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
@@ -24,7 +23,6 @@ import java.util.zip.ZipOutputStream
 object GoogleDriveShareHelper {
 
     const val GOOGLE_DRIVE_PACKAGE = "com.google.android.apps.docs"
-    const val GCP_PROJECT_ID = "gen-lang-client-0004265647"
 
     fun isGoogleDriveAppInstalled(context: Context): Boolean {
         return runCatching {
@@ -41,42 +39,13 @@ object GoogleDriveShareHelper {
         }.getOrDefault(false)
     }
 
-    /**
-     * Reads the live SHA-1 certificate fingerprint of the currently installed APK
-     * so users can register the exact Android OAuth client in Google Cloud Console if needed.
-     */
-    fun getAppSigningSha1(context: Context): String {
-        return runCatching {
-            val signatures = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    context.packageManager.getPackageInfo(
-                        context.packageName,
-                        PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES.toLong()),
-                    )
-                } else {
-                    @Suppress("DEPRECATION")
-                    context.packageManager.getPackageInfo(
-                        context.packageName,
-                        PackageManager.GET_SIGNING_CERTIFICATES,
-                    )
-                }
-                val signingInfo = info.signingInfo
-                if (signingInfo?.hasMultipleSigners() == true) {
-                    signingInfo.apkContentsSigners
-                } else {
-                    signingInfo?.signingCertificateHistory ?: signingInfo?.apkContentsSigners
-                }
-            } else {
-                @Suppress("DEPRECATION")
-                context.packageManager.getPackageInfo(
-                    context.packageName,
-                    PackageManager.GET_SIGNATURES,
-                ).signatures
-            }
-            val certBytes = signatures?.firstOrNull()?.toByteArray() ?: return "Unavailable"
-            val digest = MessageDigest.getInstance("SHA-1").digest(certBytes)
-            digest.joinToString(":") { b -> String.format(Locale.US, "%02X", b) }
-        }.getOrDefault("Unavailable")
+    fun openGoogleDriveApp(context: Context): Result<String> = runCatching {
+        val launchIntent = context.packageManager.getLaunchIntentForPackage(GOOGLE_DRIVE_PACKAGE)
+            ?: error("Google Drive app is not installed on this device")
+        launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        context.startActivity(launchIntent)
+        AppLogger.getInstance(context).log(AppLogCategory.DRIVE, "Opened Google Drive app")
+        "Opened Google Drive"
     }
 
     /**
@@ -156,7 +125,6 @@ object GoogleDriveShareHelper {
             require(valid.isNotEmpty()) { "No local files or folders selected" }
 
             val cacheDir = File(context.cacheDir, "drive_share").apply { mkdirs() }
-            // Clean previous temp archives older than 15 minutes
             val cutoff = System.currentTimeMillis() - 15 * 60_000L
             cacheDir.listFiles()?.filter { it.lastModified() < cutoff }?.forEach { runCatching { it.delete() } }
 

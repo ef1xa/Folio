@@ -931,6 +931,7 @@ fun FolioApp(
                                 driveViewModel = driveViewModel,
                                 currentBrowsedPath = state.currentDirPath.takeUnless { it.startsWith("content://") }
                                     ?: viewModel.activeRootPath(),
+                                onGetShareUri = viewModel.repository::getShareUri,
                                 onNotify = viewModel::notifyFeedback,
                                 modifier = bodyModifier,
                             )
@@ -1157,29 +1158,23 @@ fun FolioApp(
     pendingDriveSendItems?.let { itemsToSend ->
         SendToGoogleDriveDialog(
             itemsToSend = itemsToSend,
-            driveState = driveState,
+            isBusy = driveState.isBusy,
+            busyLabel = driveState.busyLabel,
             onDismiss = { pendingDriveSendItems = null },
-            onSetConnecting = driveViewModel::setConnecting,
-            onAccessToken = driveViewModel::onAccessTokenObtained,
-            onAuthError = driveViewModel::onAuthorizationError,
-            onResetPicker = driveViewModel::resetPickerToRoot,
-            onOpenPickerFolder = driveViewModel::openPickerFolder,
-            onNavigatePickerBreadcrumb = driveViewModel::navigatePickerBreadcrumb,
-            onCreatePickerFolder = driveViewModel::createFolderInPicker,
-            onStartSend = { destId, destName ->
-                driveViewModel.sendLocalItemsToDrive(
+            onSendAsZip = {
+                driveViewModel.sendFileItemsAsZip(
                     items = itemsToSend,
-                    destinationFolderId = destId,
-                    destinationFolderName = destName,
+                    getShareUri = viewModel.repository::getShareUri,
                     onFinished = { pendingDriveSendItems = null },
                 )
             },
-            onCancelUpload = {
-                driveViewModel.cancelUpload()
-                pendingDriveSendItems = null
+            onSendAsFiles = {
+                driveViewModel.sendFileItemsAsFiles(
+                    items = itemsToSend,
+                    getShareUri = viewModel.repository::getShareUri,
+                    onFinished = { pendingDriveSendItems = null },
+                )
             },
-            onGetShareUri = viewModel.repository::getShareUri,
-            onNotify = viewModel::notifyFeedback,
         )
     }
 

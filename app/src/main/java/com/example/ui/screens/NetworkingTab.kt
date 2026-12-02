@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -40,6 +41,7 @@ import com.example.viewmodel.GoogleDriveUiState
 import com.example.viewmodel.GoogleDriveViewModel
 import com.example.viewmodel.NetworkUiState
 import com.example.viewmodel.NetworkViewModel
+import java.io.File
 
 @Composable
 fun NetworkingTab(
@@ -48,6 +50,7 @@ fun NetworkingTab(
     driveState: GoogleDriveUiState,
     driveViewModel: GoogleDriveViewModel,
     currentBrowsedPath: String,
+    onGetShareUri: (File) -> Uri,
     onNotify: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -166,21 +169,20 @@ fun NetworkingTab(
 
                 NetworkToolTab.GOOGLE_DRIVE -> GoogleDrivePanel(
                     state = driveState,
-                    onSetConnecting = driveViewModel::setConnecting,
-                    onAccessToken = driveViewModel::onAccessTokenObtained,
-                    onAuthError = driveViewModel::onAuthorizationError,
-                    onDisconnect = driveViewModel::disconnect,
-                    onRefresh = driveViewModel::refreshCurrentFolder,
-                    onOpenFolder = driveViewModel::openFolder,
-                    onNavigateBreadcrumb = driveViewModel::navigateToBreadcrumb,
-                    onNavigateUp = driveViewModel::navigateUp,
-                    onCreateFolder = driveViewModel::createFolderInBrowser,
-                    onUploadUris = driveViewModel::uploadPickedUrisToCurrentFolder,
-                    onDownload = driveViewModel::downloadDriveFile,
-                    onRename = driveViewModel::renameDriveItem,
-                    onTrash = driveViewModel::trashDriveItem,
-                    onCancelUpload = driveViewModel::cancelUpload,
-                    onNotify = onNotify,
+                    currentBrowsedPath = currentBrowsedPath,
+                    onRefreshStatus = driveViewModel::refreshDriveAppStatus,
+                    onOpenDriveApp = driveViewModel::openDriveApp,
+                    onSendPickedUris = driveViewModel::sendPickedUrisToDrive,
+                    onSendCurrentFolderAsZip = { folder ->
+                        driveViewModel.sendLocalTargetsAsZip(listOf(folder), onGetShareUri)
+                    },
+                    onSendCurrentFolderFiles = { folder ->
+                        driveViewModel.sendLocalTargetsAsFiles(listOf(folder), onGetShareUri)
+                    },
+                    onImportFromDrive = { uris ->
+                        driveViewModel.importFromGoogleDrive(uris, currentBrowsedPath)
+                    },
+                    onClearRecent = driveViewModel::clearRecentTransfers,
                 )
 
                 NetworkToolTab.WIFI_ANALYZER -> WifiAnalyzerPanel(
