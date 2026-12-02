@@ -147,6 +147,7 @@ fun RecentFilesTab(
                         onToggleSelect = {},
                         onMoreClick = { onOpenOptions(item) },
                         onDropComplete = onDropComplete,
+                        selectionEnabled = false,
                     )
                 }
             }
@@ -187,6 +188,7 @@ fun StarredItemsTab(
                     onToggleSelect = {},
                     onMoreClick = { onOpenOptions(item) },
                     onDropComplete = onDropComplete,
+                    selectionEnabled = false,
                 )
             }
         }

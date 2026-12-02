@@ -21,6 +21,7 @@ import com.example.model.TrashEntry
 import com.example.model.ViewMode
 import com.example.print.FilePrintService
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -84,6 +85,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     private var latestPrefs = UserPrefsState()
     private var hadAllFilesAccessBefore: Boolean = repository.hasAllFilesAccess()
     private var refreshJob: Job? = null
+    private var usbPollJob: Job? = null
     private var hasInitializedOnce = false
 
     private val _uiState = MutableStateFlow(
@@ -190,20 +192,45 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         refreshAll()
     }
 
+    fun onUsbEventReceived() {
+        refreshDrives(notify = false)
+        // Android's vold daemon often finishes mounting a newly attached USB OTG drive
+        // 1-2.5 seconds after ACTION_USB_DEVICE_ATTACHED. Re-check briefly so the drive opens seamlessly.
+        usbPollJob?.cancel()
+        usbPollJob = viewModelScope.launch {
+            delay(1200L)
+            refreshDrives(notify = false)
+            delay(1800L)
+            refreshDrives(notify = false)
+        }
+    }
+
     fun selectDrive(drive: StorageDrive) {
-        val path = drive.rootPath ?: return
-        if (!drive.isMounted) {
-            showFeedback("${drive.label} is not mounted (${drive.stateLabel})")
+        val latestDrives = repository.listStorageDrives()
+        val resolved = latestDrives.firstOrNull { it.id == drive.id }
+            ?: latestDrives.firstOrNull { !drive.rootPath.isNullOrBlank() && it.rootPath == drive.rootPath }
+            ?: if (drive.isRemovable) {
+                latestDrives.firstOrNull { it.isRemovable && it.isMounted && !it.rootPath.isNullOrBlank() }
+            } else {
+                null
+            }
+            ?: drive
+
+        val path = resolved.rootPath
+        if (!resolved.isMounted || path.isNullOrBlank()) {
+            _uiState.update { it.copy(drives = latestDrives) }
+            showFeedback("${resolved.label} is still mounting (${resolved.stateLabel}) — tap again in a moment, or format it in Storage")
             return
         }
         val root = File(path)
         _uiState.update {
             it.copy(
                 currentTab = AppTab.FILES,
-                activeDriveId = drive.id,
+                drives = latestDrives,
+                activeDriveId = resolved.id,
                 currentDirPath = root.absolutePath,
                 canNavigateUp = false,
-                breadcrumbs = repository.buildBreadcrumbs(root, root, drive.label),
+                breadcrumbs = repository.buildBreadcrumbs(root, root, resolved.label),
                 selectedPaths = emptySet(),
                 isSearchActive = false,
                 searchQuery = "",
@@ -410,7 +437,13 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
 
     fun selectAllInCurrentView() {
         _uiState.update { state ->
-            state.copy(selectedPaths = state.items.map { it.path }.toSet())
+            val allPaths = state.items.map { it.path }.toSet()
+            val next = if (allPaths.isNotEmpty() && state.selectedPaths.containsAll(allPaths)) {
+                emptySet()
+            } else {
+                allPaths
+            }
+            state.copy(selectedPaths = next)
         }
     }
 

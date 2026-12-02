@@ -30,7 +30,6 @@ import androidx.compose.material.icons.rounded.ContentCut
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FolderOpen
-import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.Usb
 import androidx.compose.material3.Button
@@ -69,7 +68,6 @@ fun DriveSelectorBar(
     drives: List<StorageDrive>,
     activeDriveId: String,
     onSelectDrive: (StorageDrive) -> Unit,
-    onFormatDrive: (StorageDrive) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     if (drives.size <= 1) return
@@ -93,13 +91,7 @@ fun DriveSelectorBar(
                     color = if (selected) accent else MaterialTheme.colorScheme.outlineVariant,
                 ),
                 modifier = Modifier
-                    .clickable {
-                        if (drive.isMounted && drive.rootPath != null) {
-                            onSelectDrive(drive)
-                        } else if (drive.isRemovable) {
-                            onFormatDrive(drive)
-                        }
-                    }
+                    .clickable { onSelectDrive(drive) }
                     .testTag("drive_chip_${drive.id}"),
             ) {
                 Row(
@@ -121,9 +113,14 @@ fun DriveSelectorBar(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        if (drive.totalBytes > 0L) {
+                        val subtext = when {
+                            drive.totalBytes > 0L -> "${formatFileSize(drive.freeBytes)} free"
+                            !drive.isMounted -> drive.stateLabel
+                            else -> null
+                        }
+                        if (subtext != null) {
                             Text(
-                                text = "${formatFileSize(drive.freeBytes)} free",
+                                text = subtext,
                                 style = MaterialTheme.typography.labelSmall,
                                 color = if (selected) {
                                     MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.85f)
@@ -132,16 +129,6 @@ fun DriveSelectorBar(
                                 },
                             )
                         }
-                    }
-                    if (drive.isRemovable) {
-                        Icon(
-                            imageVector = Icons.Rounded.Settings,
-                            contentDescription = "Format ${drive.label}",
-                            tint = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier
-                                .size(18.dp)
-                                .clickable { onFormatDrive(drive) },
-                        )
                     }
                 }
             }

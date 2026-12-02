@@ -160,7 +160,7 @@ fun FolioApp(
     DisposableEffect(context) {
         val usbReceiver = object : BroadcastReceiver() {
             override fun onReceive(ctx: Context?, intent: Intent?) {
-                viewModel.refreshDrives(notify = false)
+                viewModel.onUsbEventReceived()
             }
         }
         val mediaFilter = IntentFilter().apply {
@@ -569,7 +569,6 @@ fun FolioApp(
                                 activeRootPath = viewModel.activeRootPath(),
                                 onRequestAllFilesAccess = ::requestAllFilesAccess,
                                 onSelectDrive = viewModel::selectDrive,
-                                onFormatDrive = { formatDriveDialogTarget = it },
                                 onPasteClipboard = viewModel::pasteClipboardHere,
                                 onClearClipboard = viewModel::clearClipboard,
                                 onNavigateFolder = viewModel::navigateToDirectory,

@@ -66,7 +66,6 @@ fun FilesBrowserTab(
     activeRootPath: String,
     onRequestAllFilesAccess: () -> Unit,
     onSelectDrive: (StorageDrive) -> Unit,
-    onFormatDrive: (StorageDrive) -> Unit,
     onPasteClipboard: () -> Unit,
     onClearClipboard: () -> Unit,
     onNavigateFolder: (String) -> Unit,
@@ -108,7 +107,6 @@ fun FilesBrowserTab(
                         drives = state.drives,
                         activeDriveId = state.activeDriveId,
                         onSelectDrive = onSelectDrive,
-                        onFormatDrive = onFormatDrive,
                     )
 
                     BreadcrumbDropBar(
