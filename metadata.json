@@ -1,0 +1,6 @@
+{
+  "name": "Folio",
+  "description": "An Android file manager with built-in multi-format file viewer and tactile drag-and-drop file organization.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

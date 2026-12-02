@@ -1,0 +1,538 @@
+package com.example.ui.components
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.DragIndicator
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.RadioButtonUnchecked
+import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
+import com.example.R
+import com.example.model.FileItem
+import com.example.model.FileType
+import com.example.model.formatFileSize
+import com.example.model.formatTimestamp
+import com.example.ui.dragdrop.DropTarget
+import com.example.ui.dragdrop.LocalDragDropController
+import com.example.ui.dragdrop.RegisterDropTargetEffect
+import com.example.ui.dragdrop.dropTargetBounds
+
+@Composable
+fun DraggableFileListRow(
+    item: FileItem,
+    isSelected: Boolean,
+    isMultiSelectMode: Boolean,
+    dragBatchProvider: () -> List<FileItem>,
+    onClick: () -> Unit,
+    onToggleSelect: () -> Unit,
+    onMoreClick: () -> Unit,
+    onDropComplete: (List<FileItem>, DropTarget) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val controller = LocalDragDropController.current
+    val currentBatchProvider by rememberUpdatedState(dragBatchProvider)
+    val currentDropCallback by rememberUpdatedState(onDropComplete)
+    var rowCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    var handleCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+
+    val folderTarget = remember(item.path, item.name, item.isDirectory) {
+        if (item.isDirectory) {
+            DropTarget.FolderTarget(
+                key = "list_folder_${item.path}",
+                folderPath = item.path,
+                folderName = item.name,
+                priority = 1,
+            )
+        } else {
+            null
+        }
+    }
+    if (folderTarget != null) {
+        RegisterDropTargetEffect(target = folderTarget)
+    }
+
+    val isHovered = folderTarget != null && controller.isTargetHovered(folderTarget.key)
+    val isBeingDragged = controller.isItemBeingDragged(item.path)
+
+    val scale by animateFloatAsState(
+        targetValue = if (isHovered) 1.02f else 1f,
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        label = "row_hover_scale",
+    )
+    val containerColor by animateColorAsState(
+        targetValue = when {
+            isHovered -> MaterialTheme.colorScheme.primaryContainer
+            isSelected -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+            else -> MaterialTheme.colorScheme.surface
+        },
+        label = "row_bg",
+    )
+    val borderColor by animateColorAsState(
+        targetValue = when {
+            isHovered -> MaterialTheme.colorScheme.primary
+            isSelected -> MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)
+            else -> MaterialTheme.colorScheme.outlineVariant
+        },
+        label = "row_border",
+    )
+
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = containerColor,
+        border = BorderStroke(if (isHovered || isSelected) 1.75.dp else 1.dp, borderColor),
+        tonalElevation = if (isHovered) 4.dp else 0.dp,
+        modifier = modifier
+            .fillMaxWidth()
+            .scale(scale)
+            .alpha(if (isBeingDragged) 0.35f else 1f)
+            .onGloballyPositioned { rowCoords = it }
+            .then(
+                if (folderTarget != null) {
+                    Modifier.dropTargetBounds(controller, folderTarget)
+                } else {
+                    Modifier
+                }
+            )
+            .pointerInput(item.path) {
+                detectDragGesturesAfterLongPress(
+                    onDragStart = { localOffset ->
+                        val rootPos = rowCoords?.takeIf { it.isAttached }?.localToRoot(localOffset) ?: Offset.Zero
+                        controller.startDrag(currentBatchProvider(), rootPos)
+                    },
+                    onDrag = { change, dragAmount ->
+                        change.consume()
+                        controller.updateDrag(dragAmount)
+                    },
+                    onDragEnd = { controller.endDrag(currentDropCallback) },
+                    onDragCancel = { controller.cancelDrag() },
+                )
+            }
+            .clickable {
+                if (isMultiSelectMode) onToggleSelect() else onClick()
+            }
+            .testTag("file_row_${item.name}"),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 6.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            // Instant drag handle — zero wait, immediate tactile drag!
+            Box(
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .size(40.dp)
+                    .onGloballyPositioned { handleCoords = it }
+                    .pointerInput(item.path) {
+                        detectDragGestures(
+                            onDragStart = { localOffset ->
+                                val rootPos = handleCoords?.takeIf { it.isAttached }
+                                    ?.localToRoot(localOffset) ?: Offset.Zero
+                                controller.startDrag(currentBatchProvider(), rootPos)
+                            },
+                            onDrag = { change, dragAmount ->
+                                change.consume()
+                                controller.updateDrag(dragAmount)
+                            },
+                            onDragEnd = { controller.endDrag(currentDropCallback) },
+                            onDragCancel = { controller.cancelDrag() },
+                        )
+                    }
+                    .testTag("drag_handle_${item.name}"),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.DragIndicator,
+                    contentDescription = "Drag ${item.name}",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+
+            if (isMultiSelectMode) {
+                IconButton(
+                    onClick = onToggleSelect,
+                    modifier = Modifier.size(36.dp),
+                ) {
+                    Icon(
+                        imageVector = if (isSelected) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
+                        contentDescription = if (isSelected) "Deselect ${item.name}" else "Select ${item.name}",
+                        tint = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Spacer(modifier = Modifier.width(4.dp))
+            }
+
+            FileThumbnailBadge(item = item, size = 44.dp, cornerRadius = 11.dp)
+
+            Spacer(modifier = Modifier.width(12.dp))
+
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = item.name,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (item.isStarred) {
+                        Icon(
+                            imageVector = Icons.Rounded.Star,
+                            contentDescription = "Starred",
+                            tint = MaterialTheme.colorScheme.secondary,
+                            modifier = Modifier.size(15.dp),
+                        )
+                    }
+                }
+
+                val subtitle = if (item.isDirectory) {
+                    val countText = if (item.childCount == 1) "1 item" else "${item.childCount} items"
+                    "$countText · ${formatFileSize(item.sizeBytes)}"
+                } else {
+                    "${item.type.label.uppercase()} · ${formatFileSize(item.sizeBytes)} · ${formatTimestamp(item.lastModified)}"
+                }
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+
+                AnimatedVisibility(visible = isHovered) {
+                    Text(
+                        text = stringResource(R.string.drop_into_folder, item.name),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+            }
+
+            IconButton(
+                onClick = onMoreClick,
+                modifier = Modifier.testTag("more_button_${item.name}"),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.MoreVert,
+                    contentDescription = "Options for ${item.name}",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun DraggableFileGridCard(
+    item: FileItem,
+    isSelected: Boolean,
+    isMultiSelectMode: Boolean,
+    dragBatchProvider: () -> List<FileItem>,
+    onClick: () -> Unit,
+    onToggleSelect: () -> Unit,
+    onMoreClick: () -> Unit,
+    onDropComplete: (List<FileItem>, DropTarget) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val controller = LocalDragDropController.current
+    val currentBatchProvider by rememberUpdatedState(dragBatchProvider)
+    val currentDropCallback by rememberUpdatedState(onDropComplete)
+    var cardCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    var handleCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+
+    val folderTarget = remember(item.path, item.name, item.isDirectory) {
+        if (item.isDirectory) {
+            DropTarget.FolderTarget(
+                key = "grid_folder_${item.path}",
+                folderPath = item.path,
+                folderName = item.name,
+                priority = 1,
+            )
+        } else {
+            null
+        }
+    }
+    if (folderTarget != null) {
+        RegisterDropTargetEffect(target = folderTarget)
+    }
+
+    val isHovered = folderTarget != null && controller.isTargetHovered(folderTarget.key)
+    val isBeingDragged = controller.isItemBeingDragged(item.path)
+
+    val scale by animateFloatAsState(
+        targetValue = if (isHovered) 1.04f else 1f,
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        label = "grid_hover_scale",
+    )
+    val containerColor by animateColorAsState(
+        targetValue = when {
+            isHovered -> MaterialTheme.colorScheme.primaryContainer
+            isSelected -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+            else -> MaterialTheme.colorScheme.surface
+        },
+        label = "grid_bg",
+    )
+    val borderColor by animateColorAsState(
+        targetValue = when {
+            isHovered -> MaterialTheme.colorScheme.primary
+            isSelected -> MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)
+            else -> MaterialTheme.colorScheme.outlineVariant
+        },
+        label = "grid_border",
+    )
+
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = containerColor,
+        border = BorderStroke(if (isHovered || isSelected) 2.dp else 1.dp, borderColor),
+        tonalElevation = if (isHovered) 5.dp else 0.dp,
+        modifier = modifier
+            .fillMaxWidth()
+            .scale(scale)
+            .alpha(if (isBeingDragged) 0.35f else 1f)
+            .onGloballyPositioned { cardCoords = it }
+            .then(
+                if (folderTarget != null) {
+                    Modifier.dropTargetBounds(controller, folderTarget)
+                } else {
+                    Modifier
+                }
+            )
+            .pointerInput(item.path) {
+                detectDragGesturesAfterLongPress(
+                    onDragStart = { localOffset ->
+                        val rootPos = cardCoords?.takeIf { it.isAttached }?.localToRoot(localOffset) ?: Offset.Zero
+                        controller.startDrag(currentBatchProvider(), rootPos)
+                    },
+                    onDrag = { change, dragAmount ->
+                        change.consume()
+                        controller.updateDrag(dragAmount)
+                    },
+                    onDragEnd = { controller.endDrag(currentDropCallback) },
+                    onDragCancel = { controller.cancelDrag() },
+                )
+            }
+            .clickable {
+                if (isMultiSelectMode) onToggleSelect() else onClick()
+            }
+            .testTag("file_card_${item.name}"),
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            // Visual header preview area
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(1.38f)
+                    .background(fileTypeAccent(item.type).copy(alpha = 0.11f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (item.type == FileType.IMAGE && item.file.exists()) {
+                    AsyncImage(
+                        model = item.file,
+                        contentDescription = item.name,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                } else {
+                    Icon(
+                        imageVector = fileTypeIcon(item.type),
+                        contentDescription = item.type.label,
+                        tint = fileTypeAccent(item.type),
+                        modifier = Modifier.size(44.dp),
+                    )
+                }
+
+                // Top-left drag handle pill
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(6.dp)
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.88f))
+                        .onGloballyPositioned { handleCoords = it }
+                        .pointerInput(item.path) {
+                            detectDragGestures(
+                                onDragStart = { localOffset ->
+                                    val rootPos = handleCoords?.takeIf { it.isAttached }
+                                        ?.localToRoot(localOffset) ?: Offset.Zero
+                                    controller.startDrag(currentBatchProvider(), rootPos)
+                                },
+                                onDrag = { change, dragAmount ->
+                                    change.consume()
+                                    controller.updateDrag(dragAmount)
+                                },
+                                onDragEnd = { controller.endDrag(currentDropCallback) },
+                                onDragCancel = { controller.cancelDrag() },
+                            )
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.DragIndicator,
+                        contentDescription = "Drag ${item.name}",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+
+                // Top-right selection or options pill
+                if (isMultiSelectMode) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(6.dp)
+                            .size(32.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.9f))
+                            .clickable(onClick = onToggleSelect),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = if (isSelected) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
+                            contentDescription = "Select",
+                            tint = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(6.dp)
+                            .size(32.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.88f))
+                            .clickable(onClick = onMoreClick),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.MoreVert,
+                            contentDescription = "Options for ${item.name}",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+
+                if (isHovered) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.primary,
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(bottom = 8.dp),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.drop_to_parent_breadcrumb),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onPrimary,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                        )
+                    }
+                }
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        text = item.name,
+                        style = MaterialTheme.typography.titleSmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (item.isStarred) {
+                        Icon(
+                            imageVector = Icons.Rounded.Star,
+                            contentDescription = "Starred",
+                            tint = MaterialTheme.colorScheme.secondary,
+                            modifier = Modifier.size(14.dp),
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(2.dp))
+                val meta = if (item.isDirectory) {
+                    "${item.childCount} items"
+                } else {
+                    "${item.type.label.uppercase()} · ${formatFileSize(item.sizeBytes)}"
+                }
+                Text(
+                    text = meta,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}

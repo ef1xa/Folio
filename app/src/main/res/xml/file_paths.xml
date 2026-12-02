@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <files-path
+        name="folio_workspace"
+        path="FolioWorkspace/" />
+    <cache-path
+        name="folio_cache"
+        path="." />
+</paths>

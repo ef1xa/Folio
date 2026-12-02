@@ -1,0 +1,601 @@
+package com.example.ui
+
+import android.content.Intent
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.width
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.DriveFileMove
+import androidx.compose.material.icons.automirrored.rounded.Sort
+import androidx.compose.material.icons.automirrored.rounded.ViewList
+import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.PieChart
+import androidx.compose.material.icons.outlined.StarOutline
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.GridView
+import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.PieChart
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.SelectAll
+import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material.icons.rounded.StarOutline
+import androidx.compose.material.icons.rounded.ViewCarousel
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.R
+import com.example.model.AppTab
+import com.example.model.FileItem
+import com.example.model.SortOption
+import com.example.model.ViewMode
+import com.example.model.inferMimeType
+import com.example.ui.components.CreateActionSheet
+import com.example.ui.components.CreateFolderDialog
+import com.example.ui.components.CreateTextFileDialog
+import com.example.ui.components.FileOptionsSheet
+import com.example.ui.components.MoveToFolderDialog
+import com.example.ui.components.RenameItemDialog
+import com.example.ui.dragdrop.DragDropOverlay
+import com.example.ui.dragdrop.DropTarget
+import com.example.ui.dragdrop.LocalDragDropController
+import com.example.ui.dragdrop.rememberDragDropController
+import com.example.ui.screens.FilesBrowserTab
+import com.example.ui.screens.RecentFilesTab
+import com.example.ui.screens.StarredItemsTab
+import com.example.ui.screens.StorageAndTrashTab
+import com.example.ui.viewer.FileViewerScreen
+import com.example.viewmodel.FileManagerViewModel
+
+private data class NavDestination(
+    val tab: AppTab,
+    val labelRes: Int,
+    val selectedIcon: ImageVector,
+    val unselectedIcon: ImageVector,
+)
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun FolioApp(
+    viewModel: FileManagerViewModel = viewModel(),
+) {
+    val context = LocalContext.current
+    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val dragController = rememberDragDropController()
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    // Sheet & Dialog state
+    var showCreateSheet by remember { mutableStateOf(false) }
+    var showCreateFolderDialog by remember { mutableStateOf(false) }
+    var showCreateFileDialog by remember { mutableStateOf(false) }
+    var optionsSheetItem by remember { mutableStateOf<FileItem?>(null) }
+    var renameDialogItem by remember { mutableStateOf<FileItem?>(null) }
+    var moveDialogItems by remember { mutableStateOf<List<FileItem>?>(null) }
+    var pendingExportItem by remember { mutableStateOf<FileItem?>(null) }
+    var showSortMenu by remember { mutableStateOf(false) }
+
+    // Zero-permission Android Photo Picker (Google Play policy compliant)
+    val photoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 12),
+        onResult = { uris ->
+            if (uris.isNotEmpty()) viewModel.importUris(uris)
+        },
+    )
+
+    // Zero-permission Storage Access Framework document importer
+    val documentImportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments(),
+        onResult = { uris ->
+            if (uris.isNotEmpty()) viewModel.importUris(uris)
+        },
+    )
+
+    // Zero-permission Storage Access Framework exporter
+    val exportDocumentLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("*/*"),
+        onResult = { uri ->
+            val targetItem = pendingExportItem
+            pendingExportItem = null
+            if (uri != null && targetItem != null) {
+                viewModel.exportFile(targetItem, uri)
+            }
+        },
+    )
+
+    fun shareFile(item: FileItem) {
+        if (item.isDirectory) return
+        runCatching {
+            val uri = viewModel.repository.getShareUri(item.file)
+            val intent = Intent(Intent.ACTION_SEND).apply {
+                type = inferMimeType(item.file)
+                putExtra(Intent.EXTRA_STREAM, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            context.startActivity(Intent.createChooser(intent, "Share ${item.name}"))
+        }
+    }
+
+    fun exportFile(item: FileItem) {
+        if (item.isDirectory) return
+        pendingExportItem = item
+        exportDocumentLauncher.launch(item.name)
+    }
+
+    fun handleDrop(items: List<FileItem>, target: DropTarget) {
+        when (target) {
+            is DropTarget.FolderTarget -> viewModel.moveItemsToFolder(items, target.folderPath, target.folderName)
+            DropTarget.MoveUpDock -> viewModel.moveItemsToParent(items)
+            DropTarget.StarDock -> viewModel.toggleStarItems(items)
+            DropTarget.TrashDock -> viewModel.moveItemsToTrash(items)
+        }
+    }
+
+    // Snackbar feedback with optional Undo action
+    LaunchedEffect(state.feedback?.id) {
+        val fb = state.feedback ?: return@LaunchedEffect
+        val result = snackbarHostState.showSnackbar(
+            message = fb.message,
+            actionLabel = if (fb.undoAction != null) "Undo" else null,
+            duration = if (fb.undoAction != null) SnackbarDuration.Long else SnackbarDuration.Short,
+        )
+        if (result == SnackbarResult.ActionPerformed && fb.undoAction != null) {
+            viewModel.performUndo(fb.undoAction)
+        }
+        viewModel.clearFeedback()
+    }
+
+    // Back navigation hierarchy
+    BackHandler(
+        enabled = state.viewingFile == null &&
+            (state.isMultiSelectMode || state.isSearchActive || state.canNavigateUp || state.currentTab != AppTab.FILES),
+    ) {
+        when {
+            state.isMultiSelectMode -> viewModel.clearSelection()
+            state.isSearchActive -> viewModel.setSearchActive(false)
+            state.currentTab != AppTab.FILES -> viewModel.selectTab(AppTab.FILES)
+            state.canNavigateUp -> viewModel.navigateUp()
+        }
+    }
+
+    val destinations = remember {
+        listOf(
+            NavDestination(AppTab.FILES, R.string.nav_files, Icons.Rounded.Folder, Icons.Outlined.Folder),
+            NavDestination(AppTab.RECENT, R.string.nav_recent, Icons.Rounded.History, Icons.Outlined.History),
+            NavDestination(AppTab.STARRED, R.string.nav_starred, Icons.Rounded.Star, Icons.Outlined.StarOutline),
+            NavDestination(AppTab.STORAGE, R.string.nav_storage, Icons.Rounded.PieChart, Icons.Outlined.PieChart),
+        )
+    }
+
+    CompositionLocalProvider(LocalDragDropController provides dragController) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                val useNavRail = maxWidth >= 720.dp
+
+                Row(modifier = Modifier.fillMaxSize()) {
+                    if (useNavRail) {
+                        NavigationRail(
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                            modifier = Modifier.fillMaxHeight(),
+                        ) {
+                            destinations.forEach { dest ->
+                                val selected = state.currentTab == dest.tab
+                                NavigationRailItem(
+                                    selected = selected,
+                                    onClick = { viewModel.selectTab(dest.tab) },
+                                    icon = {
+                                        Icon(
+                                            imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
+                                            contentDescription = stringResource(dest.labelRes),
+                                        )
+                                    },
+                                    label = { Text(stringResource(dest.labelRes)) },
+                                    modifier = Modifier.testTag("nav_rail_${dest.tab.name.lowercase()}"),
+                                )
+                            }
+                        }
+                    }
+
+                    Scaffold(
+                        modifier = Modifier.weight(1f),
+                        containerColor = MaterialTheme.colorScheme.background,
+                        contentWindowInsets = WindowInsets.safeDrawing,
+                        snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+                        topBar = {
+                            if (state.isMultiSelectMode) {
+                                TopAppBar(
+                                    colors = TopAppBarDefaults.topAppBarColors(
+                                        containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                        titleContentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    ),
+                                    navigationIcon = {
+                                        IconButton(onClick = viewModel::clearSelection) {
+                                            Icon(Icons.Rounded.Close, contentDescription = "Clear selection")
+                                        }
+                                    },
+                                    title = {
+                                        Text(
+                                            text = "${state.selectedPaths.size} selected",
+                                            style = MaterialTheme.typography.titleMedium,
+                                        )
+                                    },
+                                    actions = {
+                                        val selectedItems = state.items.filter { it.path in state.selectedPaths }
+                                        IconButton(onClick = viewModel::selectAllInCurrentView) {
+                                            Icon(Icons.Rounded.SelectAll, contentDescription = "Select all")
+                                        }
+                                        IconButton(onClick = { moveDialogItems = selectedItems }) {
+                                            Icon(Icons.AutoMirrored.Rounded.DriveFileMove, contentDescription = "Move selected")
+                                        }
+                                        IconButton(onClick = { viewModel.toggleStarItems(selectedItems) }) {
+                                            Icon(Icons.Rounded.StarOutline, contentDescription = "Star selected")
+                                        }
+                                        IconButton(onClick = { viewModel.moveItemsToTrash(selectedItems) }) {
+                                            Icon(
+                                                Icons.Rounded.DeleteOutline,
+                                                contentDescription = "Trash selected",
+                                                tint = MaterialTheme.colorScheme.error,
+                                            )
+                                        }
+                                    },
+                                )
+                            } else if (state.isSearchActive && state.currentTab == AppTab.FILES) {
+                                TopAppBar(
+                                    colors = TopAppBarDefaults.topAppBarColors(
+                                        containerColor = MaterialTheme.colorScheme.surface,
+                                    ),
+                                    navigationIcon = {
+                                        IconButton(onClick = { viewModel.setSearchActive(false) }) {
+                                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Close search")
+                                        }
+                                    },
+                                    title = {
+                                        OutlinedTextField(
+                                            value = state.searchQuery,
+                                            onValueChange = viewModel::updateSearchQuery,
+                                            singleLine = true,
+                                            placeholder = { Text(stringResource(R.string.search_placeholder)) },
+                                            trailingIcon = {
+                                                if (state.searchQuery.isNotEmpty()) {
+                                                    IconButton(onClick = { viewModel.updateSearchQuery("") }) {
+                                                        Icon(Icons.Rounded.Close, contentDescription = "Clear query")
+                                                    }
+                                                }
+                                            },
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("search_text_field"),
+                                        )
+                                    },
+                                )
+                            } else {
+                                TopAppBar(
+                                    colors = TopAppBarDefaults.topAppBarColors(
+                                        containerColor = MaterialTheme.colorScheme.background,
+                                    ),
+                                    navigationIcon = {
+                                        if (state.currentTab == AppTab.FILES && state.canNavigateUp) {
+                                            IconButton(
+                                                onClick = { viewModel.navigateUp() },
+                                                modifier = Modifier.testTag("navigate_up_button"),
+                                            ) {
+                                                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Parent folder")
+                                            }
+                                        }
+                                    },
+                                    title = {
+                                        val titleText = when (state.currentTab) {
+                                            AppTab.FILES -> state.breadcrumbs.lastOrNull()?.let {
+                                                if (it.isRoot) stringResource(R.string.app_name) else it.name
+                                            } ?: stringResource(R.string.app_name)
+                                            AppTab.RECENT -> stringResource(R.string.nav_recent)
+                                            AppTab.STARRED -> stringResource(R.string.nav_starred)
+                                            AppTab.STORAGE -> stringResource(R.string.nav_storage)
+                                        }
+                                        Text(
+                                            text = titleText,
+                                            style = MaterialTheme.typography.headlineSmall,
+                                        )
+                                    },
+                                    actions = {
+                                        if (state.currentTab == AppTab.FILES) {
+                                            IconButton(
+                                                onClick = { viewModel.setSearchActive(true) },
+                                                modifier = Modifier.testTag("search_action_button"),
+                                            ) {
+                                                Icon(Icons.Rounded.Search, contentDescription = "Search files")
+                                            }
+                                            if (!useNavRail) {
+                                                IconButton(
+                                                    onClick = viewModel::toggleQuickShelf,
+                                                    modifier = Modifier.testTag("toggle_quick_shelf_button"),
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.ViewCarousel,
+                                                        contentDescription = "Toggle quick drop shelf",
+                                                        tint = if (state.showQuickShelf) {
+                                                            MaterialTheme.colorScheme.primary
+                                                        } else {
+                                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                                        },
+                                                    )
+                                                }
+                                            }
+                                            IconButton(
+                                                onClick = viewModel::toggleViewMode,
+                                                modifier = Modifier.testTag("toggle_view_mode_button"),
+                                            ) {
+                                                Icon(
+                                                    imageVector = if (state.viewMode == ViewMode.LIST) {
+                                                        Icons.Rounded.GridView
+                                                    } else {
+                                                        Icons.AutoMirrored.Rounded.ViewList
+                                                    },
+                                                    contentDescription = "Toggle list or grid view",
+                                                )
+                                            }
+                                            Box {
+                                                IconButton(
+                                                    onClick = { showSortMenu = true },
+                                                    modifier = Modifier.testTag("sort_menu_button"),
+                                                ) {
+                                                    Icon(Icons.AutoMirrored.Rounded.Sort, contentDescription = "Sort files")
+                                                }
+                                                DropdownMenu(
+                                                    expanded = showSortMenu,
+                                                    onDismissRequest = { showSortMenu = false },
+                                                ) {
+                                                    SortOption.entries.forEach { option ->
+                                                        DropdownMenuItem(
+                                                            text = { Text(option.label) },
+                                                            trailingIcon = {
+                                                                if (state.sortOption == option) {
+                                                                    Icon(Icons.Rounded.Check, contentDescription = null)
+                                                                }
+                                                            },
+                                                            onClick = {
+                                                                viewModel.setSortOption(option)
+                                                                showSortMenu = false
+                                                            },
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    },
+                                )
+                            }
+                        },
+                        floatingActionButton = {
+                            if (state.currentTab == AppTab.FILES && !dragController.isDragging && !state.isMultiSelectMode) {
+                                ExtendedFloatingActionButton(
+                                    onClick = { showCreateSheet = true },
+                                    containerColor = MaterialTheme.colorScheme.primary,
+                                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                                    icon = { Icon(Icons.Rounded.Add, contentDescription = null) },
+                                    text = { Text("Add") },
+                                    modifier = Modifier.testTag("fab_add_content"),
+                                )
+                            }
+                        },
+                        bottomBar = {
+                            if (!useNavRail && !dragController.isDragging) {
+                                NavigationBar(
+                                    containerColor = MaterialTheme.colorScheme.surface,
+                                    tonalElevation = 2.dp,
+                                ) {
+                                    destinations.forEach { dest ->
+                                        val selected = state.currentTab == dest.tab
+                                        NavigationBarItem(
+                                            selected = selected,
+                                            onClick = { viewModel.selectTab(dest.tab) },
+                                            icon = {
+                                                Icon(
+                                                    imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
+                                                    contentDescription = stringResource(dest.labelRes),
+                                                )
+                                            },
+                                            label = { Text(stringResource(dest.labelRes)) },
+                                            modifier = Modifier.testTag("nav_bar_${dest.tab.name.lowercase()}"),
+                                        )
+                                    }
+                                }
+                            }
+                        },
+                    ) { innerPadding ->
+                        val bodyModifier = Modifier
+                            .fillMaxSize()
+                            .padding(innerPadding)
+
+                        when (state.currentTab) {
+                            AppTab.FILES -> FilesBrowserTab(
+                                state = state,
+                                workspaceRootPath = viewModel.repository.workspaceRoot.canonicalPath,
+                                onNavigateFolder = viewModel::navigateToDirectory,
+                                onOpenItem = viewModel::openItem,
+                                onToggleSelect = viewModel::toggleSelection,
+                                onOpenOptions = { optionsSheetItem = it },
+                                onDropComplete = ::handleDrop,
+                                onDismissDragTip = viewModel::dismissDragTip,
+                                onRequestCreateFolder = { showCreateFolderDialog = true },
+                                modifier = bodyModifier,
+                            )
+                            AppTab.RECENT -> RecentFilesTab(
+                                files = state.recentFiles,
+                                selectedFilter = state.recentFilter,
+                                onSelectFilter = viewModel::setRecentFilter,
+                                onOpenItem = viewModel::openItem,
+                                onOpenOptions = { optionsSheetItem = it },
+                                onDropComplete = ::handleDrop,
+                                modifier = bodyModifier,
+                            )
+                            AppTab.STARRED -> StarredItemsTab(
+                                items = state.starredItems,
+                                onOpenItem = viewModel::openItem,
+                                onOpenOptions = { optionsSheetItem = it },
+                                onDropComplete = ::handleDrop,
+                                modifier = bodyModifier,
+                            )
+                            AppTab.STORAGE -> StorageAndTrashTab(
+                                totalBytes = state.storageTotalBytes,
+                                breakdown = state.storageBreakdown,
+                                trashEntries = state.trashEntries,
+                                onRestoreTrash = viewModel::restoreTrashEntry,
+                                onDeleteForever = viewModel::deleteTrashEntryPermanently,
+                                onEmptyTrash = viewModel::emptyTrash,
+                                modifier = bodyModifier,
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Global Floating Drag Preview & Quick-Action Drop Dock Overlay
+            DragDropOverlay(
+                controller = dragController,
+                canMoveUp = state.currentTab == AppTab.FILES && state.canNavigateUp,
+            )
+
+            // Full-Screen Built-In Multi-Format File Viewer
+            AnimatedVisibility(
+                visible = state.viewingFile != null,
+                enter = slideInVertically(initialOffsetY = { it / 6 }) + fadeIn(),
+                exit = slideOutVertically(targetOffsetY = { it / 6 }) + fadeOut(),
+            ) {
+                state.viewingFile?.let { file ->
+                    FileViewerScreen(
+                        file = file,
+                        siblingImages = state.viewerSiblingImages,
+                        repository = viewModel.repository,
+                        onBack = viewModel::closeViewer,
+                        onSwitchImage = viewModel::switchViewerFile,
+                        onToggleStar = { viewModel.toggleStarItems(listOf(it)) },
+                        onShare = ::shareFile,
+                        onExport = ::exportFile,
+                        onDelete = { viewModel.moveItemsToTrash(listOf(it)) },
+                        onFileModified = viewModel::refreshAll,
+                    )
+                }
+            }
+        }
+    }
+
+    // Bottom Sheets & Dialogs
+    if (showCreateSheet) {
+        CreateActionSheet(
+            onDismiss = { showCreateSheet = false },
+            onCreateFolder = { showCreateFolderDialog = true },
+            onCreateDocument = { showCreateFileDialog = true },
+            onImportPhotos = {
+                photoPickerLauncher.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                )
+            },
+            onImportFiles = {
+                documentImportLauncher.launch(arrayOf("*/*"))
+            },
+        )
+    }
+
+    if (showCreateFolderDialog) {
+        CreateFolderDialog(
+            onDismiss = { showCreateFolderDialog = false },
+            onConfirm = viewModel::createFolder,
+        )
+    }
+
+    if (showCreateFileDialog) {
+        CreateTextFileDialog(
+            onDismiss = { showCreateFileDialog = false },
+            onConfirm = viewModel::createTextFile,
+        )
+    }
+
+    optionsSheetItem?.let { item ->
+        FileOptionsSheet(
+            item = item,
+            onDismiss = { optionsSheetItem = null },
+            onOpen = { viewModel.openItem(item) },
+            onRename = { renameDialogItem = item },
+            onDuplicate = { viewModel.duplicateItem(item) },
+            onMove = { moveDialogItems = listOf(item) },
+            onToggleStar = { viewModel.toggleStarItems(listOf(item)) },
+            onShare = { shareFile(item) },
+            onExport = { exportFile(item) },
+            onDelete = { viewModel.moveItemsToTrash(listOf(item)) },
+        )
+    }
+
+    renameDialogItem?.let { item ->
+        RenameItemDialog(
+            item = item,
+            onDismiss = { renameDialogItem = null },
+            onConfirm = { newName -> viewModel.renameItem(item, newName) },
+        )
+    }
+
+    moveDialogItems?.let { items ->
+        MoveToFolderDialog(
+            itemsToMove = items,
+            workspaceRootPath = viewModel.repository.workspaceRoot.canonicalPath,
+            allFolders = state.allFolders,
+            onDismiss = { moveDialogItems = null },
+            onSelectDestination = { path, name ->
+                viewModel.moveItemsToFolder(items, path, name)
+            },
+        )
+    }
+}

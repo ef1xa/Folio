@@ -1,0 +1,695 @@
+package com.example.ui.viewer
+
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.pdf.PdfRenderer
+import android.media.MediaPlayer
+import android.os.ParcelFileDescriptor
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.NavigateBefore
+import androidx.compose.material.icons.automirrored.rounded.NavigateNext
+import androidx.compose.material.icons.automirrored.rounded.RotateRight
+import androidx.compose.material.icons.rounded.Contrast
+import androidx.compose.material.icons.rounded.Forward5
+import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Replay5
+import androidx.compose.material.icons.rounded.ZoomIn
+import androidx.compose.material.icons.rounded.ZoomOut
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
+import com.example.R
+import com.example.model.FileItem
+import com.example.model.formatFileSize
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.withContext
+import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.sin
+
+@Composable
+fun ImageViewerPane(
+    item: FileItem,
+    siblingImages: List<FileItem>,
+    onSwitchImage: (FileItem) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var scale by remember(item.path) { mutableFloatStateOf(1f) }
+    var offset by remember(item.path) { mutableStateOf(Offset.Zero) }
+    var rotationDegrees by remember(item.path) { mutableFloatStateOf(0f) }
+    var darkCanvas by remember { mutableStateOf(true) }
+    var dimensionsText by remember(item.path) { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(item.path) {
+        dimensionsText = withContext(Dispatchers.IO) {
+            runCatching {
+                val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeFile(item.path, opts)
+                if (opts.outWidth > 0 && opts.outHeight > 0) "${opts.outWidth} × ${opts.outHeight} px" else null
+            }.getOrNull()
+        }
+    }
+
+    val currentIndex = remember(item.path, siblingImages) {
+        siblingImages.indexOfFirst { it.path == item.path }
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(if (darkCanvas) Color(0xFF0C1018) else MaterialTheme.colorScheme.background),
+    ) {
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .pointerInput(item.path) {
+                    detectTapGestures(
+                        onDoubleTap = {
+                            if (scale > 1.2f) {
+                                scale = 1f
+                                offset = Offset.Zero
+                            } else {
+                                scale = 2.5f
+                            }
+                        },
+                    )
+                }
+                .pointerInput(item.path) {
+                    detectTransformGestures { _, pan, zoom, _ ->
+                        val nextScale = (scale * zoom).coerceIn(1f, 5f)
+                        scale = nextScale
+                        offset = if (nextScale > 1.02f) {
+                            Offset(
+                                x = (offset.x + pan.x).coerceIn(-900f, 900f),
+                                y = (offset.y + pan.y).coerceIn(-900f, 900f),
+                            )
+                        } else {
+                            Offset.Zero
+                        }
+                    }
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            AsyncImage(
+                model = item.file,
+                contentDescription = item.name,
+                contentScale = ContentScale.Fit,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer(
+                        scaleX = scale,
+                        scaleY = scale,
+                        translationX = offset.x,
+                        translationY = offset.y,
+                        rotationZ = rotationDegrees,
+                    )
+                    .testTag("viewer_image_canvas"),
+            )
+
+            // Sibling previous/next arrows when folder has multiple images
+            if (siblingImages.size > 1 && currentIndex >= 0) {
+                if (currentIndex > 0) {
+                    FilledTonalIconButton(
+                        onClick = { onSwitchImage(siblingImages[currentIndex - 1]) },
+                        modifier = Modifier
+                            .align(Alignment.CenterStart)
+                            .padding(start = 12.dp)
+                            .testTag("viewer_prev_image"),
+                    ) {
+                        Icon(Icons.AutoMirrored.Rounded.NavigateBefore, contentDescription = "Previous image")
+                    }
+                }
+                if (currentIndex < siblingImages.lastIndex) {
+                    FilledTonalIconButton(
+                        onClick = { onSwitchImage(siblingImages[currentIndex + 1]) },
+                        modifier = Modifier
+                            .align(Alignment.CenterEnd)
+                            .padding(end = 12.dp)
+                            .testTag("viewer_next_image"),
+                    ) {
+                        Icon(Icons.AutoMirrored.Rounded.NavigateNext, contentDescription = "Next image")
+                    }
+                }
+            }
+        }
+
+        // Bottom control & metadata strip
+        Surface(
+            color = MaterialTheme.colorScheme.surfaceContainer,
+            tonalElevation = 4.dp,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    val info = buildString {
+                        dimensionsText?.let { append(it).append(" · ") }
+                        append(formatFileSize(item.sizeBytes))
+                        if (siblingImages.size > 1 && currentIndex >= 0) {
+                            append(" · ${currentIndex + 1}/${siblingImages.size}")
+                        }
+                    }
+                    Text(
+                        text = info,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        text = "${(scale * 100).toInt()}% zoom · Double-tap or pinch",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+                    )
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    IconButton(onClick = { rotationDegrees = (rotationDegrees + 90f) % 360f }) {
+                        Icon(Icons.AutoMirrored.Rounded.RotateRight, contentDescription = "Rotate 90 degrees")
+                    }
+                    IconButton(onClick = { darkCanvas = !darkCanvas }) {
+                        Icon(Icons.Rounded.Contrast, contentDescription = "Toggle canvas backdrop")
+                    }
+                    IconButton(
+                        onClick = {
+                            scale = 1f
+                            offset = Offset.Zero
+                            rotationDegrees = 0f
+                        },
+                    ) {
+                        Icon(Icons.Rounded.Refresh, contentDescription = "Reset zoom and rotation")
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun PdfViewerPane(
+    item: FileItem,
+    modifier: Modifier = Modifier,
+) {
+    var pageCount by remember(item.path) { mutableIntStateOf(0) }
+    var currentPage by remember(item.path) { mutableIntStateOf(0) }
+    var renderedBitmap by remember(item.path) { mutableStateOf<Bitmap?>(null) }
+    var isRendering by remember(item.path) { mutableStateOf(true) }
+    var errorMessage by remember(item.path) { mutableStateOf<String?>(null) }
+    var zoomScale by remember(item.path) { mutableFloatStateOf(1f) }
+    var panOffset by remember(item.path) { mutableStateOf(Offset.Zero) }
+
+    LaunchedEffect(item.path, currentPage) {
+        isRendering = true
+        errorMessage = null
+        val result = withContext(Dispatchers.IO) {
+            runCatching {
+                ParcelFileDescriptor.open(item.file, ParcelFileDescriptor.MODE_READ_ONLY).use { fd ->
+                    PdfRenderer(fd).use { renderer ->
+                        val total = renderer.pageCount
+                        if (total <= 0) error("PDF has no pages.")
+                        val safePage = currentPage.coerceIn(0, total - 1)
+                        renderer.openPage(safePage).use { page ->
+                            val renderScale = 2.2f
+                            val width = (page.width * renderScale).toInt().coerceIn(300, 2200)
+                            val height = (page.height * renderScale).toInt().coerceIn(300, 3000)
+                            val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+                            bmp.eraseColor(android.graphics.Color.WHITE)
+                            page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                            total to bmp
+                        }
+                    }
+                }
+            }
+        }
+        result.onSuccess { (total, bmp) ->
+            pageCount = total
+            renderedBitmap = bmp
+            isRendering = false
+        }.onFailure { err ->
+            errorMessage = err.message ?: "Unable to open PDF."
+            isRendering = false
+        }
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.surfaceContainerLow),
+    ) {
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .pointerInput(item.path, currentPage) {
+                    detectTransformGestures { _, pan, zoom, _ ->
+                        val next = (zoomScale * zoom).coerceIn(1f, 3.5f)
+                        zoomScale = next
+                        panOffset = if (next > 1.02f) {
+                            Offset(
+                                x = (panOffset.x + pan.x).coerceIn(-700f, 700f),
+                                y = (panOffset.y + pan.y).coerceIn(-900f, 900f),
+                            )
+                        } else {
+                            Offset.Zero
+                        }
+                    }
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            when {
+                errorMessage != null -> {
+                    Text(
+                        text = errorMessage ?: "Failed to render PDF",
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodyLarge,
+                        modifier = Modifier.padding(24.dp),
+                    )
+                }
+                renderedBitmap != null -> {
+                    Surface(
+                        shadowElevation = 8.dp,
+                        shape = RoundedCornerShape(8.dp),
+                        color = Color.White,
+                        modifier = Modifier
+                            .padding(16.dp)
+                            .graphicsLayer(
+                                scaleX = zoomScale,
+                                scaleY = zoomScale,
+                                translationX = panOffset.x,
+                                translationY = panOffset.y,
+                            ),
+                    ) {
+                        Image(
+                            bitmap = renderedBitmap!!.asImageBitmap(),
+                            contentDescription = "PDF page ${currentPage + 1}",
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .testTag("viewer_pdf_page"),
+                        )
+                    }
+                }
+            }
+
+            if (isRendering) {
+                CircularProgressIndicator(modifier = Modifier.size(36.dp))
+            }
+        }
+
+        // Page switcher and zoom controls
+        Surface(
+            color = MaterialTheme.colorScheme.surface,
+            tonalElevation = 4.dp,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        FilledTonalIconButton(
+                            onClick = {
+                                if (currentPage > 0) {
+                                    currentPage--
+                                    zoomScale = 1f
+                                    panOffset = Offset.Zero
+                                }
+                            },
+                            enabled = currentPage > 0,
+                            modifier = Modifier.testTag("pdf_prev_page"),
+                        ) {
+                            Icon(Icons.AutoMirrored.Rounded.NavigateBefore, contentDescription = "Previous page")
+                        }
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Text(
+                            text = if (pageCount > 0) {
+                                stringResource(R.string.viewer_page_indicator, currentPage + 1, pageCount)
+                            } else {
+                                "Loading PDF…"
+                            },
+                            style = MaterialTheme.typography.labelLarge,
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        FilledTonalIconButton(
+                            onClick = {
+                                if (currentPage < pageCount - 1) {
+                                    currentPage++
+                                    zoomScale = 1f
+                                    panOffset = Offset.Zero
+                                }
+                            },
+                            enabled = currentPage < pageCount - 1,
+                            modifier = Modifier.testTag("pdf_next_page"),
+                        ) {
+                            Icon(Icons.AutoMirrored.Rounded.NavigateNext, contentDescription = "Next page")
+                        }
+                    }
+
+                    Row {
+                        IconButton(
+                            onClick = { zoomScale = (zoomScale - 0.5f).coerceAtLeast(1f) },
+                            enabled = zoomScale > 1f,
+                        ) {
+                            Icon(Icons.Rounded.ZoomOut, contentDescription = "Zoom out")
+                        }
+                        IconButton(
+                            onClick = { zoomScale = (zoomScale + 0.5f).coerceAtMost(3.5f) },
+                            enabled = zoomScale < 3.5f,
+                        ) {
+                            Icon(Icons.Rounded.ZoomIn, contentDescription = "Zoom in")
+                        }
+                    }
+                }
+
+                if (pageCount > 1) {
+                    LazyRow(
+                        contentPadding = PaddingValues(vertical = 2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        items(pageCount) { pageIdx ->
+                            val selected = pageIdx == currentPage
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainer,
+                                modifier = Modifier.clickable {
+                                    currentPage = pageIdx
+                                    zoomScale = 1f
+                                    panOffset = Offset.Zero
+                                },
+                            ) {
+                                Text(
+                                    text = "P${pageIdx + 1}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun AudioPlayerPane(
+    item: FileItem,
+    modifier: Modifier = Modifier,
+) {
+    var mediaPlayer by remember(item.path) { mutableStateOf<MediaPlayer?>(null) }
+    var isPlaying by remember(item.path) { mutableStateOf(false) }
+    var positionMs by remember(item.path) { mutableIntStateOf(0) }
+    var durationMs by remember(item.path) { mutableIntStateOf(1) }
+    var loadError by remember(item.path) { mutableStateOf<String?>(null) }
+
+    DisposableEffect(item.path) {
+        val player = runCatching {
+            MediaPlayer().apply {
+                setDataSource(item.path)
+                prepare()
+                durationMs = duration.coerceAtLeast(1)
+                setOnCompletionListener {
+                    isPlaying = false
+                    positionMs = durationMs
+                }
+            }
+        }.onFailure { err ->
+            loadError = err.message ?: "Unable to play audio file."
+        }.getOrNull()
+        mediaPlayer = player
+
+        onDispose {
+            runCatching {
+                player?.stop()
+                player?.release()
+            }
+            mediaPlayer = null
+        }
+    }
+
+    LaunchedEffect(isPlaying, mediaPlayer) {
+        while (isActive && isPlaying) {
+            mediaPlayer?.let { mp ->
+                runCatching {
+                    if (mp.isPlaying) positionMs = mp.currentPosition
+                }
+            }
+            delay(80L)
+        }
+    }
+
+    val infiniteTransition = rememberInfiniteTransition(label = "eq_wave")
+    val wavePhase by infiniteTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 6.28318f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1400, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "eq_phase",
+    )
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .padding(24.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Surface(
+            shape = RoundedCornerShape(24.dp),
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            tonalElevation = 2.dp,
+            modifier = Modifier
+                .widthIn(max = 460.dp)
+                .fillMaxWidth(),
+        ) {
+            Column(
+                modifier = Modifier.padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(18.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(84.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primaryContainer),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.GraphicEq,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(42.dp),
+                    )
+                }
+
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(
+                        text = item.name,
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "${item.extension.uppercase()} · ${formatFileSize(item.sizeBytes)}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+
+                // Live animated waveform bars
+                val barColor = MaterialTheme.colorScheme.primary
+                val idleColor = MaterialTheme.colorScheme.outlineVariant
+                Canvas(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(64.dp),
+                ) {
+                    val barCount = 28
+                    val spacing = size.width / barCount
+                    val barWidth = spacing * 0.56f
+                    val progressRatio = (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+                    for (i in 0 until barCount) {
+                        val normX = i.toFloat() / barCount
+                        val baseAmp = 0.25f + 0.55f * abs(sin(i * 0.72f + if (isPlaying) wavePhase else 0.4f))
+                        val barHeight = size.height * (if (isPlaying) baseAmp else baseAmp * 0.45f)
+                        val left = i * spacing + (spacing - barWidth) / 2f
+                        val top = (size.height - barHeight) / 2f
+                        drawRoundRect(
+                            color = if (normX <= progressRatio) barColor else idleColor,
+                            topLeft = Offset(left, top),
+                            size = Size(barWidth, barHeight),
+                            cornerRadius = CornerRadius(barWidth / 2f, barWidth / 2f),
+                        )
+                    }
+                }
+
+                if (loadError != null) {
+                    Text(
+                        text = loadError!!,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                } else {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Slider(
+                            value = positionMs.toFloat().coerceIn(0f, durationMs.toFloat()),
+                            onValueChange = { nextVal ->
+                                positionMs = nextVal.toInt()
+                                mediaPlayer?.seekTo(positionMs)
+                            },
+                            valueRange = 0f..durationMs.toFloat(),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(formatDurationMs(positionMs), style = MaterialTheme.typography.labelMedium)
+                            Text(formatDurationMs(durationMs), style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(18.dp),
+                    ) {
+                        FilledTonalIconButton(
+                            onClick = {
+                                val next = (positionMs - 5000).coerceAtLeast(0)
+                                positionMs = next
+                                mediaPlayer?.seekTo(next)
+                            },
+                        ) {
+                            Icon(Icons.Rounded.Replay5, contentDescription = "Rewind 5 seconds")
+                        }
+
+                        FilledIconButton(
+                            onClick = {
+                                mediaPlayer?.let { mp ->
+                                    if (mp.isPlaying) {
+                                        mp.pause()
+                                        isPlaying = false
+                                    } else {
+                                        if (positionMs >= durationMs - 100) {
+                                            mp.seekTo(0)
+                                            positionMs = 0
+                                        }
+                                        mp.start()
+                                        isPlaying = true
+                                    }
+                                }
+                            },
+                            modifier = Modifier
+                                .size(60.dp)
+                                .testTag("audio_play_pause_button"),
+                        ) {
+                            Icon(
+                                imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                contentDescription = if (isPlaying) "Pause audio" else "Play audio",
+                                modifier = Modifier.size(30.dp),
+                            )
+                        }
+
+                        FilledTonalIconButton(
+                            onClick = {
+                                val next = (positionMs + 5000).coerceAtMost(durationMs)
+                                positionMs = next
+                                mediaPlayer?.seekTo(next)
+                            },
+                        ) {
+                            Icon(Icons.Rounded.Forward5, contentDescription = "Forward 5 seconds")
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun formatDurationMs(ms: Int): String {
+    val totalSec = (ms / 1000).coerceAtLeast(0)
+    val mins = totalSec / 60
+    val secs = totalSec % 60
+    return String.format(Locale.US, "%d:%02d", mins, secs)
+}
