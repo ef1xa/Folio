@@ -41,12 +41,14 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.model.FileItem
+import com.example.model.MountedPhoneFolder
 import com.example.model.ViewMode
 import com.example.ui.components.BreadcrumbDropBar
 import com.example.ui.components.DraggableFileGridCard
 import com.example.ui.components.DraggableFileListRow
 import com.example.ui.components.FolderTreeSidebar
 import com.example.ui.components.QuickDropShelf
+import com.example.ui.components.StorageSourceBar
 import com.example.ui.dragdrop.DropTarget
 import com.example.viewmodel.FileManagerUiState
 
@@ -54,6 +56,10 @@ import com.example.viewmodel.FileManagerUiState
 fun FilesBrowserTab(
     state: FileManagerUiState,
     workspaceRootPath: String,
+    onSelectWorkspace: () -> Unit,
+    onSelectMountedFolder: (MountedPhoneFolder) -> Unit,
+    onDisconnectFolder: (MountedPhoneFolder) -> Unit,
+    onConnectPhoneFolder: () -> Unit,
     onNavigateFolder: (String) -> Unit,
     onOpenItem: (FileItem) -> Unit,
     onToggleSelect: (String) -> Unit,
@@ -63,13 +69,17 @@ fun FilesBrowserTab(
     onRequestCreateFolder: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val activeRootPath = state.activeRootPath.ifEmpty { workspaceRootPath }
+    val rootLabel = state.activeMountedFolder?.displayName ?: stringResource(R.string.home_folder_label)
+
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         val showSidebar = maxWidth >= 720.dp
 
         Row(modifier = Modifier.fillMaxSize()) {
             if (showSidebar) {
                 FolderTreeSidebar(
-                    workspaceRootPath = workspaceRootPath,
+                    activeRootPath = activeRootPath,
+                    rootLabel = rootLabel,
                     currentDirPath = state.currentDirPath,
                     folders = state.allFolders,
                     onFolderClick = onNavigateFolder,
@@ -78,6 +88,15 @@ fun FilesBrowserTab(
 
             Column(modifier = Modifier.weight(1f).fillMaxSize()) {
                 if (!state.isSearchActive) {
+                    StorageSourceBar(
+                        mountedFolders = state.mountedFolders,
+                        activeMountedFolder = state.activeMountedFolder,
+                        onSelectWorkspace = onSelectWorkspace,
+                        onSelectMountedFolder = onSelectMountedFolder,
+                        onDisconnectFolder = onDisconnectFolder,
+                        onConnectPhoneFolder = onConnectPhoneFolder,
+                    )
+
                     BreadcrumbDropBar(
                         segments = state.breadcrumbs,
                         onSegmentClick = onNavigateFolder,
@@ -89,7 +108,8 @@ fun FilesBrowserTab(
                     QuickDropShelf(
                         folders = state.allFolders,
                         currentDirPath = state.currentDirPath,
-                        workspaceRootPath = workspaceRootPath,
+                        activeRootPath = activeRootPath,
+                        rootLabel = rootLabel,
                         onFolderClick = onNavigateFolder,
                     )
                 }

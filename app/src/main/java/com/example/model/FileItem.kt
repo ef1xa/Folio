@@ -1,5 +1,7 @@
 package com.example.model
 
+import android.net.Uri
+import android.provider.DocumentsContract
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -38,6 +40,12 @@ enum class AppTab {
     STORAGE,
 }
 
+data class MountedPhoneFolder(
+    val treeUri: String,
+    val displayName: String,
+    val rootDocumentId: String,
+)
+
 data class FileItem(
     val path: String,
     val relativePath: String,
@@ -48,8 +56,17 @@ data class FileItem(
     val type: FileType,
     val childCount: Int = 0,
     val isStarred: Boolean = false,
+    val contentUri: String? = null,
+    val treeUri: String? = null,
+    val documentId: String? = null,
+    val parentDocumentId: String? = null,
+    val mimeType: String? = null,
 ) {
+    val isPhoneStorage: Boolean get() = contentUri != null
     val file: File get() = File(path)
+    val parsedUri: Uri? get() = contentUri?.let { Uri.parse(it) }
+    val coilModel: Any get() = parsedUri ?: File(path)
+    val starKey: String get() = contentUri ?: relativePath
     val extension: String
         get() = if (isDirectory) "" else name.substringAfterLast('.', "").lowercase(Locale.ROOT)
 }
@@ -58,6 +75,7 @@ data class BreadcrumbSegment(
     val name: String,
     val path: String,
     val isRoot: Boolean,
+    val documentId: String? = null,
 )
 
 data class StorageCategoryStats(
@@ -83,6 +101,27 @@ fun classifyFileType(file: File): FileType {
     return classifyExtension(file.extension)
 }
 
+fun classifyFromNameAndMime(name: String, mimeType: String?): FileType {
+    if (mimeType == DocumentsContract.Document.MIME_TYPE_DIR) return FileType.FOLDER
+    val ext = name.substringAfterLast('.', "")
+    if (ext.isNotBlank() && ext != name) {
+        val byExt = classifyExtension(ext)
+        if (byExt != FileType.OTHER) return byExt
+    }
+    val mime = mimeType?.lowercase(Locale.ROOT) ?: return FileType.OTHER
+    return when {
+        mime.startsWith("image/") -> FileType.IMAGE
+        mime == "application/pdf" -> FileType.PDF
+        mime == "text/markdown" -> FileType.MARKDOWN
+        mime == "text/csv" || mime == "text/tab-separated-values" -> FileType.CSV
+        mime == "application/json" || mime == "application/xml" || mime == "text/xml" ||
+            mime == "text/html" || mime == "text/css" || mime.contains("javascript") -> FileType.CODE
+        mime.startsWith("text/") -> FileType.TEXT
+        mime.startsWith("audio/") -> FileType.AUDIO
+        else -> FileType.OTHER
+    }
+}
+
 fun classifyExtension(extension: String): FileType {
     return when (extension.lowercase(Locale.ROOT)) {
         "png", "jpg", "jpeg", "webp", "gif", "bmp", "heic" -> FileType.IMAGE
@@ -96,8 +135,10 @@ fun classifyExtension(extension: String): FileType {
     }
 }
 
-fun inferMimeType(file: File): String {
-    return when (file.extension.lowercase(Locale.ROOT)) {
+fun inferMimeType(file: File): String = inferMimeTypeFromName(file.name)
+
+fun inferMimeTypeFromName(name: String): String {
+    return when (name.substringAfterLast('.', "").lowercase(Locale.ROOT)) {
         "png" -> "image/png"
         "jpg", "jpeg" -> "image/jpeg"
         "webp" -> "image/webp"

@@ -24,9 +24,12 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -46,11 +49,141 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.model.BreadcrumbSegment
 import com.example.model.FileItem
+import com.example.model.MountedPhoneFolder
 import com.example.ui.dragdrop.DropTarget
 import com.example.ui.dragdrop.LocalDragDropController
 import com.example.ui.dragdrop.RegisterDropTargetEffect
 import com.example.ui.dragdrop.dropTargetBounds
 import com.example.ui.theme.FolderAmber
+
+@Composable
+fun StorageSourceBar(
+    mountedFolders: List<MountedPhoneFolder>,
+    activeMountedFolder: MountedPhoneFolder?,
+    onSelectWorkspace: () -> Unit,
+    onSelectMountedFolder: (MountedPhoneFolder) -> Unit,
+    onDisconnectFolder: (MountedPhoneFolder) -> Unit,
+    onConnectPhoneFolder: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    LazyRow(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("storage_source_bar"),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        item(key = "source_workspace") {
+            val selected = activeMountedFolder == null
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface,
+                border = BorderStroke(
+                    width = 1.dp,
+                    color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                ),
+                modifier = Modifier
+                    .clickable(onClick = onSelectWorkspace)
+                    .testTag("source_chip_workspace"),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Home,
+                        contentDescription = null,
+                        tint = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Text(
+                        text = stringResource(R.string.workspace_source_label),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+            }
+        }
+
+        items(mountedFolders, key = { it.treeUri }) { folder ->
+            val selected = activeMountedFolder?.treeUri == folder.treeUri
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = if (selected) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.surface,
+                border = BorderStroke(
+                    width = 1.dp,
+                    color = if (selected) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.outlineVariant,
+                ),
+                modifier = Modifier
+                    .clickable { onSelectMountedFolder(folder) }
+                    .testTag("source_chip_phone_${folder.displayName}"),
+            ) {
+                Row(
+                    modifier = Modifier.padding(start = 12.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.PhoneAndroid,
+                        contentDescription = null,
+                        tint = if (selected) MaterialTheme.colorScheme.onTertiary else MaterialTheme.colorScheme.tertiary,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Text(
+                        text = folder.displayName,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = if (selected) MaterialTheme.colorScheme.onTertiary else MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "Disconnect ${folder.displayName}",
+                        tint = if (selected) {
+                            MaterialTheme.colorScheme.onTertiary.copy(alpha = 0.85f)
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        modifier = Modifier
+                            .size(16.dp)
+                            .clickable { onDisconnectFolder(folder) },
+                    )
+                }
+            }
+        }
+
+        item(key = "source_connect_phone") {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                modifier = Modifier
+                    .clickable(onClick = onConnectPhoneFolder)
+                    .testTag("connect_phone_folder_button"),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Add,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Text(
+                        text = stringResource(R.string.action_connect_phone_folder),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    )
+                }
+            }
+        }
+    }
+}
 
 @Composable
 fun BreadcrumbDropBar(
@@ -160,7 +293,8 @@ fun BreadcrumbDropBar(
 fun QuickDropShelf(
     folders: List<FileItem>,
     currentDirPath: String,
-    workspaceRootPath: String,
+    activeRootPath: String,
+    rootLabel: String,
     onFolderClick: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -168,7 +302,7 @@ fun QuickDropShelf(
     val topFolders = remember(folders, currentDirPath) {
         folders.filter { it.path != currentDirPath }.take(8)
     }
-    if (topFolders.isEmpty() && currentDirPath == workspaceRootPath) return
+    if (topFolders.isEmpty() && currentDirPath == activeRootPath) return
 
     Column(
         modifier = modifier
@@ -192,14 +326,14 @@ fun QuickDropShelf(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier.testTag("quick_drop_shelf"),
         ) {
-            if (currentDirPath != workspaceRootPath) {
-                item(key = "shelf_home") {
+            if (currentDirPath != activeRootPath) {
+                item(key = "shelf_root") {
                     QuickShelfPill(
-                        key = "shelf_home_target",
-                        folderPath = workspaceRootPath,
-                        label = stringResource(R.string.home_folder_label),
+                        key = "shelf_root_target",
+                        folderPath = activeRootPath,
+                        label = rootLabel,
                         isHome = true,
-                        onClick = { onFolderClick(workspaceRootPath) },
+                        onClick = { onFolderClick(activeRootPath) },
                     )
                 }
             }
@@ -293,7 +427,8 @@ private fun QuickShelfPill(
 
 @Composable
 fun FolderTreeSidebar(
-    workspaceRootPath: String,
+    activeRootPath: String,
+    rootLabel: String,
     currentDirPath: String,
     folders: List<FileItem>,
     onFolderClick: (String) -> Unit,
@@ -324,15 +459,15 @@ fun FolderTreeSidebar(
                 contentPadding = PaddingValues(10.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                item(key = "sidebar_home") {
+                item(key = "sidebar_root") {
                     SidebarFolderItem(
-                        key = "sidebar_target_home",
-                        path = workspaceRootPath,
-                        name = stringResource(R.string.home_folder_label),
+                        key = "sidebar_target_root",
+                        path = activeRootPath,
+                        name = rootLabel,
                         depth = 0,
-                        isActive = currentDirPath == workspaceRootPath,
+                        isActive = currentDirPath == activeRootPath,
                         isHome = true,
-                        onClick = { onFolderClick(workspaceRootPath) },
+                        onClick = { onFolderClick(activeRootPath) },
                     )
                 }
                 items(folders, key = { "sidebar_${it.path}" }) { folder ->

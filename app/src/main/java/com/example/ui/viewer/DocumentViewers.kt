@@ -64,11 +64,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.data.FileRepository
+import com.example.data.PhoneStorageRepository
 import com.example.model.FileItem
 import com.example.model.FileType
 import com.example.model.formatFileSize
 import com.example.model.formatTimestamp
-import com.example.model.inferMimeType
+import com.example.model.inferMimeTypeFromName
 import com.example.ui.theme.MonoFontFamily
 import kotlinx.coroutines.launch
 
@@ -76,6 +77,7 @@ import kotlinx.coroutines.launch
 fun TextCodeMarkdownViewerPane(
     item: FileItem,
     repository: FileRepository,
+    phoneStorage: PhoneStorageRepository,
     onSaved: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -90,7 +92,9 @@ fun TextCodeMarkdownViewerPane(
 
     LaunchedEffect(item.path) {
         isLoading = true
-        repository.readTextFile(item.file)
+        val readResult = item.parsedUri?.let { phoneStorage.readText(it) }
+            ?: repository.readTextFile(item.file)
+        readResult
             .onSuccess {
                 rawText = it
                 draftText = it
@@ -156,7 +160,9 @@ fun TextCodeMarkdownViewerPane(
                     Button(
                         onClick = {
                             scope.launch {
-                                repository.writeTextFile(item.file, draftText)
+                                val writeResult = item.parsedUri?.let { phoneStorage.writeText(it, draftText) }
+                                    ?: repository.writeTextFile(item.file, draftText)
+                                writeResult
                                     .onSuccess {
                                         rawText = draftText
                                         isEditing = false
@@ -446,6 +452,7 @@ private fun highlightCodeLine(
 fun CsvTableViewerPane(
     item: FileItem,
     repository: FileRepository,
+    phoneStorage: PhoneStorageRepository,
     modifier: Modifier = Modifier,
 ) {
     var rows by remember(item.path) { mutableStateOf<List<List<String>>>(emptyList()) }
@@ -454,10 +461,11 @@ fun CsvTableViewerPane(
 
     LaunchedEffect(item.path) {
         isLoading = true
-        repository.readTextFile(item.file)
-            .onSuccess { text ->
-                rows = parseCsv(text)
-            }
+        val readResult = item.parsedUri?.let { phoneStorage.readText(it) }
+            ?: repository.readTextFile(item.file)
+        readResult.onSuccess { text ->
+            rows = parseCsv(text)
+        }
         isLoading = false
     }
 
@@ -602,12 +610,15 @@ private fun parseCsv(raw: String): List<List<String>> {
 fun BinaryInspectorPane(
     item: FileItem,
     repository: FileRepository,
+    phoneStorage: PhoneStorageRepository,
     modifier: Modifier = Modifier,
 ) {
     var hexPreview by remember(item.path) { mutableStateOf("") }
 
     LaunchedEffect(item.path) {
-        hexPreview = repository.readHexPreview(item.file).getOrDefault("Unable to inspect binary bytes.")
+        val hexRes = item.parsedUri?.let { phoneStorage.readHexPreview(it) }
+            ?: repository.readHexPreview(item.file)
+        hexPreview = hexRes.getOrDefault("Unable to inspect binary bytes.")
     }
 
     Column(
@@ -630,8 +641,8 @@ fun BinaryInspectorPane(
                 Text("File Properties", style = MaterialTheme.typography.titleMedium)
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 PropertyRow("File Name", item.name)
-                PropertyRow("Location", item.relativePath.ifBlank { "Home" })
-                PropertyRow("MIME Type", inferMimeType(item.file))
+                PropertyRow("Location", if (item.isPhoneStorage) "Phone Storage" else item.relativePath.ifBlank { "Home" })
+                PropertyRow("MIME Type", item.mimeType ?: inferMimeTypeFromName(item.name))
                 PropertyRow("Size", "${formatFileSize(item.sizeBytes)} (${item.sizeBytes} bytes)")
                 PropertyRow("Modified", formatTimestamp(item.lastModified))
             }

@@ -26,6 +26,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import com.example.data.FileRepository
+import com.example.data.PhoneStorageRepository
 import com.example.model.FileItem
 import com.example.model.FileType
 import com.example.model.formatFileSize
@@ -36,6 +37,7 @@ fun FileViewerScreen(
     file: FileItem,
     siblingImages: List<FileItem>,
     repository: FileRepository,
+    phoneStorage: PhoneStorageRepository,
     onBack: () -> Unit,
     onSwitchImage: (FileItem) -> Unit,
     onToggleStar: (FileItem) -> Unit,
@@ -138,12 +140,14 @@ fun FileViewerScreen(
             FileType.MARKDOWN, FileType.CODE, FileType.TEXT -> TextCodeMarkdownViewerPane(
                 item = file,
                 repository = repository,
+                phoneStorage = phoneStorage,
                 onSaved = onFileModified,
                 modifier = contentMod,
             )
             FileType.CSV -> CsvTableViewerPane(
                 item = file,
                 repository = repository,
+                phoneStorage = phoneStorage,
                 modifier = contentMod,
             )
             FileType.AUDIO -> AudioPlayerPane(
@@ -153,6 +157,7 @@ fun FileViewerScreen(
             FileType.OTHER, FileType.FOLDER -> BinaryInspectorPane(
                 item = file,
                 repository = repository,
+                phoneStorage = phoneStorage,
                 modifier = contentMod,
             )
         }

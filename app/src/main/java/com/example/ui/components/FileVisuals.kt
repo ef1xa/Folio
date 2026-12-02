@@ -76,9 +76,9 @@ fun FileThumbnailBadge(
             .background(accent.copy(alpha = 0.13f)),
         contentAlignment = Alignment.Center,
     ) {
-        if (item.type == FileType.IMAGE && item.file.exists()) {
+        if (item.type == FileType.IMAGE && (item.isPhoneStorage || item.file.exists())) {
             AsyncImage(
-                model = item.file,
+                model = item.coilModel,
                 contentDescription = item.name,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),

@@ -29,6 +29,7 @@ import androidx.compose.material.icons.rounded.FileUpload
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.NoteAdd
+import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Star
@@ -73,6 +74,7 @@ fun CreateActionSheet(
     onCreateDocument: () -> Unit,
     onImportPhotos: () -> Unit,
     onImportFiles: () -> Unit,
+    onConnectPhoneFolder: () -> Unit,
 ) {
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -86,8 +88,21 @@ fun CreateActionSheet(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(
-                text = "Add to Folder",
+                text = "Add or Connect",
                 style = MaterialTheme.typography.titleLarge,
+            )
+
+            ActionGridTile(
+                icon = Icons.Rounded.PhoneAndroid,
+                label = stringResource(R.string.action_connect_phone_folder),
+                accent = MaterialTheme.colorScheme.tertiary,
+                onClick = {
+                    onDismiss()
+                    onConnectPhoneFolder()
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("sheet_connect_phone_folder"),
             )
 
             Row(
@@ -464,7 +479,8 @@ fun RenameItemDialog(
 @Composable
 fun MoveToFolderDialog(
     itemsToMove: List<FileItem>,
-    workspaceRootPath: String,
+    activeRootPath: String,
+    rootLabel: String,
     allFolders: List<FileItem>,
     onDismiss: () -> Unit,
     onSelectDestination: (folderPath: String, folderName: String) -> Unit,
@@ -489,14 +505,14 @@ fun MoveToFolderDialog(
                     .fillMaxWidth()
                     .heightIn(max = 320.dp),
             ) {
-                item(key = "move_home") {
+                item(key = "move_root") {
                     ListItem(
-                        headlineContent = { Text(stringResource(R.string.home_folder_label)) },
+                        headlineContent = { Text(rootLabel) },
                         leadingContent = {
                             Icon(Icons.Rounded.Home, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                         },
                         modifier = Modifier.clickable {
-                            onSelectDestination(workspaceRootPath, "Home")
+                            onSelectDestination(activeRootPath, rootLabel)
                             onDismiss()
                         },
                     )

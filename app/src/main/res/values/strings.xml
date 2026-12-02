@@ -57,4 +57,7 @@
     <string name="viewer_page_indicator">Page %1$d of %2$d</string>
     <string name="viewer_unsaved_changes">Unsaved edits</string>
     <string name="viewer_saved_notice">Saved to disk</string>
+    <string name="action_connect_phone_folder">Connect Phone Folder</string>
+    <string name="workspace_source_label">Folio Workspace</string>
+    <string name="connected_phone_folders_title">Connected Phone Folders</string>
 </resources>

@@ -246,8 +246,12 @@ fun DraggableFileListRow(
                 }
 
                 val subtitle = if (item.isDirectory) {
-                    val countText = if (item.childCount == 1) "1 item" else "${item.childCount} items"
-                    "$countText · ${formatFileSize(item.sizeBytes)}"
+                    if (item.isPhoneStorage) {
+                        "Phone Folder · ${formatTimestamp(item.lastModified)}"
+                    } else {
+                        val countText = if (item.childCount == 1) "1 item" else "${item.childCount} items"
+                        "$countText · ${formatFileSize(item.sizeBytes)}"
+                    }
                 } else {
                     "${item.type.label.uppercase()} · ${formatFileSize(item.sizeBytes)} · ${formatTimestamp(item.lastModified)}"
                 }
@@ -387,9 +391,9 @@ fun DraggableFileGridCard(
                     .background(fileTypeAccent(item.type).copy(alpha = 0.11f)),
                 contentAlignment = Alignment.Center,
             ) {
-                if (item.type == FileType.IMAGE && item.file.exists()) {
+                if (item.type == FileType.IMAGE && (item.isPhoneStorage || item.file.exists())) {
                     AsyncImage(
-                        model = item.file,
+                        model = item.coilModel,
                         contentDescription = item.name,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize(),
@@ -521,7 +525,7 @@ fun DraggableFileGridCard(
                 }
                 Spacer(modifier = Modifier.height(2.dp))
                 val meta = if (item.isDirectory) {
-                    "${item.childCount} items"
+                    if (item.isPhoneStorage) "Phone Folder" else "${item.childCount} items"
                 } else {
                     "${item.type.label.uppercase()} · ${formatFileSize(item.sizeBytes)}"
                 }

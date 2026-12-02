@@ -5,6 +5,7 @@ import android.graphics.BitmapFactory
 import android.graphics.pdf.PdfRenderer
 import android.media.MediaPlayer
 import android.os.ParcelFileDescriptor
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -99,6 +100,7 @@ fun ImageViewerPane(
     onSwitchImage: (FileItem) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val context = LocalContext.current
     var scale by remember(item.path) { mutableFloatStateOf(1f) }
     var offset by remember(item.path) { mutableStateOf(Offset.Zero) }
     var rotationDegrees by remember(item.path) { mutableFloatStateOf(0f) }
@@ -109,7 +111,14 @@ fun ImageViewerPane(
         dimensionsText = withContext(Dispatchers.IO) {
             runCatching {
                 val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                BitmapFactory.decodeFile(item.path, opts)
+                val uri = item.parsedUri
+                if (uri != null) {
+                    context.contentResolver.openInputStream(uri)?.use { stream ->
+                        BitmapFactory.decodeStream(stream, null, opts)
+                    }
+                } else {
+                    BitmapFactory.decodeFile(item.path, opts)
+                }
                 if (opts.outWidth > 0 && opts.outHeight > 0) "${opts.outWidth} × ${opts.outHeight} px" else null
             }.getOrNull()
         }
@@ -157,7 +166,7 @@ fun ImageViewerPane(
             contentAlignment = Alignment.Center,
         ) {
             AsyncImage(
-                model = item.file,
+                model = item.coilModel,
                 contentDescription = item.name,
                 contentScale = ContentScale.Fit,
                 modifier = Modifier
@@ -259,6 +268,7 @@ fun PdfViewerPane(
     item: FileItem,
     modifier: Modifier = Modifier,
 ) {
+    val context = LocalContext.current
     var pageCount by remember(item.path) { mutableIntStateOf(0) }
     var currentPage by remember(item.path) { mutableIntStateOf(0) }
     var renderedBitmap by remember(item.path) { mutableStateOf<Bitmap?>(null) }
@@ -272,7 +282,12 @@ fun PdfViewerPane(
         errorMessage = null
         val result = withContext(Dispatchers.IO) {
             runCatching {
-                ParcelFileDescriptor.open(item.file, ParcelFileDescriptor.MODE_READ_ONLY).use { fd ->
+                val pfd = item.parsedUri?.let { uri ->
+                    context.contentResolver.openFileDescriptor(uri, "r")
+                        ?: error("Unable to open PDF on device.")
+                } ?: ParcelFileDescriptor.open(item.file, ParcelFileDescriptor.MODE_READ_ONLY)
+
+                pfd.use { fd ->
                     PdfRenderer(fd).use { renderer ->
                         val total = renderer.pageCount
                         if (total <= 0) error("PDF has no pages.")
@@ -474,6 +489,7 @@ fun AudioPlayerPane(
     item: FileItem,
     modifier: Modifier = Modifier,
 ) {
+    val context = LocalContext.current
     var mediaPlayer by remember(item.path) { mutableStateOf<MediaPlayer?>(null) }
     var isPlaying by remember(item.path) { mutableStateOf(false) }
     var positionMs by remember(item.path) { mutableIntStateOf(0) }
@@ -483,7 +499,12 @@ fun AudioPlayerPane(
     DisposableEffect(item.path) {
         val player = runCatching {
             MediaPlayer().apply {
-                setDataSource(item.path)
+                val uri = item.parsedUri
+                if (uri != null) {
+                    setDataSource(context, uri)
+                } else {
+                    setDataSource(item.path)
+                }
                 prepare()
                 durationMs = duration.coerceAtLeast(1)
                 setOnCompletionListener {

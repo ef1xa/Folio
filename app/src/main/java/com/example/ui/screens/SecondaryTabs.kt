@@ -21,16 +21,21 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.clickable
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.DeleteForever
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.LinkOff
+import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.RestoreFromTrash
 import androidx.compose.material.icons.rounded.StarOutline
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -60,6 +65,7 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.model.FileItem
 import com.example.model.FileType
+import com.example.model.MountedPhoneFolder
 import com.example.model.StorageCategoryStats
 import com.example.model.TrashEntry
 import com.example.model.formatFileSize
@@ -184,7 +190,11 @@ fun StarredItemsTab(
 fun StorageAndTrashTab(
     totalBytes: Long,
     breakdown: List<StorageCategoryStats>,
+    mountedFolders: List<MountedPhoneFolder>,
     trashEntries: List<TrashEntry>,
+    onConnectPhoneFolder: () -> Unit,
+    onOpenMountedFolder: (MountedPhoneFolder) -> Unit,
+    onDisconnectFolder: (MountedPhoneFolder) -> Unit,
     onRestoreTrash: (TrashEntry) -> Unit,
     onDeleteForever: (TrashEntry) -> Unit,
     onEmptyTrash: () -> Unit,
@@ -354,6 +364,100 @@ fun StorageAndTrashTab(
                                         style = MaterialTheme.typography.labelMedium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Connected Phone Folders Card
+        item(key = "phone_folders_card") {
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier
+                    .widthIn(max = 640.dp)
+                    .fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier.padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.PhoneAndroid,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.tertiary,
+                            )
+                            Text(
+                                text = stringResource(R.string.connected_phone_folders_title),
+                                style = MaterialTheme.typography.titleMedium,
+                            )
+                        }
+                        FilledTonalButton(
+                            onClick = onConnectPhoneFolder,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        ) {
+                            Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Connect")
+                        }
+                    }
+
+                    if (mountedFolders.isEmpty()) {
+                        Text(
+                            text = "Grant access to any folder on your phone (Documents, Pictures, Downloads, SD card) using Android's folder picker to browse, view, and drag-and-drop files directly.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    } else {
+                        mountedFolders.forEach { folder ->
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onOpenMountedFolder(folder) },
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.PhoneAndroid,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.tertiary,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                    Spacer(modifier = Modifier.width(10.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(folder.displayName, style = MaterialTheme.typography.titleSmall)
+                                        Text(
+                                            text = "Tap to browse live phone folder",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                    IconButton(onClick = { onDisconnectFolder(folder) }) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.LinkOff,
+                                            contentDescription = "Disconnect ${folder.displayName}",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
                                 }
                             }
                         }

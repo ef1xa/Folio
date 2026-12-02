@@ -83,7 +83,7 @@ import com.example.model.AppTab
 import com.example.model.FileItem
 import com.example.model.SortOption
 import com.example.model.ViewMode
-import com.example.model.inferMimeType
+import com.example.model.inferMimeTypeFromName
 import com.example.ui.components.CreateActionSheet
 import com.example.ui.components.CreateFolderDialog
 import com.example.ui.components.CreateTextFileDialog
@@ -144,6 +144,16 @@ fun FolioApp(
         },
     )
 
+    // Zero-permission SAF folder picker to mount real phone folders (Documents, Pictures, SD card, etc.)
+    val openFolderTreeLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree(),
+        onResult = { treeUri ->
+            if (treeUri != null) {
+                viewModel.mountPhoneFolder(treeUri)
+            }
+        },
+    )
+
     // Zero-permission Storage Access Framework exporter
     val exportDocumentLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("*/*"),
@@ -159,9 +169,9 @@ fun FolioApp(
     fun shareFile(item: FileItem) {
         if (item.isDirectory) return
         runCatching {
-            val uri = viewModel.repository.getShareUri(item.file)
+            val uri = item.parsedUri ?: viewModel.repository.getShareUri(item.file)
             val intent = Intent(Intent.ACTION_SEND).apply {
-                type = inferMimeType(item.file)
+                type = item.mimeType ?: inferMimeTypeFromName(item.name)
                 putExtra(Intent.EXTRA_STREAM, uri)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
@@ -464,6 +474,10 @@ fun FolioApp(
                             AppTab.FILES -> FilesBrowserTab(
                                 state = state,
                                 workspaceRootPath = viewModel.repository.workspaceRoot.canonicalPath,
+                                onSelectWorkspace = viewModel::switchToWorkspace,
+                                onSelectMountedFolder = viewModel::openMountedPhoneFolder,
+                                onDisconnectFolder = viewModel::unmountPhoneFolder,
+                                onConnectPhoneFolder = { openFolderTreeLauncher.launch(null) },
                                 onNavigateFolder = viewModel::navigateToDirectory,
                                 onOpenItem = viewModel::openItem,
                                 onToggleSelect = viewModel::toggleSelection,
@@ -492,7 +506,11 @@ fun FolioApp(
                             AppTab.STORAGE -> StorageAndTrashTab(
                                 totalBytes = state.storageTotalBytes,
                                 breakdown = state.storageBreakdown,
+                                mountedFolders = state.mountedFolders,
                                 trashEntries = state.trashEntries,
+                                onConnectPhoneFolder = { openFolderTreeLauncher.launch(null) },
+                                onOpenMountedFolder = viewModel::openMountedPhoneFolder,
+                                onDisconnectFolder = viewModel::unmountPhoneFolder,
                                 onRestoreTrash = viewModel::restoreTrashEntry,
                                 onDeleteForever = viewModel::deleteTrashEntryPermanently,
                                 onEmptyTrash = viewModel::emptyTrash,
@@ -520,6 +538,7 @@ fun FolioApp(
                         file = file,
                         siblingImages = state.viewerSiblingImages,
                         repository = viewModel.repository,
+                        phoneStorage = viewModel.phoneStorage,
                         onBack = viewModel::closeViewer,
                         onSwitchImage = viewModel::switchViewerFile,
                         onToggleStar = { viewModel.toggleStarItems(listOf(it)) },
@@ -546,6 +565,9 @@ fun FolioApp(
             },
             onImportFiles = {
                 documentImportLauncher.launch(arrayOf("*/*"))
+            },
+            onConnectPhoneFolder = {
+                openFolderTreeLauncher.launch(null)
             },
         )
     }
@@ -588,9 +610,12 @@ fun FolioApp(
     }
 
     moveDialogItems?.let { items ->
+        val activeRoot = state.activeRootPath.ifEmpty { viewModel.repository.workspaceRoot.canonicalPath }
+        val activeLabel = state.activeMountedFolder?.displayName ?: stringResource(R.string.home_folder_label)
         MoveToFolderDialog(
             itemsToMove = items,
-            workspaceRootPath = viewModel.repository.workspaceRoot.canonicalPath,
+            activeRootPath = activeRoot,
+            rootLabel = activeLabel,
             allFolders = state.allFolders,
             onDismiss = { moveDialogItems = null },
             onSelectDestination = { path, name ->
