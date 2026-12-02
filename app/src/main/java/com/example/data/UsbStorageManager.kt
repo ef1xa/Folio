@@ -12,6 +12,7 @@ import android.os.storage.StorageVolume
 import android.provider.Settings
 import com.example.model.StorageDrive
 import java.io.File
+import java.util.Locale
 
 class UsbStorageManager(private val context: Context) {
 
@@ -37,12 +38,12 @@ class UsbStorageManager(private val context: Context) {
         )
 
         val seenPaths = mutableSetOf(internalCanonical)
+        val seenVolumeNames = mutableSetOf<String>()
         val seenUuids = mutableSetOf<String>()
         val removableDrives = mutableListOf<StorageDrive>()
 
-        // Pre-collect real mounted external roots via getExternalFilesDirs(null).
-        // On Android 10-15 this reliably resolves /storage/<UUID> for mounted USB OTG & SD cards
-        // even on OEM builds where StorageVolume.directory can be null or delayed.
+        // Pre-collect real mounted external roots via getExternalFilesDirs, /storage scan, and /proc/self/mounts.
+        // Prefers FUSE /storage/<UUID> paths which apps with MANAGE_EXTERNAL_STORAGE can read & write directly.
         val externalRootsByPath = collectExternalMountRoots(internalCanonical)
 
         // 2. Removable External Volumes (USB OTG flash drives, SD cards) via StorageManager
@@ -50,7 +51,7 @@ class UsbStorageManager(private val context: Context) {
         val volumes = runCatching { storageManager?.storageVolumes.orEmpty() }.getOrDefault(emptyList())
 
         for (volume in volumes) {
-            if (volume.isPrimary || volume.isEmulated || !volume.isRemovable) continue
+            if (volume.isPrimary || volume.isEmulated) continue
 
             // Skip physically removed / disconnected ghost volume entries Android sometimes retains
             val state = volume.state
@@ -62,31 +63,37 @@ class UsbStorageManager(private val context: Context) {
             }
 
             val uuid = volume.uuid?.takeIf { it.isNotBlank() }
-            if (uuid != null && !seenUuids.add(uuid.lowercase())) {
-                continue
-            }
-
-            val resolvedDir = resolveVolumeDirectory(volume, externalRootsByPath)
-            val canonical = resolvedDir?.let { canonicalPathOf(it) }
-            if (canonical != null && !seenPaths.add(canonical)) {
+            if (uuid != null && !seenUuids.add(uuid.lowercase(Locale.ROOT))) {
                 continue
             }
 
             val isStateMounted = state == Environment.MEDIA_MOUNTED ||
                 state == Environment.MEDIA_MOUNTED_READ_ONLY
-            val dirAccessible = resolvedDir != null &&
-                (resolvedDir.exists() || resolvedDir.canRead() || resolvedDir.listFiles() != null)
+
+            val resolvedDir = resolveVolumeDirectory(volume, externalRootsByPath, isStateMounted)
+            val canonical = resolvedDir?.let { canonicalPathOf(it) }
+            val volNameKey = resolvedDir?.name?.lowercase(Locale.ROOT)
+            if (canonical != null && !seenPaths.add(canonical)) {
+                continue
+            }
+            if (volNameKey != null && volNameKey.isNotBlank()) {
+                seenVolumeNames.add(volNameKey)
+            }
+
+            val dirAccessible = isListableDirectory(resolvedDir) ||
+                (isStateMounted && resolvedDir != null && resolvedDir.exists())
             val mounted = (isStateMounted || canonical in externalRootsByPath) && dirAccessible && canonical != null
 
             val (total, free) = if (mounted && canonical != null) queryStatFs(canonical) else (0L to 0L)
             val description = runCatching { volume.getDescription(context) }.getOrNull()
                 ?.takeIf { it.isNotBlank() }
                 ?: uuid
+                ?: resolvedDir?.name?.takeIf { it.isNotBlank() }
                 ?: "USB Drive"
 
             removableDrives.add(
                 StorageDrive(
-                    id = uuid ?: "vol_${canonical ?: description.lowercase()}",
+                    id = uuid ?: "vol_${canonical ?: description.lowercase(Locale.ROOT)}",
                     label = description,
                     rootPath = if (mounted) canonical else null,
                     isInternal = false,
@@ -103,14 +110,19 @@ class UsbStorageManager(private val context: Context) {
             )
         }
 
-        // 3. Catch any mounted external root discovered by getExternalFilesDirs that wasn't in StorageVolumes
+        // 3. Catch any mounted external root discovered by /storage scan, getExternalFilesDirs, or /proc/mounts
+        //    that wasn't already covered by StorageManager volumes
         for ((rootPath, rootFile) in externalRootsByPath) {
-            if (!seenPaths.add(rootPath)) continue
+            val volNameKey = rootFile.name.lowercase(Locale.ROOT)
+            if (rootPath in seenPaths || (volNameKey.isNotBlank() && volNameKey in seenVolumeNames)) continue
+            seenPaths.add(rootPath)
+            if (volNameKey.isNotBlank()) seenVolumeNames.add(volNameKey)
+
             val folderName = rootFile.name.takeIf { it.isNotBlank() } ?: "USB Drive"
             val (total, free) = queryStatFs(rootPath)
             removableDrives.add(
                 StorageDrive(
-                    id = "ext_${folderName.lowercase()}",
+                    id = "ext_${folderName.lowercase(Locale.ROOT)}",
                     label = "USB Drive ($folderName)",
                     rootPath = rootPath,
                     isInternal = false,
@@ -124,17 +136,15 @@ class UsbStorageManager(private val context: Context) {
         }
 
         // 4. Deduplicate removable drives: if we have mounted removable volume(s), drop unmounted/pathless
-        //    stub entries (e.g., auxiliary EFI/system partitions or transitional unmounted descriptors)
-        //    so a single physical USB drive NEVER shows up as two tabs.
+        //    stub entries so a single physical USB drive NEVER shows up as two tabs.
         val mountedRemovable = removableDrives.filter { it.isMounted && !it.rootPath.isNullOrBlank() }
         if (mountedRemovable.isNotEmpty()) {
             drives.addAll(mountedRemovable)
         } else if (removableDrives.isNotEmpty()) {
-            // Keep at most one entry per unique label when still mounting / unmountable
-            drives.addAll(removableDrives.distinctBy { it.label.lowercase() })
+            drives.addAll(removableDrives.distinctBy { it.label.lowercase(Locale.ROOT) })
         } else {
-            // 5. Fallback ONLY when Android's StorageManager & ExternalFilesDirs report zero removable drives:
-            //    check UsbManager hardware list so unmounted USB mass storage sticks still appear in Storage tab.
+            // 5. Fallback ONLY when Android's StorageManager & mount scans report zero removable drives:
+            //    check UsbManager hardware list so connecting USB mass storage devices still appear cleanly.
             val usbManager = context.getSystemService(Context.USB_SERVICE) as? UsbManager
             val usbDevices = runCatching { usbManager?.deviceList?.values.orEmpty() }.getOrDefault(emptyList())
             val seenUsbKeys = mutableSetOf<String>()
@@ -182,60 +192,155 @@ class UsbStorageManager(private val context: Context) {
 
     private fun collectExternalMountRoots(internalCanonical: String): LinkedHashMap<String, File> {
         val roots = LinkedHashMap<String, File>()
+        val seenNames = mutableSetOf<String>()
+
+        fun tryAddRoot(candidate: File) {
+            val canonical = canonicalPathOf(candidate)
+            if (isInternalOrSystemStoragePath(canonical, internalCanonical)) return
+            if (!isListableDirectory(candidate)) return
+            val nameKey = candidate.name.lowercase(Locale.ROOT)
+            if (nameKey.isNotBlank() && nameKey in seenNames) return
+            roots[canonical] = candidate
+            if (nameKey.isNotBlank()) seenNames.add(nameKey)
+        }
+
+        // Source A: Direct /storage/* FUSE mount directories (most reliable with MANAGE_EXTERNAL_STORAGE)
+        runCatching { File("/storage").listFiles() }.getOrNull()?.forEach { child ->
+            if (child.isDirectory && !child.name.startsWith(".")) {
+                tryAddRoot(child)
+            }
+        }
+
+        // Source B: Context.getExternalFilesDirs(null) external volume roots
         val appDirs = runCatching { context.getExternalFilesDirs(null) }.getOrNull().orEmpty()
         for (appDir in appDirs) {
             if (appDir == null) continue
             val fullPath = canonicalPathOf(appDir)
             val markerIndex = fullPath.indexOf("/Android/data")
             val rootPath = if (markerIndex > 0) fullPath.substring(0, markerIndex) else continue
-            val rootFile = File(rootPath)
-            val rootCanonical = canonicalPathOf(rootFile)
-            if (rootCanonical == internalCanonical || rootCanonical.startsWith("/storage/emulated")) continue
-            if (rootFile.exists() || rootFile.canRead() || rootFile.listFiles() != null) {
-                roots[rootCanonical] = rootFile
+            tryAddRoot(File(rootPath))
+        }
+
+        // Source C: /proc/self/mounts (catches OEM USB OTG mount paths such as /mnt/usb_storage/*)
+        val mountFile = File("/proc/self/mounts").takeIf { it.canRead() }
+            ?: File("/proc/mounts").takeIf { it.canRead() }
+        if (mountFile != null) {
+            runCatching {
+                mountFile.forEachLine { line ->
+                    val parts = line.split(' ')
+                    if (parts.size < 3) return@forEachLine
+                    val mountPoint = parts[1].replace("\\040", " ")
+                    when {
+                        mountPoint.startsWith("/storage/") -> {
+                            tryAddRoot(File(mountPoint))
+                        }
+                        mountPoint.startsWith("/mnt/media_rw/") -> {
+                            val id = mountPoint.removePrefix("/mnt/media_rw/").substringBefore('/')
+                            if (id.isNotBlank()) {
+                                val fuseOverlay = File("/storage/$id")
+                                if (isListableDirectory(fuseOverlay)) {
+                                    tryAddRoot(fuseOverlay)
+                                } else {
+                                    tryAddRoot(File(mountPoint))
+                                }
+                            }
+                        }
+                        mountPoint.startsWith("/mnt/usb") ||
+                            mountPoint.startsWith("/mnt/udisk") ||
+                            mountPoint.startsWith("/mnt/otg") -> {
+                            tryAddRoot(File(mountPoint))
+                        }
+                    }
+                }
             }
         }
+
         return roots
     }
 
     private fun resolveVolumeDirectory(
         volume: StorageVolume,
         externalRootsByPath: Map<String, File>,
+        isStateMounted: Boolean,
     ): File? {
-        // 1. Official Android 11+ (API 30+) StorageVolume.directory
+        val candidates = mutableListOf<File>()
+        val uuid = volume.uuid?.takeIf { it.isNotBlank() }
+
+        // 1. Prefer FUSE /storage/<UUID> first — apps with MANAGE_EXTERNAL_STORAGE have full read/write here
+        if (uuid != null) {
+            candidates.add(File("/storage/$uuid"))
+            externalRootsByPath.entries.firstOrNull { (path, file) ->
+                file.name.equals(uuid, ignoreCase = true) || path.endsWith("/$uuid", ignoreCase = true)
+            }?.value?.let { candidates.add(it) }
+        }
+
+        // 2. Official Android 11+ (API 30+) StorageVolume.directory
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             volume.directory?.let { dir ->
-                if (dir.exists() || dir.canRead() || dir.listFiles() != null) return dir
+                val rawPath = dir.absolutePath
+                if (rawPath.startsWith("/mnt/media_rw/") && dir.name.isNotBlank()) {
+                    candidates.add(File("/storage/${dir.name}"))
+                }
+                candidates.add(dir)
             }
         }
 
-        // 2. Match against getExternalFilesDirs(null) roots by UUID
-        val uuid = volume.uuid
-        if (!uuid.isNullOrBlank()) {
-            externalRootsByPath.entries.firstOrNull { (path, file) ->
-                file.name.equals(uuid, ignoreCase = true) || path.endsWith("/$uuid", ignoreCase = true)
-            }?.value?.let { return it }
-
-            // 3. Direct standard Android mount paths for UUID
-            val candidates = listOf(
-                File("/storage/$uuid"),
-                File("/mnt/media_rw/$uuid"),
-            )
-            candidates.firstOrNull { it.exists() || it.canRead() || it.listFiles() != null }?.let { return it }
-        }
-
-        // 4. Safe reflection fallback for pre-API 30 / OEM StorageVolume implementations
+        // 3. Safe reflection fallback for pre-API 30 / OEM StorageVolume implementations
         runCatching {
             val method = volume.javaClass.getMethod("getPathFile")
-            (method.invoke(volume) as? File)?.takeIf { it.exists() || it.canRead() }
-        }.getOrNull()?.let { return it }
+            method.invoke(volume) as? File
+        }.getOrNull()?.let { dir ->
+            if (dir.absolutePath.startsWith("/mnt/media_rw/") && dir.name.isNotBlank()) {
+                candidates.add(File("/storage/${dir.name}"))
+            }
+            candidates.add(dir)
+        }
 
-        // 5. If API 30+ directory was non-null even if exists() was transiently false, return it when mounted
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            volume.directory?.let { return it }
+        // 4. Direct /mnt/media_rw/<UUID> fallback
+        if (uuid != null) {
+            candidates.add(File("/mnt/media_rw/$uuid"))
+        }
+
+        // 5. If only one external mount root exists and volume has no path/uuid match yet, link it
+        if (externalRootsByPath.size == 1) {
+            candidates.add(externalRootsByPath.values.first())
+        }
+
+        // Prefer a candidate whose directory entries are actively listable
+        candidates.firstOrNull { isStrictlyListable(it) }?.let { return it }
+        candidates.firstOrNull { isListableDirectory(it) }?.let { return it }
+        if (isStateMounted) {
+            candidates.firstOrNull { it.exists() && it.isDirectory }?.let { return it }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                volume.directory?.let { return it }
+            }
         }
 
         return null
+    }
+
+    private fun isStrictlyListable(dir: File?): Boolean {
+        if (dir == null) return false
+        return runCatching { dir.exists() && dir.isDirectory && dir.listFiles() != null }.getOrDefault(false)
+    }
+
+    private fun isListableDirectory(dir: File?): Boolean {
+        if (dir == null) return false
+        return runCatching {
+            dir.exists() && dir.isDirectory && (dir.listFiles() != null || dir.canRead())
+        }.getOrDefault(false)
+    }
+
+    private fun isInternalOrSystemStoragePath(canonical: String, internalCanonical: String): Boolean {
+        if (canonical == internalCanonical) return true
+        val lower = canonical.lowercase(Locale.ROOT)
+        return lower == "/storage" ||
+            lower == "/storage/emulated" ||
+            lower.startsWith("/storage/emulated/") ||
+            lower == "/storage/self" ||
+            lower.startsWith("/storage/self/") ||
+            lower.startsWith("/storage/enc_emulated") ||
+            lower.startsWith("/storage/knox-emulated")
     }
 
     private fun canonicalPathOf(file: File): String {
@@ -254,7 +359,7 @@ class UsbStorageManager(private val context: Context) {
         Environment.MEDIA_MOUNTED_READ_ONLY -> "Read-only"
         Environment.MEDIA_UNMOUNTED -> "Unmounted"
         Environment.MEDIA_CHECKING -> "Checking…"
-        Environment.MEDIA_UNMOUNTABLE -> "Unsupported filesystem"
+        Environment.MEDIA_UNMOUNTABLE -> "Not mounted"
         Environment.MEDIA_REMOVED -> "Removed"
         Environment.MEDIA_EJECTING -> "Ejecting…"
         else -> state.replace('_', ' ').replaceFirstChar { it.uppercase() }

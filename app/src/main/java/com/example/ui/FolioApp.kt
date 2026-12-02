@@ -39,6 +39,7 @@ import androidx.compose.material.icons.outlined.PieChart
 import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ContentCut
@@ -47,7 +48,9 @@ import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FolderZip
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PieChart
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.material.icons.rounded.Star
@@ -56,6 +59,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -164,6 +168,7 @@ fun FolioApp(
     var pendingInstallApkItem by remember { mutableStateOf<FileItem?>(null) }
     var compressDialogItems by remember { mutableStateOf<List<FileItem>?>(null) }
     var showSortMenu by remember { mutableStateOf(false) }
+    var showUsbOptionsMenu by remember { mutableStateOf(false) }
 
     // Real-time USB OTG & external volume attach/detach listener
     DisposableEffect(context) {
@@ -567,6 +572,52 @@ fun FolioApp(
                                                             onClick = {
                                                                 viewModel.setSortOption(option)
                                                                 showSortMenu = false
+                                                            },
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                            val activeUsbDrive = state.activeDrive?.takeIf { it.isRemovable }
+                                            if (activeUsbDrive != null) {
+                                                Box {
+                                                    IconButton(
+                                                        onClick = { showUsbOptionsMenu = true },
+                                                        modifier = Modifier.testTag("usb_drive_more_menu"),
+                                                    ) {
+                                                        Icon(Icons.Rounded.MoreVert, contentDescription = "USB drive options")
+                                                    }
+                                                    DropdownMenu(
+                                                        expanded = showUsbOptionsMenu,
+                                                        onDismissRequest = { showUsbOptionsMenu = false },
+                                                    ) {
+                                                        DropdownMenuItem(
+                                                            text = { Text(stringResource(R.string.action_refresh_drives)) },
+                                                            leadingIcon = {
+                                                                Icon(Icons.Rounded.Refresh, contentDescription = null)
+                                                            },
+                                                            onClick = {
+                                                                showUsbOptionsMenu = false
+                                                                viewModel.refreshDrives(notify = true)
+                                                            },
+                                                        )
+                                                        HorizontalDivider()
+                                                        DropdownMenuItem(
+                                                            text = {
+                                                                Text(
+                                                                    text = stringResource(R.string.action_format_usb_option),
+                                                                    color = MaterialTheme.colorScheme.error,
+                                                                )
+                                                            },
+                                                            leadingIcon = {
+                                                                Icon(
+                                                                    Icons.Rounded.CleaningServices,
+                                                                    contentDescription = null,
+                                                                    tint = MaterialTheme.colorScheme.error,
+                                                                )
+                                                            },
+                                                            onClick = {
+                                                                showUsbOptionsMenu = false
+                                                                formatDriveDialogTarget = activeUsbDrive
                                                             },
                                                         )
                                                     }

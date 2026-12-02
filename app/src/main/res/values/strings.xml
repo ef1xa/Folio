@@ -55,8 +55,11 @@
     <string name="action_source">Source</string>
     <string name="action_allow_access">Allow All Files Access</string>
     <string name="action_format_drive">Format Drive</string>
+    <string name="action_format_usb_option">Format USB Drive…</string>
+    <string name="action_open_drive">Open Drive</string>
+    <string name="action_mount_drive">Mount &amp; Open</string>
     <string name="action_quick_format">Quick Format (Erase All)</string>
-    <string name="action_system_format">Android Storage Format Settings</string>
+    <string name="action_system_format">Android Storage Settings</string>
     <string name="action_refresh_drives">Refresh</string>
 
     <string name="sort_name_asc">Name (A–Z)</string>

@@ -219,30 +219,51 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
 
     fun selectDrive(drive: StorageDrive) {
         val latestDrives = repository.listStorageDrives()
-        val resolved = latestDrives.firstOrNull { it.id == drive.id }
-            ?: latestDrives.firstOrNull { !drive.rootPath.isNullOrBlank() && it.rootPath == drive.rootPath }
+        val resolved = latestDrives.firstOrNull { it.id == drive.id && it.isMounted && !it.rootPath.isNullOrBlank() }
+            ?: latestDrives.firstOrNull { !drive.rootPath.isNullOrBlank() && it.rootPath == drive.rootPath && it.isMounted }
             ?: if (drive.isRemovable) {
                 latestDrives.firstOrNull { it.isRemovable && it.isMounted && !it.rootPath.isNullOrBlank() }
             } else {
-                null
+                latestDrives.firstOrNull { it.isInternal }
             }
+            ?: latestDrives.firstOrNull { it.id == drive.id }
             ?: drive
 
         val path = resolved.rootPath
         if (!resolved.isMounted || path.isNullOrBlank()) {
             _uiState.update { it.copy(drives = latestDrives) }
-            showFeedback("${resolved.label} is still mounting (${resolved.stateLabel}) — tap again in a moment, or format it in Storage")
+            showFeedback("Mounting ${resolved.label}…")
+            usbPollJob?.cancel()
+            usbPollJob = viewModelScope.launch {
+                repeat(4) {
+                    delay(800L)
+                    val refreshed = repository.listStorageDrives()
+                    val ready = refreshed.firstOrNull { it.id == resolved.id && it.isMounted && !it.rootPath.isNullOrBlank() }
+                        ?: refreshed.firstOrNull { it.isRemovable && it.isMounted && !it.rootPath.isNullOrBlank() }
+                    if (ready != null && !ready.rootPath.isNullOrBlank()) {
+                        openMountedDrive(ready, refreshed)
+                        return@launch
+                    }
+                    _uiState.update { it.copy(drives = refreshed) }
+                }
+                showFeedback("${resolved.label} is not mounted yet — check the USB connection or tap Refresh")
+            }
             return
         }
+        openMountedDrive(resolved, latestDrives)
+    }
+
+    private fun openMountedDrive(drive: StorageDrive, latestDrives: List<StorageDrive>) {
+        val path = drive.rootPath ?: return
         val root = File(path)
         _uiState.update {
             it.copy(
                 currentTab = AppTab.FILES,
                 drives = latestDrives,
-                activeDriveId = resolved.id,
+                activeDriveId = drive.id,
                 currentDirPath = root.absolutePath,
                 canNavigateUp = false,
-                breadcrumbs = repository.buildBreadcrumbs(root, root, resolved.label),
+                breadcrumbs = repository.buildBreadcrumbs(root, root, drive.label),
                 selectedPaths = emptySet(),
                 isSearchActive = false,
                 searchQuery = "",

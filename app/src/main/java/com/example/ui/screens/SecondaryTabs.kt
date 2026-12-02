@@ -29,6 +29,7 @@ import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.LockOpen
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.RestoreFromTrash
 import androidx.compose.material.icons.rounded.Settings
@@ -38,8 +39,11 @@ import androidx.compose.material.icons.rounded.Usb
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -479,7 +483,7 @@ fun StorageAndTrashTab(
 
                     if (usbDrives.isEmpty()) {
                         Text(
-                            text = "No USB drive detected. Plug in a USB-C / OTG flash drive or SD card to browse, copy/move files, or format it.",
+                            text = "No USB drive detected. Plug in a USB-C / OTG flash drive or SD card to mount and browse files directly in Folio.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -493,6 +497,7 @@ fun StorageAndTrashTab(
                         }
                     } else {
                         usbDrives.forEach { drive ->
+                            var showDriveMenu by remember(drive.id) { mutableStateOf(false) }
                             Surface(
                                 shape = RoundedCornerShape(14.dp),
                                 color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -534,6 +539,42 @@ fun StorageAndTrashTab(
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             )
                                         }
+                                        // Separate overflow menu for destructive formatting so it is never triggered by mounting/opening
+                                        Box {
+                                            IconButton(
+                                                onClick = { showDriveMenu = true },
+                                                modifier = Modifier.testTag("usb_drive_menu_${drive.id}"),
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.MoreVert,
+                                                    contentDescription = "Drive options for ${drive.label}",
+                                                )
+                                            }
+                                            DropdownMenu(
+                                                expanded = showDriveMenu,
+                                                onDismissRequest = { showDriveMenu = false },
+                                            ) {
+                                                DropdownMenuItem(
+                                                    text = {
+                                                        Text(
+                                                            text = stringResource(R.string.action_format_usb_option),
+                                                            color = MaterialTheme.colorScheme.error,
+                                                        )
+                                                    },
+                                                    leadingIcon = {
+                                                        Icon(
+                                                            imageVector = Icons.Rounded.CleaningServices,
+                                                            contentDescription = null,
+                                                            tint = MaterialTheme.colorScheme.error,
+                                                        )
+                                                    },
+                                                    onClick = {
+                                                        showDriveMenu = false
+                                                        onFormatDrive(drive)
+                                                    },
+                                                )
+                                            }
+                                        }
                                     }
 
                                     if (drive.totalBytes > 0L) {
@@ -549,36 +590,59 @@ fun StorageAndTrashTab(
                                         )
                                     }
 
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    // Primary action is strictly mounting / opening the USB drive
+                                    Button(
+                                        onClick = { onOpenDrive(drive) },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("open_usb_drive_${drive.id}"),
                                     ) {
-                                        if (drive.isMounted && !drive.rootPath.isNullOrBlank()) {
-                                            FilledTonalButton(
-                                                onClick = { onOpenDrive(drive) },
-                                                modifier = Modifier
-                                                    .weight(1f)
-                                                    .testTag("open_usb_drive_${drive.id}"),
-                                            ) {
-                                                Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
-                                                Spacer(modifier = Modifier.width(6.dp))
-                                                Text("Browse")
+                                        Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = if (drive.isMounted && !drive.rootPath.isNullOrBlank()) {
+                                                stringResource(R.string.action_open_drive)
+                                            } else {
+                                                stringResource(R.string.action_mount_drive)
                                             }
-                                        }
-                                        OutlinedButton(
-                                            onClick = { onFormatDrive(drive) },
-                                            colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
-                                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f)),
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .testTag("format_usb_drive_${drive.id}"),
-                                        ) {
-                                            Icon(Icons.Rounded.CleaningServices, contentDescription = null, modifier = Modifier.size(16.dp))
-                                            Spacer(modifier = Modifier.width(6.dp))
-                                            Text(stringResource(R.string.action_format_drive))
-                                        }
+                                        )
                                     }
                                 }
+                            }
+                        }
+
+                        HorizontalDivider(
+                            color = MaterialTheme.colorScheme.outlineVariant,
+                            modifier = Modifier.padding(top = 4.dp),
+                        )
+
+                        // Dedicated separate Format Drive section, fully detached from drive mounting/browsing
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Drive Formatting",
+                                    style = MaterialTheme.typography.labelLarge,
+                                )
+                                Text(
+                                    text = "Erase or format a connected USB drive separately from browsing",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            OutlinedButton(
+                                onClick = { onFormatDrive(usbDrives.first()) },
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f)),
+                                modifier = Modifier.testTag("separate_format_usb_button"),
+                            ) {
+                                Icon(Icons.Rounded.CleaningServices, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(stringResource(R.string.action_format_drive))
                             }
                         }
                     }
