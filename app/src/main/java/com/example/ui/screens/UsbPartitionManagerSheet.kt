@@ -32,8 +32,6 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.RestartAlt
-import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.Usb
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AlertDialog
@@ -72,7 +70,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.example.model.StorageDrive
 import com.example.model.formatFileSize
 import com.example.usb.PartitionScheme
 import com.example.usb.UsbDiskInspection
@@ -83,21 +80,20 @@ import com.example.usb.UsbHardwareDeviceInfo
 import com.example.usb.UsbPartitionDraft
 
 private val PartitionSegmentColors = listOf(
-    Color(0xFF2563EB), // Cobalt Blue
-    Color(0xFF0D9488), // Teal
-    Color(0xFFD97706), // Amber
-    Color(0xFF7C3AED), // Violet
-    Color(0xFFDB2777), // Rose
-    Color(0xFF059669), // Emerald
-    Color(0xFFEA580C), // Orange
-    Color(0xFF4F46E5), // Indigo
+    Color(0xFF2563EB),
+    Color(0xFF0D9488),
+    Color(0xFFD97706),
+    Color(0xFF7C3AED),
+    Color(0xFFDB2777),
+    Color(0xFF059669),
+    Color(0xFFEA580C),
+    Color(0xFF4F46E5),
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun UsbPartitionManagerScreen(
     hardwareDevices: List<UsbHardwareDeviceInfo>,
-    mountedUsbDrives: List<StorageDrive>,
     inspection: UsbDiskInspection?,
     isInspecting: Boolean,
     formatProgress: UsbFormatProgress?,
@@ -113,8 +109,6 @@ fun UsbPartitionManagerScreen(
         drafts: List<UsbPartitionDraft>,
         mode: UsbFormatMode,
     ) -> Unit,
-    onQuickEraseMountedDrive: (StorageDrive) -> Unit,
-    onOpenSystemStorageSettings: () -> Unit,
     onCancelFormat: () -> Unit,
     onDismissCompleted: () -> Unit,
     onDismissError: () -> Unit,
@@ -122,12 +116,9 @@ fun UsbPartitionManagerScreen(
     BackHandler(enabled = formatProgress == null) { onClose() }
 
     var selectedScheme by remember { mutableStateOf(PartitionScheme.MBR) }
-    var selectedMode by remember { mutableStateOf(UsbFormatMode.QUICK_FORMAT) }
     val drafts = remember { mutableStateListOf<UsbPartitionDraft>() }
     var confirmFormatDialog by remember { mutableStateOf(false) }
-    var confirmQuickEraseDrive by remember { mutableStateOf<StorageDrive?>(null) }
 
-    // Seed initial partition layout whenever a new USB disk inspection arrives
     LaunchedEffect(inspection?.hardware?.deviceId, inspection?.totalBytes) {
         val info = inspection ?: return@LaunchedEffect
         val totalMb = ((info.totalBytes / (1024L * 1024L)) - 2L).coerceAtLeast(64L)
@@ -172,7 +163,6 @@ fun UsbPartitionManagerScreen(
     val unallocatedMb = (maxUsableMb - allocatedMb).coerceAtLeast(0L)
     val maxPartitionsForScheme = if (selectedScheme == PartitionScheme.MBR) 4 else 8
 
-    // Trim excess partitions if switching from GPT (>4) to MBR
     LaunchedEffect(selectedScheme) {
         while (drafts.size > maxPartitionsForScheme) {
             drafts.removeAt(drafts.lastIndex)
@@ -192,20 +182,20 @@ fun UsbPartitionManagerScreen(
                         onClick = { if (formatProgress == null) onClose() },
                         modifier = Modifier.testTag("close_partition_manager_button"),
                     ) {
-                        Icon(Icons.Rounded.Close, contentDescription = "Close Partition Manager")
+                        Icon(Icons.Rounded.Close, contentDescription = "Close Format Manager")
                     }
                 },
                 title = {
                     Column {
                         Text(
-                            text = "USB Partition & Format Manager",
+                            text = "USB Format Manager",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(
-                            text = "MBR / GPT · FAT32, exFAT & NTFS",
+                            text = "Quick Format · FAT32, exFAT & NTFS",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -217,7 +207,7 @@ fun UsbPartitionManagerScreen(
                         enabled = formatProgress == null && !isInspecting,
                         modifier = Modifier.testTag("refresh_usb_hardware_button"),
                     ) {
-                        Icon(Icons.Rounded.Refresh, contentDescription = "Scan USB hardware")
+                        Icon(Icons.Rounded.Refresh, contentDescription = "Scan USB drive")
                     }
                 },
             )
@@ -232,7 +222,7 @@ fun UsbPartitionManagerScreen(
             verticalArrangement = Arrangement.spacedBy(14.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            // 1. Hardware Device Detection & Permission Card
+            // 1. Connected USB Drive Card
             item(key = "usb_hw_section") {
                 Surface(
                     shape = RoundedCornerShape(18.dp),
@@ -256,7 +246,7 @@ fun UsbPartitionManagerScreen(
                                 tint = MaterialTheme.colorScheme.primary,
                             )
                             Text(
-                                text = "Connected USB Block Devices",
+                                text = "Connected USB Drive",
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.SemiBold,
                             )
@@ -264,7 +254,7 @@ fun UsbPartitionManagerScreen(
 
                         if (hardwareDevices.isEmpty()) {
                             Text(
-                                text = "No USB Mass Storage hardware detected. Plug in a USB-C / OTG flash drive and tap Refresh.",
+                                text = "Plug in a USB-C / OTG flash drive and tap Refresh to inspect and quick format it.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -311,11 +301,13 @@ fun UsbPartitionManagerScreen(
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis,
                                             )
-                                            Text(
-                                                text = "VID: 0x${hw.vendorId.toString(16).uppercase()} · PID: 0x${hw.productId.toString(16).uppercase()}",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            )
+                                            if (isSelected && inspection != null) {
+                                                Text(
+                                                    text = "${formatFileSize(inspection.totalBytes)} · ${inspection.detectedScheme}",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                )
+                                            }
                                         }
                                         if (!hw.hasPermission) {
                                             Button(
@@ -330,7 +322,7 @@ fun UsbPartitionManagerScreen(
                                                 enabled = !isInspecting,
                                                 modifier = Modifier.testTag("inspect_usb_hw_${hw.deviceId}"),
                                             ) {
-                                                Text(if (isSelected) "Re-Read Disk" else "Inspect Disk")
+                                                Text(if (isSelected) "Re-Read" else "Inspect")
                                             }
                                         }
                                     }
@@ -345,7 +337,7 @@ fun UsbPartitionManagerScreen(
                             ) {
                                 CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
                                 Text(
-                                    text = "Reading USB block geometry and partition table…",
+                                    text = "Reading USB drive layout…",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -355,9 +347,9 @@ fun UsbPartitionManagerScreen(
                 }
             }
 
-            // 2. Current Inspected Disk + Visual Partition Bar + Scheme Selector
+            // 2. Partition Bar & Scheme Card
             if (inspection != null) {
-                item(key = "disk_summary_card") {
+                item(key = "disk_layout_card") {
                     Surface(
                         shape = RoundedCornerShape(18.dp),
                         color = MaterialTheme.colorScheme.surface,
@@ -370,52 +362,7 @@ fun UsbPartitionManagerScreen(
                             modifier = Modifier.padding(16.dp),
                             verticalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = listOf(inspection.scsiVendor, inspection.scsiProduct)
-                                            .filter { it.isNotBlank() }
-                                            .joinToString(" ")
-                                            .ifBlank { inspection.hardware.displayName },
-                                        style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = FontWeight.Bold,
-                                    )
-                                    Text(
-                                        text = "${formatFileSize(inspection.totalBytes)} · ${inspection.blockSize}B sectors · Current: ${inspection.detectedScheme}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                            }
-
-                            // Current on-disk partitions summary
-                            if (inspection.partitions.isNotEmpty()) {
-                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    Text(
-                                        text = "Detected On-Disk Partitions (${inspection.partitions.size})",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                    inspection.partitions.forEach { p ->
-                                        Text(
-                                            text = "#${p.index}  ${p.label} · ${p.detectedFilesystem} · ${formatFileSize(p.sizeBytes)}",
-                                            style = MaterialTheme.typography.bodySmall,
-                                        )
-                                    }
-                                }
-                            }
-
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-
                             // Visual Proportional Partition Layout Bar
-                            Text(
-                                text = "Planned Partition Layout",
-                                style = MaterialTheme.typography.labelLarge,
-                            )
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -425,7 +372,7 @@ fun UsbPartitionManagerScreen(
                                 horizontalArrangement = Arrangement.spacedBy(2.dp),
                             ) {
                                 drafts.forEachIndexed { idx, draft ->
-                                    val weight = (draft.sizeMegabytes.toFloat() / maxUsableMb.toFloat()).coerceAtLeast(0.04f)
+                                    val weight = (draft.sizeMegabytes.toFloat() / maxUsableMb.toFloat()).coerceAtLeast(0.05f)
                                     Box(
                                         modifier = Modifier
                                             .weight(weight)
@@ -452,31 +399,35 @@ fun UsbPartitionManagerScreen(
                                     )
                                 }
                             }
+
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                             ) {
                                 Text(
-                                    text = "Allocated: ${formatFileSize(allocatedMb * 1024L * 1024L)}",
+                                    text = "Used: ${formatFileSize(allocatedMb * 1024L * 1024L)}",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                                 Text(
-                                    text = "Unallocated: ${formatFileSize(unallocatedMb * 1024L * 1024L)}",
+                                    text = "Free: ${formatFileSize(unallocatedMb * 1024L * 1024L)}",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
 
-                            // Partition Table Scheme Selector (MBR vs GPT)
-                            Text(
-                                text = "Partition Table Scheme",
-                                style = MaterialTheme.typography.labelLarge,
-                            )
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
+                                Text(
+                                    text = "Table",
+                                    style = MaterialTheme.typography.labelLarge,
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
                                 PartitionScheme.entries.forEach { scheme ->
                                     FilterChip(
                                         selected = selectedScheme == scheme,
@@ -488,16 +439,11 @@ fun UsbPartitionManagerScreen(
                                     )
                                 }
                             }
-                            Text(
-                                text = selectedScheme.subtitle,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
                         }
                     }
                 }
 
-                // 3. Editable Partition Plan Cards
+                // 3. Partitions Header
                 item(key = "partition_plan_header") {
                     Row(
                         modifier = Modifier
@@ -527,7 +473,7 @@ fun UsbPartitionManagerScreen(
                             ) {
                                 Icon(Icons.Rounded.RestartAlt, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(4.dp))
-                                Text("Single Full")
+                                Text("Single")
                             }
                             if (drafts.size < maxPartitionsForScheme) {
                                 FilledTonalButton(
@@ -541,7 +487,6 @@ fun UsbPartitionManagerScreen(
                                                 )
                                             )
                                         } else {
-                                            // Split the largest existing partition in half so user can always add a partition
                                             val largestIdx = drafts.indices.maxByOrNull { drafts[it].sizeMegabytes } ?: 0
                                             val largest = drafts[largestIdx]
                                             if (largest.sizeMegabytes >= 256L) {
@@ -568,6 +513,7 @@ fun UsbPartitionManagerScreen(
                     }
                 }
 
+                // 4. Editable Partition Cards (Label, FAT32/exFAT/NTFS, Size)
                 itemsIndexed(drafts, key = { _, item -> item.id }) { idx, draft ->
                     val otherAllocated = drafts.filterIndexed { i, _ -> i != idx }.sumOf { it.sizeMegabytes }
                     val maxForThis = (maxUsableMb - otherAllocated).coerceAtLeast(64L)
@@ -632,13 +578,12 @@ fun UsbPartitionManagerScreen(
                                     drafts[idx] = draft.copy(label = newLabel.take(15))
                                 },
                                 singleLine = true,
-                                label = { Text("Volume Label") },
+                                label = { Text("Label") },
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .testTag("partition_label_input_$idx"),
                             )
 
-                            // Filesystem selector: FAT32 / exFAT / NTFS
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -654,50 +599,32 @@ fun UsbPartitionManagerScreen(
                                     )
                                 }
                             }
-                            Text(
-                                text = draft.filesystem.maxSingleFileHint,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
 
-                            // Partition size slider & quick-size presets
-                            Column {
-                                Slider(
-                                    value = draft.sizeMegabytes.coerceIn(64L, maxForThis).toFloat(),
-                                    onValueChange = { value ->
-                                        drafts[idx] = draft.copy(sizeMegabytes = value.toLong().coerceIn(64L, maxForThis))
-                                    },
-                                    valueRange = 64f..maxForThis.coerceAtLeast(65L).toFloat(),
-                                    modifier = Modifier.testTag("partition_size_slider_$idx"),
-                                )
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    TextButton(
-                                        onClick = { drafts[idx] = draft.copy(sizeMegabytes = (maxForThis / 2L).coerceAtLeast(64L)) },
+                            if (drafts.size > 1 || unallocatedMb > 32L) {
+                                Column {
+                                    Slider(
+                                        value = draft.sizeMegabytes.coerceIn(64L, maxForThis).toFloat(),
+                                        onValueChange = { value ->
+                                            drafts[idx] = draft.copy(sizeMegabytes = value.toLong().coerceIn(64L, maxForThis))
+                                        },
+                                        valueRange = 64f..maxForThis.coerceAtLeast(65L).toFloat(),
+                                        modifier = Modifier.testTag("partition_size_slider_$idx"),
+                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     ) {
-                                        Text("50%")
-                                    }
-                                    if (maxForThis >= 4096L) {
                                         TextButton(
-                                            onClick = { drafts[idx] = draft.copy(sizeMegabytes = 4096L) },
+                                            onClick = { drafts[idx] = draft.copy(sizeMegabytes = (maxForThis / 2L).coerceAtLeast(64L)) },
                                         ) {
-                                            Text("4 GB")
+                                            Text("50%")
                                         }
-                                    }
-                                    if (maxForThis >= 16384L) {
+                                        Spacer(modifier = Modifier.weight(1f))
                                         TextButton(
-                                            onClick = { drafts[idx] = draft.copy(sizeMegabytes = 16384L) },
+                                            onClick = { drafts[idx] = draft.copy(sizeMegabytes = maxForThis) },
                                         ) {
-                                            Text("16 GB")
+                                            Text("Fill Max")
                                         }
-                                    }
-                                    Spacer(modifier = Modifier.weight(1f))
-                                    TextButton(
-                                        onClick = { drafts[idx] = draft.copy(sizeMegabytes = maxForThis) },
-                                    ) {
-                                        Text("Fill Max")
                                     }
                                 }
                             }
@@ -705,141 +632,28 @@ fun UsbPartitionManagerScreen(
                     }
                 }
 
-                // 4. Format Mode (Quick Format vs Full Format) & Apply Button
-                item(key = "format_mode_section") {
-                    Surface(
-                        shape = RoundedCornerShape(18.dp),
-                        color = MaterialTheme.colorScheme.surface,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                // 5. Primary Quick Format Action Button
+                item(key = "quick_format_action") {
+                    Button(
+                        onClick = { confirmFormatDialog = true },
+                        enabled = drafts.isNotEmpty() && formatProgress == null,
+                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
                         modifier = Modifier
                             .widthIn(max = 680.dp)
-                            .fillMaxWidth(),
+                            .fillMaxWidth()
+                            .height(52.dp)
+                            .testTag("apply_partition_format_button"),
                     ) {
-                        Column(
-                            modifier = Modifier.padding(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            Text(
-                                text = "Format Method",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                            UsbFormatMode.entries.forEach { mode ->
-                                val selected = selectedMode == mode
-                                Surface(
-                                    onClick = { selectedMode = mode },
-                                    shape = RoundedCornerShape(14.dp),
-                                    color = if (selected) {
-                                        MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f)
-                                    } else {
-                                        MaterialTheme.colorScheme.surfaceContainerLow
-                                    },
-                                    border = BorderStroke(
-                                        1.dp,
-                                        if (selected) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.outlineVariant,
-                                    ),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .testTag("format_mode_${mode.name.lowercase()}"),
-                                ) {
-                                    Column(
-                                        modifier = Modifier.padding(12.dp),
-                                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                                    ) {
-                                        Text(
-                                            text = mode.label,
-                                            style = MaterialTheme.typography.titleSmall,
-                                            fontWeight = FontWeight.SemiBold,
-                                        )
-                                        Text(
-                                            text = mode.description,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
-                                    }
-                                }
-                            }
-
-                            Button(
-                                onClick = { confirmFormatDialog = true },
-                                enabled = drafts.isNotEmpty() && formatProgress == null,
-                                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("apply_partition_format_button"),
-                            ) {
-                                Icon(Icons.Rounded.CleaningServices, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text("Partition & ${selectedMode.label} USB Drive")
-                            }
-                        }
-                    }
-                }
-            }
-
-            // 5. Quick Erase Files Only (Keep Current Filesystem) + System Storage Settings
-            item(key = "quick_erase_files_section") {
-                Surface(
-                    shape = RoundedCornerShape(18.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    modifier = Modifier
-                        .widthIn(max = 680.dp)
-                        .fillMaxWidth(),
-                ) {
-                    Column(
-                        modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Storage,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            Text(
-                                text = "Quick Erase (Keep Current Filesystem)",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                        }
-                        Text(
-                            text = "Want to delete all files immediately without changing partitions or unplugging the drive?",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        mountedUsbDrives.filter { it.isDirectlyAccessible }.forEach { drive ->
-                            OutlinedButton(
-                                onClick = { confirmQuickEraseDrive = drive },
-                                colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f)),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("quick_erase_files_${drive.id}"),
-                            ) {
-                                Icon(Icons.Rounded.CleaningServices, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Quick Erase All Files on \"${drive.label}\"")
-                            }
-                        }
-                        TextButton(
-                            onClick = onOpenSystemStorageSettings,
-                            modifier = Modifier.testTag("open_android_storage_settings_button"),
-                        ) {
-                            Icon(Icons.Rounded.Settings, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Open Android Storage Settings")
-                        }
+                        Icon(Icons.Rounded.CleaningServices, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Quick Format USB Drive")
                     }
                 }
             }
         }
     }
 
-    // Confirmation before destructive partition + format
+    // Confirmation Dialog
     if (confirmFormatDialog && inspection != null) {
         AlertDialog(
             onDismissRequest = { confirmFormatDialog = false },
@@ -850,30 +664,23 @@ fun UsbPartitionManagerScreen(
                     tint = MaterialTheme.colorScheme.error,
                 )
             },
-            title = { Text("Confirm ${selectedMode.label}?") },
+            title = { Text("Quick Format USB Drive?") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = "ALL DATA on \"${inspection.hardware.displayName}\" (${formatFileSize(inspection.totalBytes)}) will be permanently erased.",
+                        text = "All data on \"${inspection.hardware.displayName}\" (${formatFileSize(inspection.totalBytes)}) will be permanently erased.",
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.error,
                     )
                     Text(
-                        text = "Partition Table: ${selectedScheme.label}  ·  Mode: ${selectedMode.label}",
+                        text = "Partition Table: ${selectedScheme.label}",
                         style = MaterialTheme.typography.bodySmall,
                     )
                     drafts.forEachIndexed { idx, d ->
                         Text(
                             text = "• #${idx + 1}: \"${d.label.ifBlank { "USB_${idx + 1}" }}\" — ${d.filesystem.label} (${formatFileSize(d.sizeMegabytes * 1024L * 1024L)})",
                             style = MaterialTheme.typography.bodySmall,
-                        )
-                    }
-                    if (selectedMode == UsbFormatMode.FULL_FORMAT) {
-                        Text(
-                            text = "Full Format zero-fills every sector and may take several minutes on 16–64 GB drives. Do not unplug while formatting.",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                 }
@@ -886,13 +693,13 @@ fun UsbPartitionManagerScreen(
                             inspection.hardware.deviceId,
                             selectedScheme,
                             drafts.toList(),
-                            selectedMode,
+                            UsbFormatMode.QUICK_FORMAT,
                         )
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
                     modifier = Modifier.testTag("confirm_execute_usb_format"),
                 ) {
-                    Text("Erase & Format")
+                    Text("Quick Format")
                 }
             },
             dismissButton = {
@@ -903,46 +710,11 @@ fun UsbPartitionManagerScreen(
         )
     }
 
-    // Confirmation for Quick Erase Files Only
-    confirmQuickEraseDrive?.let { drive ->
-        AlertDialog(
-            onDismissRequest = { confirmQuickEraseDrive = null },
-            icon = {
-                Icon(Icons.Rounded.WarningAmber, contentDescription = null, tint = MaterialTheme.colorScheme.error)
-            },
-            title = { Text("Quick Erase \"${drive.label}\"?") },
-            text = {
-                Text("This permanently deletes every file and folder on \"${drive.label}\" while keeping its existing filesystem intact.")
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        confirmQuickEraseDrive = null
-                        onQuickEraseMountedDrive(drive)
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
-                ) {
-                    Text("Erase Files")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { confirmQuickEraseDrive = null }) {
-                    Text("Cancel")
-                }
-            },
-        )
-    }
-
-    // Live Format Progress Dialog
+    // Progress Dialog
     formatProgress?.let { prog ->
         AlertDialog(
             onDismissRequest = {},
-            title = {
-                Text(
-                    text = prog.stageTitle,
-                    style = MaterialTheme.typography.titleMedium,
-                )
-            },
+            title = { Text(text = prog.stageTitle, style = MaterialTheme.typography.titleMedium) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
@@ -950,38 +722,7 @@ fun UsbPartitionManagerScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    if (prog.isIndeterminate) {
-                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                    } else {
-                        LinearProgressIndicator(
-                            progress = { prog.fraction },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(8.dp)
-                                .clip(RoundedCornerShape(4.dp)),
-                        )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Text(
-                                text = "${formatFileSize(prog.bytesProcessed)} / ${formatFileSize(prog.totalBytes)}",
-                                style = MaterialTheme.typography.labelSmall,
-                            )
-                            val pct = (prog.fraction * 100f).toInt()
-                            val speedLabel = if (prog.speedBytesPerSec > 0L) {
-                                "${formatFileSize(prog.speedBytesPerSec)}/s · $pct%"
-                            } else {
-                                "$pct%"
-                            }
-                            Text(
-                                text = speedLabel,
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.primary,
-                            )
-                        }
-                    }
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                     Text(
                         text = "Keep the USB drive connected until formatting completes.",
                         style = MaterialTheme.typography.labelSmall,
@@ -1012,10 +753,10 @@ fun UsbPartitionManagerScreen(
                     tint = MaterialTheme.colorScheme.primary,
                 )
             },
-            title = { Text("USB Format Complete") },
+            title = { Text("Quick Format Complete") },
             text = {
                 Text(
-                    text = "$summary\n\nUnplug and reconnect your USB drive so Android detects and mounts the newly formatted partition(s).",
+                    text = "$summary\n\nUnplug and reconnect your USB drive so Android mounts the formatted partition(s).",
                     style = MaterialTheme.typography.bodyMedium,
                 )
             },
@@ -1040,7 +781,7 @@ fun UsbPartitionManagerScreen(
             icon = {
                 Icon(Icons.Rounded.WarningAmber, contentDescription = null, tint = MaterialTheme.colorScheme.error)
             },
-            title = { Text("USB Operation Failed") },
+            title = { Text("USB Format Failed") },
             text = { Text(err, style = MaterialTheme.typography.bodyMedium) },
             confirmButton = {
                 Button(onClick = onDismissError) {

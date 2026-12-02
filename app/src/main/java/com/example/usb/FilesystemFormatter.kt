@@ -527,7 +527,7 @@ object FilesystemFormatter {
     }
 
     // ============================================================================================
-    // NTFS 3.1 FORMATTER (4096-byte clusters, MFT + MFTMirr + Bitmap + UpCase + Root Index)
+    // NTFS 3.1 FORMATTER (Linux ntfs3 / Android vold / Windows chkdsk compliant)
     // ============================================================================================
 
     private suspend fun formatNtfs(
@@ -541,14 +541,15 @@ object FilesystemFormatter {
         val usableSectors = (part.sectorCount - 1L).coerceAtLeast(64L) // Last sector holds Backup VBR
         val totalClusters = usableSectors / spc
 
-        // Cluster layout (non-overlapping, contiguous)
+        // Non-overlapping, contiguous cluster layout
         val bootClusters = 2L // Clusters 0..1 ($Boot = 8 KB)
         val mftStartCluster = 4L
-        val mftRecordCount = 16
+        val mftRecordCount = 24 // Records 0..15 system reserved + 16..23 clean free records
         val mftRecordSize = 1024
-        val mftClusters = ((mftRecordCount * mftRecordSize) / clusterSize).toLong() // 4 clusters (4..7)
+        val mftClusters = ((mftRecordCount * mftRecordSize) / clusterSize).toLong() // 6 clusters (4..9)
 
-        val bitmapBytes = ((totalClusters + 7L) / 8L).coerceAtLeast(8L)
+        // $Bitmap size rounded up to 8-byte (64-bit) boundary with trailing out-of-range bits set to 1
+        val bitmapBytes = (((totalClusters + 63L) / 64L) * 8L).coerceAtLeast(8L)
         val bitmapClusters = ((bitmapBytes + clusterSize - 1L) / clusterSize).coerceAtLeast(1L)
         val bitmapStartCluster = mftStartCluster + mftClusters
 
@@ -560,8 +561,11 @@ object FilesystemFormatter {
         val attrDefClusters = ((attrDefData.size + clusterSize - 1) / clusterSize).toLong()
         val attrDefStartCluster = upCaseStartCluster + upCaseClusters
 
+        val sdsStartCluster = attrDefStartCluster + attrDefClusters
+        val sdsClusters = 1L // 4096-byte non-resident $SDS stream for $Secure (Record 9)
+
         val logFileClusters = minOf(512L, (totalClusters / 16L).coerceAtLeast(16L))
-        val logFileStartCluster = attrDefStartCluster + attrDefClusters
+        val logFileStartCluster = sdsStartCluster + sdsClusters
 
         val mftMirrStartCluster = (totalClusters / 2L).coerceAtLeast(logFileStartCluster + logFileClusters + 4L)
         val mftMirrClusters = 1L // 4 MFT records x 1024 bytes = 4096 bytes
@@ -593,7 +597,7 @@ object FilesystemFormatter {
         device.writeSectors(part.startLba, bootArea)
         device.writeSectors(part.startLba + part.sectorCount - 1L, bootArea.copyOfRange(0, bps))
 
-        // 2. Write $Bitmap marking all allocated metadata clusters
+        // 2. Write $Bitmap marking all allocated metadata clusters + trailing out-of-range bits
         onStage("Writing NTFS volume bitmap…")
         val bitmapLba = part.startLba + bitmapStartCluster * spc
         val bitmapTotalSectors = bitmapClusters * spc
@@ -614,10 +618,9 @@ object FilesystemFormatter {
         for (c in mftStartCluster until (logFileStartCluster + logFileClusters)) setBitmapBit(lowBitmapBuf, c)
         device.writeSectors(bitmapLba, lowBitmapBuf)
 
-        // Mark $MFTMirr cluster in $Bitmap as well
+        // Mark $MFTMirr cluster in $Bitmap
         val mirrByteOffset = mftMirrStartCluster / 8L
         val mirrSectorIdx = mirrByteOffset / bps
-        val mirrSectorLba = bitmapLba + mirrSectorIdx
         val mirrSecBuf = if (mirrSectorIdx < lowBitmapSectors) {
             lowBitmapBuf.copyOfRange((mirrSectorIdx * bps).toInt(), ((mirrSectorIdx + 1) * bps).toInt())
         } else {
@@ -626,7 +629,34 @@ object FilesystemFormatter {
         val localByte = (mirrByteOffset % bps).toInt()
         val localBit = (mftMirrStartCluster % 8L).toInt()
         mirrSecBuf[localByte] = (mirrSecBuf[localByte].toInt() or (1 shl localBit)).toByte()
-        device.writeSectors(mirrSectorLba, mirrSecBuf)
+        device.writeSectors(bitmapLba + mirrSectorIdx, mirrSecBuf)
+
+        // Set trailing padding bits beyond totalClusters-1 to 1 in the last $Bitmap sector
+        val totalBitmapBits = bitmapBytes * 8L
+        if (totalBitmapBits > totalClusters) {
+            val tailStartByte = totalClusters / 8L
+            val tailEndByte = bitmapBytes - 1L
+            val firstTailSec = tailStartByte / bps
+            val lastTailSec = tailEndByte / bps
+            for (secIdx in firstTailSec..lastTailSec) {
+                val secBuf = if (secIdx == mirrSectorIdx) {
+                    mirrSecBuf.copyOf()
+                } else if (secIdx < lowBitmapSectors) {
+                    lowBitmapBuf.copyOfRange((secIdx * bps).toInt(), ((secIdx + 1) * bps).toInt())
+                } else {
+                    ByteArray(bps)
+                }
+                val secFirstBit = secIdx * bps * 8L
+                val secLastBit = secFirstBit + (bps * 8L) - 1L
+                val fillFrom = maxOf(totalClusters, secFirstBit)
+                val fillTo = minOf(totalBitmapBits - 1L, secLastBit)
+                for (bit in fillFrom..fillTo) {
+                    val relBit = (bit - secFirstBit).toInt()
+                    secBuf[relBit / 8] = (secBuf[relBit / 8].toInt() or (1 shl (relBit % 8))).toByte()
+                }
+                device.writeSectors(bitmapLba + secIdx, secBuf)
+            }
+        }
 
         // 3. Write $UpCase table
         onStage("Writing NTFS Unicode up-case table…")
@@ -637,7 +667,10 @@ object FilesystemFormatter {
         System.arraycopy(attrDefData, 0, attrDefPadded, 0, attrDefData.size)
         device.writeSectors(part.startLba + attrDefStartCluster * spc, attrDefPadded)
 
-        // 5. Initialize $LogFile filled with 0xFF (clean uninitialized NTFS journal marker)
+        // 5. Write clean zeroed $SDS cluster for $Secure
+        device.writeSectors(part.startLba + sdsStartCluster * spc, ByteArray((sdsClusters * clusterSize).toInt()))
+
+        // 6. Initialize $LogFile filled with 0xFF (clean uninitialized NTFS journal marker)
         onStage("Initializing NTFS journal (\$LogFile)…")
         val ffChunk = ByteArray(ZERO_CHUNK_SECTORS * bps) { 0xFF.toByte() }
         var logLba = part.startLba + logFileStartCluster * spc
@@ -650,19 +683,20 @@ object FilesystemFormatter {
             logRem -= n
         }
 
-        // 6. Build all 16 $MFT records & write $MFT + $MFTMirr
+        // 7. Build all 24 $MFT records & write $MFT + $MFTMirr
         onStage("Building NTFS Master File Table (\$MFT)…")
         val nowNtfs = unixMillisToNtfsTime(System.currentTimeMillis())
         val mftBytes = ByteArray(mftRecordCount * mftRecordSize)
 
         val mftBitmapPayload = ByteArray(8)
         mftBitmapPayload[0] = 0xFF.toByte()
-        mftBitmapPayload[1] = 0x0F.toByte() // Records 0..11 in use
+        mftBitmapPayload[1] = 0xFF.toByte() // System records 0..15 reserved, 16..23 free
 
-        val records = listOf(
+        val systemRecords = listOf(
             // 0: $MFT
             buildNtfsMftRecord(
                 recordNumber = 0,
+                sequenceNumber = 1,
                 flags = 0x0001,
                 name = "\$MFT",
                 ntfsTime = nowNtfs,
@@ -674,6 +708,7 @@ object FilesystemFormatter {
             // 1: $MFTMirr
             buildNtfsMftRecord(
                 recordNumber = 1,
+                sequenceNumber = 1,
                 flags = 0x0001,
                 name = "\$MFTMirr",
                 ntfsTime = nowNtfs,
@@ -684,6 +719,7 @@ object FilesystemFormatter {
             // 2: $LogFile
             buildNtfsMftRecord(
                 recordNumber = 2,
+                sequenceNumber = 2,
                 flags = 0x0001,
                 name = "\$LogFile",
                 ntfsTime = nowNtfs,
@@ -694,6 +730,7 @@ object FilesystemFormatter {
             // 3: $Volume
             buildNtfsMftRecord(
                 recordNumber = 3,
+                sequenceNumber = 3,
                 flags = 0x0001,
                 name = "\$Volume",
                 ntfsTime = nowNtfs,
@@ -711,6 +748,7 @@ object FilesystemFormatter {
             // 4: $AttrDef
             buildNtfsMftRecord(
                 recordNumber = 4,
+                sequenceNumber = 4,
                 flags = 0x0001,
                 name = "\$AttrDef",
                 ntfsTime = nowNtfs,
@@ -718,20 +756,27 @@ object FilesystemFormatter {
                     buildNtfsNonResidentDataAttr(attrDefStartCluster, attrDefClusters, attrDefData.size.toLong(), clusterSize),
                 ),
             ),
-            // 5: . (Root directory)
+            // 5: . (Root directory — sequenceNumber = 5 matches parent ref on all children)
             buildNtfsMftRecord(
                 recordNumber = 5,
+                sequenceNumber = 5,
                 flags = 0x0003, // InUse + Directory
                 name = ".",
                 ntfsTime = nowNtfs,
                 fileAttributes = 0x10000006, // Directory + Hidden + System
                 extraAttrs = listOf(
-                    buildNtfsEmptyRootIndexAttr(clusterSize),
+                    buildNtfsEmptyIndexRootAttr(
+                        indexName = "\$I30",
+                        indexedAttrType = 0x30,
+                        collationRule = 1, // FILENAME
+                        clusterSize = clusterSize,
+                    ),
                 ),
             ),
             // 6: $Bitmap
             buildNtfsMftRecord(
                 recordNumber = 6,
+                sequenceNumber = 6,
                 flags = 0x0001,
                 name = "\$Bitmap",
                 ntfsTime = nowNtfs,
@@ -742,6 +787,7 @@ object FilesystemFormatter {
             // 7: $Boot
             buildNtfsMftRecord(
                 recordNumber = 7,
+                sequenceNumber = 7,
                 flags = 0x0001,
                 name = "\$Boot",
                 ntfsTime = nowNtfs,
@@ -749,27 +795,55 @@ object FilesystemFormatter {
                     buildNtfsNonResidentDataAttr(0L, bootClusters, bootClusters * clusterSize, clusterSize),
                 ),
             ),
-            // 8: $BadClus
+            // 8: $BadClus (unnamed $DATA + sparse "$Bad" $DATA spanning full volume)
             buildNtfsMftRecord(
                 recordNumber = 8,
+                sequenceNumber = 8,
                 flags = 0x0001,
                 name = "\$BadClus",
                 ntfsTime = nowNtfs,
                 extraAttrs = listOf(
                     buildNtfsResidentAttr(0x80, ByteArray(0)),
+                    buildNtfsSparseNamedDataAttr(
+                        name = "\$Bad",
+                        totalClusters = totalClusters,
+                        clusterSize = clusterSize,
+                    ),
                 ),
             ),
-            // 9: $Secure
+            // 9: $Secure (required by Linux ntfs3 / Android vold & Windows on NTFS 3.1: $SDS + $SDH + $SII)
             buildNtfsMftRecord(
                 recordNumber = 9,
+                sequenceNumber = 9,
                 flags = 0x0001,
                 name = "\$Secure",
                 ntfsTime = nowNtfs,
-                extraAttrs = emptyList(),
+                extraAttrs = listOf(
+                    buildNtfsNonResidentDataAttr(
+                        startCluster = sdsStartCluster,
+                        clusterCount = sdsClusters,
+                        realSizeBytes = 0L,
+                        clusterSize = clusterSize,
+                        name = "\$SDS",
+                    ),
+                    buildNtfsEmptyIndexRootAttr(
+                        indexName = "\$SDH",
+                        indexedAttrType = 0,
+                        collationRule = 0x11, // SECURITY_HASH
+                        clusterSize = clusterSize,
+                    ),
+                    buildNtfsEmptyIndexRootAttr(
+                        indexName = "\$SII",
+                        indexedAttrType = 0,
+                        collationRule = 0x10, // ULONG
+                        clusterSize = clusterSize,
+                    ),
+                ),
             ),
             // 10: $UpCase
             buildNtfsMftRecord(
                 recordNumber = 10,
+                sequenceNumber = 10,
                 flags = 0x0001,
                 name = "\$UpCase",
                 ntfsTime = nowNtfs,
@@ -780,18 +854,32 @@ object FilesystemFormatter {
             // 11: $Extend
             buildNtfsMftRecord(
                 recordNumber = 11,
+                sequenceNumber = 11,
                 flags = 0x0003,
                 name = "\$Extend",
                 ntfsTime = nowNtfs,
                 fileAttributes = 0x10000006,
                 extraAttrs = listOf(
-                    buildNtfsEmptyRootIndexAttr(clusterSize),
+                    buildNtfsEmptyIndexRootAttr(
+                        indexName = "\$I30",
+                        indexedAttrType = 0x30,
+                        collationRule = 1,
+                        clusterSize = clusterSize,
+                    ),
                 ),
             ),
         )
 
-        records.forEachIndexed { idx, rec ->
+        systemRecords.forEachIndexed { idx, rec ->
             System.arraycopy(rec, 0, mftBytes, idx * mftRecordSize, mftRecordSize)
+        }
+        // Populate records 12..15 (reserved) and 16..23 (free) with valid FILE headers & USA fixups
+        for (recNum in systemRecords.size until mftRecordCount) {
+            val stub = buildNtfsEmptyMftRecord(
+                recordNumber = recNum,
+                inUse = recNum < 16,
+            )
+            System.arraycopy(stub, 0, mftBytes, recNum * mftRecordSize, mftRecordSize)
         }
 
         // Write $MFT at mftStartCluster and $MFTMirr (first 4 records = 4096 bytes) at mftMirrStartCluster
@@ -879,8 +967,32 @@ object FilesystemFormatter {
         return out
     }
 
+    private fun buildNtfsEmptyMftRecord(recordNumber: Int, inUse: Boolean): ByteArray {
+        val record = ByteArray(1024)
+        val bb = ByteBuffer.wrap(record).order(ByteOrder.LITTLE_ENDIAN)
+        "FILE".toByteArray(Charsets.US_ASCII).copyInto(record, 0)
+        bb.putShort(4, 48)
+        bb.putShort(6, 3)
+        bb.putShort(16, 1)
+        bb.putShort(18, if (inUse) 1 else 0)
+        bb.putShort(20, 56)
+        bb.putShort(22, if (inUse) 1 else 0)
+        bb.putInt(24, 64)
+        bb.putInt(28, 1024)
+        bb.putInt(44, recordNumber)
+        bb.putInt(56, -1) // End of attributes
+        val usn: Short = 1
+        bb.putShort(48, usn)
+        bb.putShort(50, bb.getShort(510))
+        bb.putShort(52, bb.getShort(1022))
+        bb.putShort(510, usn)
+        bb.putShort(1022, usn)
+        return record
+    }
+
     private fun buildNtfsMftRecord(
         recordNumber: Int,
+        sequenceNumber: Int,
         flags: Int,
         name: String,
         ntfsTime: Long,
@@ -895,7 +1007,7 @@ object FilesystemFormatter {
         bb.putShort(4, 48) // Update sequence array offset
         bb.putShort(6, 3) // Update sequence size (1 USN + 2 sector fixups)
         bb.putLong(8, 0L) // $LogFile sequence number
-        bb.putShort(16, (recordNumber + 1).coerceAtMost(1).toShort()) // Sequence number
+        bb.putShort(16, sequenceNumber.toShort())
         bb.putShort(18, 1) // Hard link count
         bb.putShort(20, 56) // First attribute offset (8-byte aligned)
         bb.putShort(22, flags.toShort())
@@ -927,7 +1039,7 @@ object FilesystemFormatter {
         fnPayload[64] = name.length.toByte()
         fnPayload[65] = 3.toByte() // Win32 & DOS namespace
         System.arraycopy(nameUtf16, 0, fnPayload, 66, nameUtf16.size)
-        val fnAttr = buildNtfsResidentAttr(0x30, fnPayload)
+        val fnAttr = buildNtfsResidentAttr(0x30, fnPayload, residentFlags = 0x01)
 
         var cursor = 56
         var nextAttrId = 0
@@ -935,7 +1047,6 @@ object FilesystemFormatter {
         for (attr in allAttrs) {
             if (cursor + attr.size + 8 > 1020) break
             System.arraycopy(attr, 0, record, cursor, attr.size)
-            // Assign unique attribute instance ID at offset +14
             record[cursor + 14] = (nextAttrId and 0xFF).toByte()
             record[cursor + 15] = ((nextAttrId ushr 8) and 0xFF).toByte()
             nextAttrId++
@@ -961,6 +1072,7 @@ object FilesystemFormatter {
         typeCode: Int,
         payload: ByteArray,
         name: String? = null,
+        residentFlags: Byte = 0,
     ): ByteArray {
         val nameBytes = name?.let { encodeUtf16Le(it) } ?: ByteArray(0)
         val valueOffset = ((24 + nameBytes.size + 7) / 8) * 8
@@ -975,6 +1087,7 @@ object FilesystemFormatter {
         bb.putShort(12, 0)
         bb.putInt(16, payload.size)
         bb.putShort(20, valueOffset.toShort())
+        attr[22] = residentFlags
         if (nameBytes.isNotEmpty()) {
             System.arraycopy(nameBytes, 0, attr, 24, nameBytes.size)
         }
@@ -987,23 +1100,64 @@ object FilesystemFormatter {
         clusterCount: Long,
         realSizeBytes: Long,
         clusterSize: Int,
+        name: String? = null,
     ): ByteArray {
+        val nameBytes = name?.let { encodeUtf16Le(it) } ?: ByteArray(0)
+        val runOffset = ((64 + nameBytes.size + 7) / 8) * 8
         val runBytes = encodeNtfsDataRun(clusterCount, startCluster)
-        val headerSize = 64
-        val totalLen = ((headerSize + runBytes.size + 7) / 8) * 8
+        val totalLen = ((runOffset + runBytes.size + 7) / 8) * 8
         val attr = ByteArray(totalLen)
         val bb = ByteBuffer.wrap(attr).order(ByteOrder.LITTLE_ENDIAN)
         bb.putInt(0, 0x80) // $DATA
         bb.putInt(4, totalLen)
         attr[8] = 1 // Non-resident
+        attr[9] = (name?.length ?: 0).toByte()
+        bb.putShort(10, 64)
         bb.putLong(16, 0L) // Starting VCN
         bb.putLong(24, (clusterCount - 1L).coerceAtLeast(0L)) // Last VCN
-        bb.putShort(32, headerSize.toShort()) // Data runs offset
+        bb.putShort(32, runOffset.toShort()) // Data runs offset
         val allocSize = clusterCount * clusterSize.toLong()
         bb.putLong(40, allocSize)
         bb.putLong(48, realSizeBytes)
         bb.putLong(56, realSizeBytes)
-        System.arraycopy(runBytes, 0, attr, headerSize, runBytes.size)
+        if (nameBytes.isNotEmpty()) {
+            System.arraycopy(nameBytes, 0, attr, 64, nameBytes.size)
+        }
+        System.arraycopy(runBytes, 0, attr, runOffset, runBytes.size)
+        return attr
+    }
+
+    private fun buildNtfsSparseNamedDataAttr(
+        name: String,
+        totalClusters: Long,
+        clusterSize: Int,
+    ): ByteArray {
+        val nameBytes = encodeUtf16Le(name)
+        val runOffset = ((64 + nameBytes.size + 7) / 8) * 8
+        val lenBytes = encodeSignedMinimalLE(totalClusters)
+        // Sparse run has offset_size = 0 (high nibble = 0)
+        val runBytes = ByteArray(1 + lenBytes.size + 1)
+        runBytes[0] = (lenBytes.size and 0x0F).toByte()
+        System.arraycopy(lenBytes, 0, runBytes, 1, lenBytes.size)
+        runBytes[runBytes.lastIndex] = 0
+
+        val totalLen = ((runOffset + runBytes.size + 7) / 8) * 8
+        val attr = ByteArray(totalLen)
+        val bb = ByteBuffer.wrap(attr).order(ByteOrder.LITTLE_ENDIAN)
+        bb.putInt(0, 0x80) // $DATA
+        bb.putInt(4, totalLen)
+        attr[8] = 1 // Non-resident
+        attr[9] = name.length.toByte()
+        bb.putShort(10, 64)
+        bb.putShort(12, 0x8000.toShort()) // ATTR_IS_SPARSE
+        bb.putLong(16, 0L)
+        bb.putLong(24, (totalClusters - 1L).coerceAtLeast(0L))
+        bb.putShort(32, runOffset.toShort())
+        bb.putLong(40, 0L) // Allocated size = 0 (sparse)
+        bb.putLong(48, totalClusters * clusterSize.toLong()) // Logical size
+        bb.putLong(56, 0L) // Initialized size
+        System.arraycopy(nameBytes, 0, attr, 64, nameBytes.size)
+        System.arraycopy(runBytes, 0, attr, runOffset, runBytes.size)
         return attr
     }
 
@@ -1032,13 +1186,17 @@ object FilesystemFormatter {
         return bytes.toByteArray()
     }
 
-    private fun buildNtfsEmptyRootIndexAttr(clusterSize: Int): ByteArray {
-        // $INDEX_ROOT (0x90) named "$I30" with a single end-of-index entry
+    private fun buildNtfsEmptyIndexRootAttr(
+        indexName: String,
+        indexedAttrType: Int,
+        collationRule: Int,
+        clusterSize: Int,
+    ): ByteArray {
         val payload = ByteArray(48)
         val bb = ByteBuffer.wrap(payload).order(ByteOrder.LITTLE_ENDIAN)
         // Index Root Header (16 bytes)
-        bb.putInt(0, 0x30) // Indexed attribute type = $FILE_NAME
-        bb.putInt(4, 1) // Collation rule = Filename
+        bb.putInt(0, indexedAttrType)
+        bb.putInt(4, collationRule)
         bb.putInt(8, clusterSize) // Bytes per index block
         payload[12] = 1 // Clusters per index block
         // Index Node Header (16 bytes, starting at offset 16)
@@ -1048,9 +1206,9 @@ object FilesystemFormatter {
         payload[28] = 0 // Small index (fits in $INDEX_ROOT)
         // Empty End-of-Index Entry (16 bytes, starting at offset 32)
         bb.putShort(32 + 8, 16) // Entry length = 16
-        bb.putShort(32 + 10, 0) // Stream length = 0
-        bb.putInt(32 + 12, 2) // Flag = Last entry in node
-        return buildNtfsResidentAttr(0x90, payload, name = "\$I30")
+        bb.putShort(32 + 10, 0) // Key/stream length = 0
+        bb.putInt(32 + 12, 2) // Flag = INDEX_ENTRY_END
+        return buildNtfsResidentAttr(0x90, payload, name = indexName)
     }
 
     private fun buildNtfsAttrDefTable(): ByteArray {

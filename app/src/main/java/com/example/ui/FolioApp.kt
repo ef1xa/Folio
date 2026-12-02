@@ -848,7 +848,6 @@ fun FolioApp(
             ) {
                 UsbPartitionManagerScreen(
                     hardwareDevices = state.usbHardwareDevices,
-                    mountedUsbDrives = state.drives.filter { it.isRemovable },
                     inspection = state.usbInspection,
                     isInspecting = state.isInspectingUsb,
                     formatProgress = state.usbFormatProgress,
@@ -859,8 +858,6 @@ fun FolioApp(
                     onRequestUsbPermission = ::requestUsbHostPermission,
                     onInspectDevice = viewModel::inspectUsbHardware,
                     onStartPartitionAndFormat = viewModel::runUsbPartitionAndFormat,
-                    onQuickEraseMountedDrive = viewModel::quickFormatUsbDrive,
-                    onOpenSystemStorageSettings = ::openSystemStorageSettings,
                     onCancelFormat = viewModel::cancelUsbFormat,
                     onDismissCompleted = viewModel::dismissUsbFormatSummary,
                     onDismissError = viewModel::dismissUsbPartitionError,

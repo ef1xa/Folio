@@ -699,7 +699,7 @@ fun StorageAndTrashTab(
                                 style = MaterialTheme.typography.labelLarge,
                             )
                             Text(
-                                text = "MBR/GPT partitions · FAT32, exFAT & NTFS · Quick or Full Format",
+                                text = "Quick Format · FAT32, exFAT & NTFS partitions",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
