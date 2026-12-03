@@ -207,9 +207,16 @@ class StorageSpeedTestViewModel(application: Application) : AndroidViewModel(app
                 }
                 appLogger.log(
                     AppLogCategory.STORAGE,
-                    "Speed test finished on ${result.driveLabel}: Write ${formatSpeedMBps(result.seqWriteMBps)}, Read ${formatSpeedMBps(result.seqReadMBps)}",
+                    "Speed test finished on ${result.driveLabel} [${result.accessModeLabel}]: " +
+                        "Write=${formatSpeedMBps(result.seqWriteMBps)}, Read=${formatSpeedMBps(result.seqReadMBps)}" +
+                        "${if (result.readCacheAffected) " (RAM-cached)" else ""} · ${result.ioMethodDetail}",
                 )
-                onNotify("${result.driveLabel}: ${formatSpeedMBps(result.seqWriteMBps)} write · ${formatSpeedMBps(result.seqReadMBps)} read")
+                val readSummary = if (result.readCacheAffected) {
+                    "read cached by OS"
+                } else {
+                    "${formatSpeedMBps(result.seqReadMBps)} read"
+                }
+                onNotify("${result.driveLabel}: ${formatSpeedMBps(result.seqWriteMBps)} write · $readSummary")
             } catch (ce: CancellationException) {
                 _uiState.update { it.copy(isRunning = false, isBatchRun = false, progress = null) }
                 throw ce
@@ -285,6 +292,12 @@ class StorageSpeedTestViewModel(application: Application) : AndroidViewModel(app
                         )
                         recordResult(result)
                         completed++
+                        appLogger.log(
+                            AppLogCategory.STORAGE,
+                            "Batch speed test [${result.driveLabel} · ${result.accessModeLabel}]: " +
+                                "Write=${formatSpeedMBps(result.seqWriteMBps)}, Read=${formatSpeedMBps(result.seqReadMBps)}" +
+                                "${if (result.readCacheAffected) " (RAM-cached)" else ""} · ${result.ioMethodDetail}",
+                        )
                     } catch (ce: CancellationException) {
                         throw ce
                     } catch (err: Throwable) {
@@ -329,8 +342,14 @@ class StorageSpeedTestViewModel(application: Application) : AndroidViewModel(app
         return buildString {
             appendLine("Folio Storage Speed Test — ${result.driveLabel}")
             appendLine("Mode: ${result.accessModeLabel} · Size: ${formatFileSize(result.testSizeBytes)} · fsync: ${if (result.flushWriteCache) "On" else "Off"}")
+            if (result.ioMethodDetail.isNotBlank()) {
+                appendLine("I/O Path: ${result.ioMethodDetail}")
+            }
             appendLine("Sequential Write: ${formatSpeedMBps(result.seqWriteMBps)}")
-            appendLine("Sequential Read:  ${formatSpeedMBps(result.seqReadMBps)}")
+            appendLine(
+                "Sequential Read:  ${formatSpeedMBps(result.seqReadMBps)}" +
+                    if (result.readCacheAffected) " (OS RAM cache)" else "",
+            )
             if (result.random4kWriteMBps != null && result.random4kReadMBps != null) {
                 appendLine("Random 4K Write:  ${formatSpeedMBps(result.random4kWriteMBps)} (${formatIops(result.random4kWriteIops)})")
                 appendLine("Random 4K Read:   ${formatSpeedMBps(result.random4kReadMBps)} (${formatIops(result.random4kReadIops)})")

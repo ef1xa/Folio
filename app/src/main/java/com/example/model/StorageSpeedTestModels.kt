@@ -98,6 +98,8 @@ data class StorageSpeedTestResult(
     val testSizeBytes: Long,
     val flushWriteCache: Boolean,
     val usedDirectIoRead: Boolean = false,
+    val readCacheAffected: Boolean = false,
+    val ioMethodDetail: String = "",
     val seqWriteMBps: Double,
     val seqReadMBps: Double,
     val random4kWriteMBps: Double?,
@@ -116,6 +118,7 @@ data class StorageSpeedTestResult(
             seqWriteMBps = seqWriteMBps,
             seqReadMBps = seqReadMBps,
             isInternal = isInternal,
+            readCacheAffected = readCacheAffected,
         )
 }
 
@@ -129,8 +132,15 @@ fun classifySpeedTier(
     seqWriteMBps: Double,
     seqReadMBps: Double,
     isInternal: Boolean,
+    readCacheAffected: Boolean = false,
 ): SpeedTierRating {
-    val combined = (seqWriteMBps * 0.6) + (seqReadMBps * 0.4)
+    // If OS RAM page cache contaminated the read test (e.g. SAF blocked O_DIRECT & fadvise),
+    // never let a multi-GB/s RAM read inflate a USB drive's rating — rate using verified flushed write speed.
+    val combined = if (readCacheAffected) {
+        seqWriteMBps
+    } else {
+        (seqWriteMBps * 0.6) + (seqReadMBps * 0.4)
+    }
     return when {
         combined >= 900.0 -> SpeedTierRating(
             title = if (isInternal) "Flagship UFS 4.0 Class" else "Ultra-Fast NVMe / USB4",

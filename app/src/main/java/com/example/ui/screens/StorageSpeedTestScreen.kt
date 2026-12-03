@@ -147,17 +147,21 @@ fun StorageSpeedTestScreen(
 
     val gaugeSpeed = when {
         progress != null -> progress.currentSpeedMBps
-        activeResult != null -> activeResult.seqReadMBps
+        activeResult != null -> if (activeResult.readCacheAffected) activeResult.seqWriteMBps else activeResult.seqReadMBps
         else -> 0.0
     }
     val gaugePeak = when {
         progress != null -> progress.peakSpeedMBps
-        activeResult != null -> maxOf(activeResult.seqReadMBps, activeResult.seqWriteMBps)
+        activeResult != null -> if (activeResult.readCacheAffected) {
+            activeResult.seqWriteMBps
+        } else {
+            maxOf(activeResult.seqReadMBps, activeResult.seqWriteMBps)
+        }
         else -> 0.0
     }
     val gaugePhaseLabel = when {
         progress != null -> progress.phase.shortLabel
-        activeResult != null -> "SEQ READ"
+        activeResult != null -> if (activeResult.readCacheAffected) "SEQ WRITE" else "SEQ READ"
         else -> "READY"
     }
     val gaugeSubtitle = when {
@@ -888,8 +892,16 @@ private fun DriveBenchmarkItemCard(
                     )
                     MiniSpeedBadge(
                         icon = Icons.Rounded.Download,
-                        label = "R ${formatSpeedMBps(latestResult.seqReadMBps)}",
-                        tint = MaterialTheme.colorScheme.tertiary,
+                        label = if (latestResult.readCacheAffected) {
+                            "R Cached (RAM)"
+                        } else {
+                            "R ${formatSpeedMBps(latestResult.seqReadMBps)}"
+                        },
+                        tint = if (latestResult.readCacheAffected) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            MaterialTheme.colorScheme.tertiary
+                        },
                     )
                 }
             }
@@ -1026,15 +1038,24 @@ private fun DetailedResultCard(
                 MetricTile(
                     title = "Sequential Write",
                     primaryValue = formatSpeedMBps(result.seqWriteMBps),
-                    secondaryValue = if (result.flushWriteCache) "fsync verified" else "OS buffered",
+                    secondaryValue = if (result.flushWriteCache) "Direct / fsync verified" else "OS buffered",
                     accent = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.weight(1f),
                 )
                 MetricTile(
                     title = "Sequential Read",
                     primaryValue = formatSpeedMBps(result.seqReadMBps),
-                    secondaryValue = if (result.usedDirectIoRead) "Direct I/O (uncached)" else "1 MB buffered",
-                    accent = MaterialTheme.colorScheme.tertiary,
+                    secondaryValue = when {
+                        result.usedDirectIoRead -> "Direct I/O (uncached)"
+                        result.accessModeLabel.contains("Cold Read") -> "Cold USB file (uncached)"
+                        result.readCacheAffected -> "OS RAM cache (not raw USB)"
+                        else -> "Cache evicted"
+                    },
+                    accent = if (result.readCacheAffected) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        MaterialTheme.colorScheme.tertiary
+                    },
                     modifier = Modifier.weight(1f),
                 )
             }
