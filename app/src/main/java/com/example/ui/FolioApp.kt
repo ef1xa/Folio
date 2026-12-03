@@ -139,9 +139,11 @@ import com.example.ui.screens.FilesBrowserTab
 import com.example.ui.screens.NetworkingTab
 import com.example.ui.screens.RecycleBinTab
 import com.example.ui.screens.SendToGoogleDriveDialog
+import com.example.ui.screens.SettingsSubmenu
 import com.example.ui.screens.SettingsTab
 import com.example.ui.screens.StorageAndTrashTab
 import com.example.ui.screens.StorageCleanerScreen
+import com.example.ui.screens.StorageSpeedTestScreen
 import com.example.ui.screens.UsbPartitionManagerScreen
 import com.example.ui.viewer.FileViewerScreen
 import com.example.usb.UsbBlockDevice
@@ -149,6 +151,7 @@ import com.example.usb.UsbHardwareDeviceInfo
 import com.example.viewmodel.FileManagerViewModel
 import com.example.viewmodel.GoogleDriveViewModel
 import com.example.viewmodel.NetworkViewModel
+import com.example.viewmodel.StorageSpeedTestViewModel
 
 private data class NavDestination(
     val tab: AppTab,
@@ -179,11 +182,13 @@ fun FolioApp(
     viewModel: FileManagerViewModel = viewModel(),
     networkViewModel: NetworkViewModel = viewModel(),
     driveViewModel: GoogleDriveViewModel = viewModel(),
+    speedTestViewModel: StorageSpeedTestViewModel = viewModel(),
 ) {
     val context = LocalContext.current
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val networkState by networkViewModel.uiState.collectAsStateWithLifecycle()
     val driveState by driveViewModel.uiState.collectAsStateWithLifecycle()
+    val speedTestState by speedTestViewModel.uiState.collectAsStateWithLifecycle()
     val dragController = rememberDragDropController()
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -204,7 +209,7 @@ fun FolioApp(
     var pendingDriveSendItems by remember { mutableStateOf<List<FileItem>?>(null) }
     var showSortMenu by remember { mutableStateOf(false) }
     var showUsbOptionsMenu by remember { mutableStateOf(false) }
-    var showThemeSubmenu by remember { mutableStateOf(false) }
+    var settingsSubmenu by remember { mutableStateOf(SettingsSubmenu.NONE) }
 
     val usbHostPermissionAction = remember(context.packageName) {
         "${context.packageName}.ACTION_USB_HOST_PERMISSION"
@@ -487,7 +492,7 @@ fun FolioApp(
     // Back navigation hierarchy
     BackHandler(
         enabled = state.viewingFile == null && !state.showPartitionManager && !state.showAppLogs && !state.showStorageCleaner &&
-            !(state.currentTab == AppTab.SETTINGS && showThemeSubmenu) &&
+            !(state.currentTab == AppTab.SETTINGS && settingsSubmenu != SettingsSubmenu.NONE) &&
             (state.isMultiSelectMode || state.isSearchActive || state.canNavigateUp || state.currentTab != AppTab.FILES),
     ) {
         when {
@@ -500,7 +505,7 @@ fun FolioApp(
 
     LaunchedEffect(state.currentTab) {
         if (state.currentTab != AppTab.SETTINGS) {
-            showThemeSubmenu = false
+            settingsSubmenu = SettingsSubmenu.NONE
         }
     }
 
@@ -681,10 +686,10 @@ fun FolioApp(
                                             ) {
                                                 Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Parent folder")
                                             }
-                                        } else if (state.currentTab == AppTab.SETTINGS && showThemeSubmenu) {
+                                        } else if (state.currentTab == AppTab.SETTINGS && settingsSubmenu != SettingsSubmenu.NONE) {
                                             IconButton(
-                                                onClick = { showThemeSubmenu = false },
-                                                modifier = Modifier.testTag("settings_theme_back_button"),
+                                                onClick = { settingsSubmenu = SettingsSubmenu.NONE },
+                                                modifier = Modifier.testTag("settings_submenu_back_button"),
                                             ) {
                                                 Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back to Settings")
                                             }
@@ -698,10 +703,10 @@ fun FolioApp(
                                             AppTab.NETWORK -> stringResource(R.string.nav_network)
                                             AppTab.RECYCLE_BIN -> stringResource(R.string.nav_recycle_bin)
                                             AppTab.STORAGE -> stringResource(R.string.nav_storage)
-                                            AppTab.SETTINGS -> if (showThemeSubmenu) {
-                                                "Theme & Appearance"
-                                            } else {
-                                                stringResource(R.string.nav_settings)
+                                            AppTab.SETTINGS -> when (settingsSubmenu) {
+                                                SettingsSubmenu.THEME -> "Theme & Appearance"
+                                                SettingsSubmenu.FILES_TAB -> "Files Tab Customization"
+                                                SettingsSubmenu.NONE -> stringResource(R.string.nav_settings)
                                             }
                                         }
                                         Text(
@@ -711,11 +716,13 @@ fun FolioApp(
                                     },
                                     actions = {
                                         if (state.currentTab == AppTab.FILES && state.hasAllFilesAccess) {
-                                            IconButton(
-                                                onClick = { viewModel.setSearchActive(true) },
-                                                modifier = Modifier.testTag("search_action_button"),
-                                            ) {
-                                                Icon(Icons.Rounded.Search, contentDescription = "Search files")
+                                            if (state.filesTabConfig.showToolbarSearch) {
+                                                IconButton(
+                                                    onClick = { viewModel.setSearchActive(true) },
+                                                    modifier = Modifier.testTag("search_action_button"),
+                                                ) {
+                                                    Icon(Icons.Rounded.Search, contentDescription = "Search files")
+                                                }
                                             }
                                             if (!useNavRail && state.dragAndDropEnabled) {
                                                 IconButton(
@@ -733,43 +740,47 @@ fun FolioApp(
                                                     )
                                                 }
                                             }
-                                            IconButton(
-                                                onClick = viewModel::toggleViewMode,
-                                                modifier = Modifier.testTag("toggle_view_mode_button"),
-                                            ) {
-                                                Icon(
-                                                    imageVector = if (state.viewMode == ViewMode.LIST) {
-                                                        Icons.Rounded.GridView
-                                                    } else {
-                                                        Icons.AutoMirrored.Rounded.ViewList
-                                                    },
-                                                    contentDescription = "Toggle list or grid view",
-                                                )
-                                            }
-                                            Box {
+                                            if (state.filesTabConfig.showToolbarViewToggle) {
                                                 IconButton(
-                                                    onClick = { showSortMenu = true },
-                                                    modifier = Modifier.testTag("sort_menu_button"),
+                                                    onClick = viewModel::toggleViewMode,
+                                                    modifier = Modifier.testTag("toggle_view_mode_button"),
                                                 ) {
-                                                    Icon(Icons.AutoMirrored.Rounded.Sort, contentDescription = "Sort files")
+                                                    Icon(
+                                                        imageVector = if (state.viewMode == ViewMode.LIST) {
+                                                            Icons.Rounded.GridView
+                                                        } else {
+                                                            Icons.AutoMirrored.Rounded.ViewList
+                                                        },
+                                                        contentDescription = "Toggle list or grid view",
+                                                    )
                                                 }
-                                                DropdownMenu(
-                                                    expanded = showSortMenu,
-                                                    onDismissRequest = { showSortMenu = false },
-                                                ) {
-                                                    SortOption.entries.forEach { option ->
-                                                        DropdownMenuItem(
-                                                            text = { Text(option.label) },
-                                                            trailingIcon = {
-                                                                if (state.sortOption == option) {
-                                                                    Icon(Icons.Rounded.Check, contentDescription = null)
-                                                                }
-                                                            },
-                                                            onClick = {
-                                                                viewModel.setSortOption(option)
-                                                                showSortMenu = false
-                                                            },
-                                                        )
+                                            }
+                                            if (state.filesTabConfig.showToolbarSort) {
+                                                Box {
+                                                    IconButton(
+                                                        onClick = { showSortMenu = true },
+                                                        modifier = Modifier.testTag("sort_menu_button"),
+                                                    ) {
+                                                        Icon(Icons.AutoMirrored.Rounded.Sort, contentDescription = "Sort files")
+                                                    }
+                                                    DropdownMenu(
+                                                        expanded = showSortMenu,
+                                                        onDismissRequest = { showSortMenu = false },
+                                                    ) {
+                                                        SortOption.entries.forEach { option ->
+                                                            DropdownMenuItem(
+                                                                text = { Text(option.label) },
+                                                                trailingIcon = {
+                                                                    if (state.sortOption == option) {
+                                                                        Icon(Icons.Rounded.Check, contentDescription = null)
+                                                                    }
+                                                                },
+                                                                onClick = {
+                                                                    viewModel.setSortOption(option)
+                                                                    showSortMenu = false
+                                                                },
+                                                            )
+                                                        }
                                                     }
                                                 }
                                             }
@@ -825,7 +836,12 @@ fun FolioApp(
                             }
                         },
                         floatingActionButton = {
-                            if (state.currentTab == AppTab.FILES && state.hasAllFilesAccess && !dragController.isDragging && !state.isMultiSelectMode) {
+                            if (state.currentTab == AppTab.FILES &&
+                                state.hasAllFilesAccess &&
+                                state.filesTabConfig.showAddFab &&
+                                !dragController.isDragging &&
+                                !state.isMultiSelectMode
+                            ) {
                                 ExtendedFloatingActionButton(
                                     onClick = { showCreateSheet = true },
                                     containerColor = MaterialTheme.colorScheme.primary,
@@ -922,6 +938,7 @@ fun FolioApp(
                                 onRequestCreateFolder = { showCreateFolderDialog = true },
                                 onQuickShelfHeightChange = viewModel::setQuickShelfHeightDp,
                                 onToggleQuickShelfSizeLocked = viewModel::toggleQuickShelfSizeLocked,
+                                onSelectQuickFilter = viewModel::setFilesQuickFilter,
                                 modifier = bodyModifier,
                             )
                             AppTab.NETWORK -> NetworkingTab(
@@ -956,13 +973,22 @@ fun FolioApp(
                                 onOpenPartitionManager = viewModel::openPartitionManager,
                                 storageCleanerEnabled = state.storageCleanerEnabled,
                                 onOpenStorageCleaner = viewModel::openStorageCleaner,
+                                latestSpeedTestResults = speedTestState.latestByDriveId,
+                                onOpenSpeedTest = { targetDrive ->
+                                    if (targetDrive != null) {
+                                        speedTestViewModel.selectDrive(targetDrive.id)
+                                    }
+                                    viewModel.openStorageSpeedTest()
+                                },
                                 modifier = bodyModifier,
                             )
                             AppTab.SETTINGS -> SettingsTab(
                                 themeConfig = state.themeConfig,
-                                isThemeSubmenuOpen = showThemeSubmenu,
-                                onOpenThemeSubmenu = { showThemeSubmenu = true },
-                                onCloseThemeSubmenu = { showThemeSubmenu = false },
+                                filesTabConfig = state.filesTabConfig,
+                                viewMode = state.viewMode,
+                                sortOption = state.sortOption,
+                                activeSubmenu = settingsSubmenu,
+                                onSelectSubmenu = { settingsSubmenu = it },
                                 dragAndDropEnabled = state.dragAndDropEnabled,
                                 showQuickShelf = state.showQuickShelf,
                                 recycleBinEnabled = state.recycleBinEnabled,
@@ -976,6 +1002,10 @@ fun FolioApp(
                                 showFileTimestamps = state.showFileTimestamps,
                                 onUpdateTheme = viewModel::updateThemeConfig,
                                 onResetTheme = viewModel::resetThemeConfig,
+                                onUpdateFilesTab = viewModel::updateFilesTabConfig,
+                                onResetFilesTab = viewModel::resetFilesTabConfig,
+                                onSetViewMode = viewModel::setViewMode,
+                                onSetSortOption = viewModel::setSortOption,
                                 onToggleDragAndDrop = viewModel::setDragAndDropEnabled,
                                 onToggleQuickShelf = viewModel::toggleQuickShelf,
                                 onToggleRecycleBin = viewModel::setRecycleBinEnabled,
@@ -1074,6 +1104,37 @@ fun FolioApp(
                         pendingDeleteRequest = PendingDeleteRequest(items)
                     },
                     onClose = viewModel::closeStorageCleaner,
+                )
+            }
+            // Full-Screen Storage Speed Test (Internal & All Connected USB/SD Drives)
+            AnimatedVisibility(
+                visible = state.showStorageSpeedTest,
+                enter = slideInVertically(initialOffsetY = { it / 6 }) + fadeIn(),
+                exit = slideOutVertically(targetOffsetY = { it / 6 }) + fadeOut(),
+            ) {
+                StorageSpeedTestScreen(
+                    drives = state.drives,
+                    state = speedTestState,
+                    onSelectDrive = speedTestViewModel::selectDrive,
+                    onSelectPreset = speedTestViewModel::selectPreset,
+                    onToggleRandom4k = speedTestViewModel::setIncludeRandom4k,
+                    onToggleFlushCache = speedTestViewModel::setFlushWriteCache,
+                    onStartSingleTest = { drive ->
+                        speedTestViewModel.startSingleTest(drive, onNotify = viewModel::notifyFeedback)
+                    },
+                    onStartAllDrivesTest = { driveList ->
+                        speedTestViewModel.startAllDrivesTest(driveList, onNotify = viewModel::notifyFeedback)
+                    },
+                    onCancelTest = {
+                        speedTestViewModel.cancelTest(onNotify = viewModel::notifyFeedback)
+                    },
+                    onRefreshDrives = { viewModel.refreshDrives(notify = true) },
+                    onUnlockDrive = viewModel::requestSafUnlockForDrive,
+                    onClearHistory = speedTestViewModel::clearHistory,
+                    onDismissError = speedTestViewModel::dismissError,
+                    onCopySummary = speedTestViewModel::buildSummaryText,
+                    onNotify = viewModel::notifyFeedback,
+                    onClose = viewModel::closeStorageSpeedTest,
                 )
             }
             // Full-Screen Whole-App Logs Viewer & Toggle

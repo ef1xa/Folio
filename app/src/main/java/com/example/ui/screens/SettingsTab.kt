@@ -25,7 +25,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.BugReport
-import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.DashboardCustomize
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.Storage
@@ -47,15 +47,26 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.model.FilesTabConfig
+import com.example.model.SortOption
 import com.example.model.ThemeConfig
 import com.example.model.ThemePreset
+import com.example.model.ViewMode
+
+enum class SettingsSubmenu {
+    NONE,
+    THEME,
+    FILES_TAB,
+}
 
 @Composable
 fun SettingsTab(
     themeConfig: ThemeConfig,
-    isThemeSubmenuOpen: Boolean,
-    onOpenThemeSubmenu: () -> Unit,
-    onCloseThemeSubmenu: () -> Unit,
+    filesTabConfig: FilesTabConfig,
+    viewMode: ViewMode,
+    sortOption: SortOption,
+    activeSubmenu: SettingsSubmenu,
+    onSelectSubmenu: (SettingsSubmenu) -> Unit,
     dragAndDropEnabled: Boolean,
     showQuickShelf: Boolean,
     recycleBinEnabled: Boolean,
@@ -69,6 +80,10 @@ fun SettingsTab(
     showFileTimestamps: Boolean,
     onUpdateTheme: ((ThemeConfig) -> ThemeConfig) -> Unit,
     onResetTheme: () -> Unit,
+    onUpdateFilesTab: ((FilesTabConfig) -> FilesTabConfig) -> Unit,
+    onResetFilesTab: () -> Unit,
+    onSetViewMode: (ViewMode) -> Unit,
+    onSetSortOption: (SortOption) -> Unit,
     onToggleDragAndDrop: (Boolean) -> Unit,
     onToggleQuickShelf: () -> Unit,
     onToggleRecycleBin: (Boolean) -> Unit,
@@ -83,9 +98,9 @@ fun SettingsTab(
     modifier: Modifier = Modifier,
 ) {
     AnimatedContent(
-        targetState = isThemeSubmenuOpen,
+        targetState = activeSubmenu,
         transitionSpec = {
-            if (targetState) {
+            if (targetState != SettingsSubmenu.NONE) {
                 (slideInHorizontally { it / 4 } + fadeIn()) togetherWith
                     (slideOutHorizontally { -it / 6 } + fadeOut())
             } else {
@@ -95,40 +110,57 @@ fun SettingsTab(
         },
         label = "settings_submenu_transition",
         modifier = modifier.fillMaxSize(),
-    ) { inThemeSubmenu ->
-        if (inThemeSubmenu) {
-            ThemeSettingsSubmenu(
+    ) { submenu ->
+        when (submenu) {
+            SettingsSubmenu.THEME -> ThemeSettingsSubmenu(
                 themeConfig = themeConfig,
                 onUpdateTheme = onUpdateTheme,
                 onResetTheme = onResetTheme,
-                onBack = onCloseThemeSubmenu,
+                onBack = { onSelectSubmenu(SettingsSubmenu.NONE) },
             )
-        } else {
-            SettingsMainMenu(
+
+            SettingsSubmenu.FILES_TAB -> FilesTabSettingsSubmenu(
+                config = filesTabConfig,
+                viewMode = viewMode,
+                sortOption = sortOption,
+                dragAndDropEnabled = dragAndDropEnabled,
+                showQuickShelf = showQuickShelf,
+                pinnedFoldersEnabled = pinnedFoldersEnabled,
+                showHiddenFiles = showHiddenFiles,
+                showFolderSizes = showFolderSizes,
+                showFileTimestamps = showFileTimestamps,
+                onUpdateConfig = onUpdateFilesTab,
+                onSetViewMode = onSetViewMode,
+                onSetSortOption = onSetSortOption,
+                onToggleQuickShelf = onToggleQuickShelf,
+                onTogglePinnedFolders = onTogglePinnedFolders,
+                onToggleShowHiddenFiles = onToggleShowHiddenFiles,
+                onToggleShowFolderSizes = onToggleShowFolderSizes,
+                onToggleShowFileTimestamps = onToggleShowFileTimestamps,
+                onResetDefaults = onResetFilesTab,
+                onBack = { onSelectSubmenu(SettingsSubmenu.NONE) },
+            )
+
+            SettingsSubmenu.NONE -> SettingsMainMenu(
                 themeConfig = themeConfig,
-                onOpenThemeSubmenu = onOpenThemeSubmenu,
+                filesTabConfig = filesTabConfig,
+                viewMode = viewMode,
+                onOpenThemeSubmenu = { onSelectSubmenu(SettingsSubmenu.THEME) },
+                onOpenFilesTabSubmenu = { onSelectSubmenu(SettingsSubmenu.FILES_TAB) },
                 dragAndDropEnabled = dragAndDropEnabled,
                 showQuickShelf = showQuickShelf,
                 recycleBinEnabled = recycleBinEnabled,
                 appLoggingEnabled = appLoggingEnabled,
                 appLogCount = appLogCount,
-                pinnedFoldersEnabled = pinnedFoldersEnabled,
                 storageCleanerEnabled = storageCleanerEnabled,
                 fileInspectorEnabled = fileInspectorEnabled,
-                showHiddenFiles = showHiddenFiles,
-                showFolderSizes = showFolderSizes,
-                showFileTimestamps = showFileTimestamps,
                 onToggleDragAndDrop = onToggleDragAndDrop,
                 onToggleQuickShelf = onToggleQuickShelf,
                 onToggleRecycleBin = onToggleRecycleBin,
                 onToggleAppLogging = onToggleAppLogging,
                 onOpenAppLogs = onOpenAppLogs,
-                onTogglePinnedFolders = onTogglePinnedFolders,
                 onToggleStorageCleaner = onToggleStorageCleaner,
                 onToggleFileInspector = onToggleFileInspector,
-                onToggleShowHiddenFiles = onToggleShowHiddenFiles,
-                onToggleShowFolderSizes = onToggleShowFolderSizes,
-                onToggleShowFileTimestamps = onToggleShowFileTimestamps,
             )
         }
     }
@@ -137,29 +169,24 @@ fun SettingsTab(
 @Composable
 private fun SettingsMainMenu(
     themeConfig: ThemeConfig,
+    filesTabConfig: FilesTabConfig,
+    viewMode: ViewMode,
     onOpenThemeSubmenu: () -> Unit,
+    onOpenFilesTabSubmenu: () -> Unit,
     dragAndDropEnabled: Boolean,
     showQuickShelf: Boolean,
     recycleBinEnabled: Boolean,
     appLoggingEnabled: Boolean,
     appLogCount: Int,
-    pinnedFoldersEnabled: Boolean,
     storageCleanerEnabled: Boolean,
     fileInspectorEnabled: Boolean,
-    showHiddenFiles: Boolean,
-    showFolderSizes: Boolean,
-    showFileTimestamps: Boolean,
     onToggleDragAndDrop: (Boolean) -> Unit,
     onToggleQuickShelf: () -> Unit,
     onToggleRecycleBin: (Boolean) -> Unit,
     onToggleAppLogging: (Boolean) -> Unit,
     onOpenAppLogs: () -> Unit,
-    onTogglePinnedFolders: (Boolean) -> Unit,
     onToggleStorageCleaner: (Boolean) -> Unit,
     onToggleFileInspector: (Boolean) -> Unit,
-    onToggleShowHiddenFiles: (Boolean) -> Unit,
-    onToggleShowFolderSizes: (Boolean) -> Unit,
-    onToggleShowFileTimestamps: (Boolean) -> Unit,
 ) {
     LazyColumn(
         modifier = Modifier
@@ -169,7 +196,7 @@ private fun SettingsMainMenu(
         verticalArrangement = Arrangement.spacedBy(16.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        // 1. Appearance — Dedicated Theme & Appearance Submenu Entry
+        // 1. Theme & Appearance Submenu Entry
         item(key = "theme_submenu_entry") {
             val paletteLabel = if (themeConfig.useDynamicColor) {
                 "Material You"
@@ -272,66 +299,75 @@ private fun SettingsMainMenu(
             }
         }
 
-        // 2. Browsing & Display
-        item(key = "browsing_display_card") {
-            SettingsSectionCard(
-                icon = Icons.Rounded.FolderOpen,
-                title = "Browsing & Display",
-                subtitle = "Control what file & folder details appear while browsing",
+        // 2. Files Tab Customization Submenu Entry
+        item(key = "files_tab_submenu_entry") {
+            val viewLabel = if (viewMode == ViewMode.LIST) "List" else "Grid (${filesTabConfig.gridColumns.label})"
+            val extras = buildList {
+                add(viewLabel)
+                add(filesTabConfig.listDensity.label)
+                add("${filesTabConfig.iconSize.label} icons")
+                if (filesTabConfig.showCategoryFilterBar) add("Filter bar")
+                if (filesTabConfig.showFolderSummaryBar) add("Summary strip")
+            }.joinToString(" · ")
+
+            Surface(
+                shape = MaterialTheme.shapes.large,
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                tonalElevation = 1.dp,
+                modifier = Modifier
+                    .widthIn(max = 640.dp)
+                    .fillMaxWidth()
+                    .clip(MaterialTheme.shapes.large)
+                    .clickable(onClick = onOpenFilesTabSubmenu)
+                    .testTag("settings_open_files_tab_submenu"),
             ) {
-                SettingsSwitchRow(
-                    title = "Show Folder Sizes",
-                    subtitle = if (showFolderSizes) {
-                        "Calculate and display total folder sizes inline next to item counts"
-                    } else {
-                        "Show item counts only on folders for faster listing"
-                    },
-                    checked = showFolderSizes,
-                    onCheckedChange = onToggleShowFolderSizes,
-                    testTagName = "settings_show_folder_sizes_switch",
-                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 18.dp, vertical = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(MaterialTheme.shapes.medium)
+                            .background(MaterialTheme.colorScheme.secondaryContainer),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.DashboardCustomize,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
 
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        Text(
+                            text = "Files Tab Customization",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = extras,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
 
-                SettingsSwitchRow(
-                    title = "Show Timestamps in Lists",
-                    subtitle = if (showFileTimestamps) {
-                        "Modified dates are shown on files and folders as well as in Properties"
-                    } else {
-                        "Hidden from file and folder lists; view modified date & time in Properties"
-                    },
-                    checked = showFileTimestamps,
-                    onCheckedChange = onToggleShowFileTimestamps,
-                    testTagName = "settings_show_timestamps_switch",
-                )
-
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-
-                SettingsSwitchRow(
-                    title = "Show Hidden Files (Dotfiles)",
-                    subtitle = if (showHiddenFiles) {
-                        "Files and folders starting with a dot (.) are shown while browsing"
-                    } else {
-                        "Hidden dotfiles like .nomedia and .git are kept out of sight"
-                    },
-                    checked = showHiddenFiles,
-                    onCheckedChange = onToggleShowHiddenFiles,
-                    testTagName = "settings_show_hidden_files_switch",
-                )
-
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-
-                SettingsSwitchRow(
-                    title = "Pinned Folders & Bookmarks",
-                    subtitle = if (pinnedFoldersEnabled) {
-                        "Pin favorite folders to the Quick Drop Shelf, sidebar, and bookmarks bar"
-                    } else {
-                        "Disabled. Pin actions and pinned folder bars are hidden."
-                    },
-                    checked = pinnedFoldersEnabled,
-                    onCheckedChange = onTogglePinnedFolders,
-                    testTagName = "settings_pinned_folders_switch",
-                )
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                        contentDescription = "Open Files Tab Customization",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
         }
 

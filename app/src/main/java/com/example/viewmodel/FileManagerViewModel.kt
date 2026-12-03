@@ -27,6 +27,8 @@ import com.example.model.ConflictResolution
 import com.example.model.FileClipboard
 import com.example.model.FileItem
 import com.example.model.FileType
+import com.example.model.FilesQuickFilter
+import com.example.model.FilesTabConfig
 import com.example.model.SortOption
 import com.example.model.StorageCategoryStats
 import com.example.model.StorageDrive
@@ -59,6 +61,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.Locale
 
 sealed interface UndoAction {
     data class RestoreFromTrash(val entries: List<TrashEntry>) : UndoAction
@@ -121,6 +124,7 @@ data class FileManagerUiState(
     val pinnedFolderPaths: Set<String> = emptySet(),
     val storageCleanerEnabled: Boolean = true,
     val showStorageCleaner: Boolean = false,
+    val showStorageSpeedTest: Boolean = false,
     val isScanningCleaner: Boolean = false,
     val cleanerProgress: StorageCleanerProgress? = null,
     val cleanerReport: StorageCleanerReport? = null,
@@ -129,6 +133,8 @@ data class FileManagerUiState(
     val showFolderSizes: Boolean = true,
     val showFileTimestamps: Boolean = false,
     val themeConfig: ThemeConfig = ThemeConfig(),
+    val filesTabConfig: FilesTabConfig = FilesTabConfig(),
+    val filesQuickFilter: FilesQuickFilter = FilesQuickFilter.ALL,
     val isLoading: Boolean = true,
     val feedback: SnackFeedback? = null,
 ) {
@@ -201,13 +207,16 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                         showFolderSizes = prefs.showFolderSizes,
                         showFileTimestamps = prefs.showFileTimestamps,
                         themeConfig = prefs.themeConfig,
+                        filesTabConfig = prefs.filesTabConfig,
+                        filesQuickFilter = if (prefs.filesTabConfig.showCategoryFilterBar) it.filesQuickFilter else FilesQuickFilter.ALL,
                     )
                 }
                 val needsFullReload = !hasInitializedOnce ||
                     prev.sortOption != prefs.sortOption ||
                     prev.showHiddenFiles != prefs.showHiddenFiles ||
                     prev.showFolderSizes != prefs.showFolderSizes ||
-                    prev.pinnedFolderPaths != prefs.pinnedFolderPaths
+                    prev.pinnedFolderPaths != prefs.pinnedFolderPaths ||
+                    prev.filesTabConfig.foldersFirst != prefs.filesTabConfig.foldersFirst
                 hasInitializedOnce = true
                 if (needsFullReload) {
                     refreshAll()
@@ -267,6 +276,42 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         viewModelScope.launch { preferences.saveThemeConfig(defaults) }
         appLogger.log(AppLogCategory.APP, "Theme settings reset to defaults")
         showFeedback("Theme reset to defaults")
+    }
+
+    fun updateFilesTabConfig(transform: (FilesTabConfig) -> FilesTabConfig) {
+        val prev = _uiState.value.filesTabConfig
+        val next = transform(prev)
+        _uiState.update {
+            it.copy(
+                filesTabConfig = next,
+                filesQuickFilter = if (next.showCategoryFilterBar) it.filesQuickFilter else FilesQuickFilter.ALL,
+            )
+        }
+        viewModelScope.launch { preferences.saveFilesTabConfig(next) }
+        if (prev.foldersFirst != next.foldersFirst) {
+            refreshAll()
+        }
+    }
+
+    fun resetFilesTabConfig() {
+        val defaults = FilesTabConfig()
+        _uiState.update {
+            it.copy(
+                filesTabConfig = defaults,
+                filesQuickFilter = FilesQuickFilter.ALL,
+            )
+        }
+        viewModelScope.launch {
+            preferences.saveFilesTabConfig(defaults)
+            preferences.setViewMode(ViewMode.LIST)
+            preferences.setSortOption(SortOption.NAME_ASC)
+        }
+        appLogger.log(AppLogCategory.APP, "Files tab customization reset to defaults")
+        showFeedback("Files tab reset to defaults")
+    }
+
+    fun setFilesQuickFilter(filter: FilesQuickFilter) {
+        _uiState.update { it.copy(filesQuickFilter = filter) }
     }
 
     fun setRecycleBinEnabled(enabled: Boolean) {
@@ -341,6 +386,20 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         cleanerScanJob?.cancel()
         cleanerScanJob = null
         _uiState.update { it.copy(showStorageCleaner = false, isScanningCleaner = false) }
+    }
+
+    fun openStorageSpeedTest() {
+        refreshDrives(notify = false)
+        _uiState.update { it.copy(showStorageSpeedTest = true) }
+    }
+
+    fun closeStorageSpeedTest() {
+        _uiState.update { it.copy(showStorageSpeedTest = false) }
+    }
+
+    fun requestSafUnlockForDrive(drive: StorageDrive) {
+        appLogger.log(AppLogCategory.USB, "Prompting SAF unlock for ${drive.label} (uuid=${drive.volumeUuid})")
+        _uiState.update { it.copy(pendingSafGrantDrive = drive) }
     }
 
     fun startCleanerScan(drive: StorageDrive) {
@@ -483,9 +542,14 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         )
 
         val updatedDrives = if (drives.any { it.id == matched.id }) drives else drives + matched
-        _uiState.update { it.copy(pendingSafGrantDrive = null) }
-        openMountedDrive(matched, updatedDrives)
-        showFeedback("Unlocked \"${matched.label}\" inside Folio")
+        if (_uiState.value.showStorageSpeedTest) {
+            _uiState.update { it.copy(drives = updatedDrives, pendingSafGrantDrive = null) }
+            showFeedback("Unlocked \"${matched.label}\" — ready for speed test")
+        } else {
+            _uiState.update { it.copy(pendingSafGrantDrive = null) }
+            openMountedDrive(matched, updatedDrives)
+            showFeedback("Unlocked \"${matched.label}\" inside Folio")
+        }
     }
 
     fun onCheckAllFilesPermission() {
@@ -1268,7 +1332,12 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
 
     fun toggleViewMode() {
         val next = if (_uiState.value.viewMode == ViewMode.LIST) ViewMode.GRID else ViewMode.LIST
-        viewModelScope.launch { preferences.setViewMode(next) }
+        setViewMode(next)
+    }
+
+    fun setViewMode(mode: ViewMode) {
+        _uiState.update { it.copy(viewMode = mode) }
+        viewModelScope.launch { preferences.setViewMode(mode) }
     }
 
     fun setSortOption(option: SortOption) {
@@ -2018,6 +2087,8 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                         emptyFolders = rep.emptyFolders.filter { it.file.exists() },
                     )
                 }
+                val foldersFirst = latestPrefs.filesTabConfig.foldersFirst
+                val orderedDirItems = applySortOrder(dirItems, sort, foldersFirst)
                 current.copy(
                     hasAllFilesAccess = allFilesGranted,
                     drives = drives,
@@ -2025,7 +2096,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                     currentDirPath = resolvedCurrentPath,
                     canNavigateUp = resolvedCanNavigateUp,
                     breadcrumbs = resolvedBreadcrumbs,
-                    items = dirItems,
+                    items = orderedDirItems,
                     allFolders = topFolders,
                     pinnedFolders = resolvedPinnedFolders,
                     recentFiles = recentOrdered,
@@ -2053,7 +2124,12 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                                         val computed = sizes[item.path]
                                         if (computed != null) item.copy(sizeBytes = computed) else item
                                     }
-                                    current.copy(items = updatedItems)
+                                    val reordered = if (current.sortOption == SortOption.SIZE_DESC) {
+                                        applySortOrder(updatedItems, current.sortOption, current.filesTabConfig.foldersFirst)
+                                    } else {
+                                        updatedItems
+                                    }
+                                    current.copy(items = reordered)
                                 }
                             }
                         }
@@ -2061,6 +2137,28 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                 }
             }
         }
+    }
+
+    private fun applySortOrder(
+        items: List<FileItem>,
+        sortOption: SortOption,
+        foldersFirst: Boolean,
+    ): List<FileItem> {
+        val base: Comparator<FileItem> = when (sortOption) {
+            SortOption.NAME_ASC -> compareBy { it.name.lowercase(Locale.ROOT) }
+            SortOption.DATE_DESC -> compareByDescending<FileItem> { it.lastModified }
+                .thenBy { it.name.lowercase(Locale.ROOT) }
+            SortOption.SIZE_DESC -> compareByDescending<FileItem> { it.sizeBytes }
+                .thenBy { it.name.lowercase(Locale.ROOT) }
+            SortOption.TYPE -> compareBy<FileItem> { it.type.label }
+                .thenBy { it.name.lowercase(Locale.ROOT) }
+        }
+        val finalComparator = if (foldersFirst) {
+            compareByDescending<FileItem> { it.isDirectory }.then(base)
+        } else {
+            base
+        }
+        return items.sortedWith(finalComparator)
     }
 
     private fun showFeedback(message: String, undoAction: UndoAction? = null) {

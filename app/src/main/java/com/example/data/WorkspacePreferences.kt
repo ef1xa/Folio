@@ -10,7 +10,11 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.model.CornerStyle
+import com.example.model.FileIconSize
+import com.example.model.FileListDensity
+import com.example.model.FilesTabConfig
 import com.example.model.FontScaleOption
+import com.example.model.GridColumnOption
 import com.example.model.SortOption
 import com.example.model.SurfaceStyle
 import com.example.model.ThemeConfig
@@ -43,6 +47,7 @@ data class UserPrefsState(
     val showFolderSizes: Boolean = true,
     val showFileTimestamps: Boolean = false,
     val themeConfig: ThemeConfig = ThemeConfig(),
+    val filesTabConfig: FilesTabConfig = FilesTabConfig(),
 )
 
 class WorkspacePreferences(private val context: Context) {
@@ -80,6 +85,27 @@ class WorkspacePreferences(private val context: Context) {
         val THEME_CORNER_STYLE = stringPreferencesKey("theme_corner_style")
         val THEME_FONT_SCALE = stringPreferencesKey("theme_font_scale")
         val THEME_COMPACT_DENSITY = booleanPreferencesKey("theme_compact_density")
+
+        // Files tab customization keys
+        val FILES_GRID_COLUMNS = stringPreferencesKey("files_grid_columns")
+        val FILES_LIST_DENSITY = stringPreferencesKey("files_list_density")
+        val FILES_ICON_SIZE = stringPreferencesKey("files_icon_size")
+        val FILES_MAX_NAME_LINES = longPreferencesKey("files_max_name_lines")
+        val FILES_SHOW_DRIVE_BAR = booleanPreferencesKey("files_show_drive_bar")
+        val FILES_SHOW_BREADCRUMBS = booleanPreferencesKey("files_show_breadcrumbs")
+        val FILES_SHOW_SUMMARY_BAR = booleanPreferencesKey("files_show_summary_bar")
+        val FILES_SHOW_CATEGORY_BAR = booleanPreferencesKey("files_show_category_bar")
+        val FILES_SHOW_ADD_FAB = booleanPreferencesKey("files_show_add_fab")
+        val FILES_SHOW_TOOLBAR_SEARCH = booleanPreferencesKey("files_show_toolbar_search")
+        val FILES_SHOW_TOOLBAR_VIEW = booleanPreferencesKey("files_show_toolbar_view")
+        val FILES_SHOW_TOOLBAR_SORT = booleanPreferencesKey("files_show_toolbar_sort")
+        val FILES_SHOW_CHECKBOXES = booleanPreferencesKey("files_show_checkboxes")
+        val FILES_SHOW_EXTENSIONS = booleanPreferencesKey("files_show_extensions")
+        val FILES_SHOW_TYPE_BADGE = booleanPreferencesKey("files_show_type_badge")
+        val FILES_SHOW_SIZES = booleanPreferencesKey("files_show_sizes")
+        val FILES_SHOW_THUMBNAILS = booleanPreferencesKey("files_show_thumbnails")
+        val FILES_SHOW_BORDERS = booleanPreferencesKey("files_show_borders")
+        val FILES_FOLDERS_FIRST = booleanPreferencesKey("files_folders_first")
     }
 
     val prefsFlow: Flow<UserPrefsState> = context.folioDataStore.data.map { prefs ->
@@ -128,6 +154,37 @@ class WorkspacePreferences(private val context: Context) {
             compactListDensity = prefs[Keys.THEME_COMPACT_DENSITY] ?: false,
         )
 
+        val gridColumns = runCatching {
+            GridColumnOption.valueOf(prefs[Keys.FILES_GRID_COLUMNS] ?: GridColumnOption.AUTO.name)
+        }.getOrDefault(GridColumnOption.AUTO)
+        val listDensity = runCatching {
+            FileListDensity.valueOf(prefs[Keys.FILES_LIST_DENSITY] ?: FileListDensity.COMFORTABLE.name)
+        }.getOrDefault(FileListDensity.COMFORTABLE)
+        val iconSize = runCatching {
+            FileIconSize.valueOf(prefs[Keys.FILES_ICON_SIZE] ?: FileIconSize.MEDIUM.name)
+        }.getOrDefault(FileIconSize.MEDIUM)
+        val filesTabConfig = FilesTabConfig(
+            gridColumns = gridColumns,
+            listDensity = listDensity,
+            iconSize = iconSize,
+            maxNameLines = (prefs[Keys.FILES_MAX_NAME_LINES] ?: 1L).toInt().coerceIn(1, 2),
+            showDriveBar = prefs[Keys.FILES_SHOW_DRIVE_BAR] ?: true,
+            showBreadcrumbs = prefs[Keys.FILES_SHOW_BREADCRUMBS] ?: true,
+            showFolderSummaryBar = prefs[Keys.FILES_SHOW_SUMMARY_BAR] ?: false,
+            showCategoryFilterBar = prefs[Keys.FILES_SHOW_CATEGORY_BAR] ?: false,
+            showAddFab = prefs[Keys.FILES_SHOW_ADD_FAB] ?: true,
+            showToolbarSearch = prefs[Keys.FILES_SHOW_TOOLBAR_SEARCH] ?: true,
+            showToolbarViewToggle = prefs[Keys.FILES_SHOW_TOOLBAR_VIEW] ?: true,
+            showToolbarSort = prefs[Keys.FILES_SHOW_TOOLBAR_SORT] ?: true,
+            showSelectionCheckboxes = prefs[Keys.FILES_SHOW_CHECKBOXES] ?: true,
+            showFileExtensions = prefs[Keys.FILES_SHOW_EXTENSIONS] ?: true,
+            showFileTypeBadge = prefs[Keys.FILES_SHOW_TYPE_BADGE] ?: true,
+            showFileSizes = prefs[Keys.FILES_SHOW_SIZES] ?: true,
+            showImageThumbnails = prefs[Keys.FILES_SHOW_THUMBNAILS] ?: true,
+            showItemBorders = prefs[Keys.FILES_SHOW_BORDERS] ?: true,
+            foldersFirst = prefs[Keys.FILES_FOLDERS_FIRST] ?: true,
+        )
+
         UserPrefsState(
             recentPaths = recents,
             viewMode = viewMode,
@@ -149,6 +206,7 @@ class WorkspacePreferences(private val context: Context) {
             showFolderSizes = prefs[Keys.SHOW_FOLDER_SIZES] ?: true,
             showFileTimestamps = prefs[Keys.SHOW_FILE_TIMESTAMPS] ?: false,
             themeConfig = themeConfig,
+            filesTabConfig = filesTabConfig,
         )
     }
 
@@ -289,6 +347,30 @@ class WorkspacePreferences(private val context: Context) {
             prefs[Keys.THEME_CORNER_STYLE] = config.cornerStyle.name
             prefs[Keys.THEME_FONT_SCALE] = config.fontScale.name
             prefs[Keys.THEME_COMPACT_DENSITY] = config.compactListDensity
+        }
+    }
+
+    suspend fun saveFilesTabConfig(config: FilesTabConfig) {
+        context.folioDataStore.edit { prefs ->
+            prefs[Keys.FILES_GRID_COLUMNS] = config.gridColumns.name
+            prefs[Keys.FILES_LIST_DENSITY] = config.listDensity.name
+            prefs[Keys.FILES_ICON_SIZE] = config.iconSize.name
+            prefs[Keys.FILES_MAX_NAME_LINES] = config.maxNameLines.coerceIn(1, 2).toLong()
+            prefs[Keys.FILES_SHOW_DRIVE_BAR] = config.showDriveBar
+            prefs[Keys.FILES_SHOW_BREADCRUMBS] = config.showBreadcrumbs
+            prefs[Keys.FILES_SHOW_SUMMARY_BAR] = config.showFolderSummaryBar
+            prefs[Keys.FILES_SHOW_CATEGORY_BAR] = config.showCategoryFilterBar
+            prefs[Keys.FILES_SHOW_ADD_FAB] = config.showAddFab
+            prefs[Keys.FILES_SHOW_TOOLBAR_SEARCH] = config.showToolbarSearch
+            prefs[Keys.FILES_SHOW_TOOLBAR_VIEW] = config.showToolbarViewToggle
+            prefs[Keys.FILES_SHOW_TOOLBAR_SORT] = config.showToolbarSort
+            prefs[Keys.FILES_SHOW_CHECKBOXES] = config.showSelectionCheckboxes
+            prefs[Keys.FILES_SHOW_EXTENSIONS] = config.showFileExtensions
+            prefs[Keys.FILES_SHOW_TYPE_BADGE] = config.showFileTypeBadge
+            prefs[Keys.FILES_SHOW_SIZES] = config.showFileSizes
+            prefs[Keys.FILES_SHOW_THUMBNAILS] = config.showImageThumbnails
+            prefs[Keys.FILES_SHOW_BORDERS] = config.showItemBorders
+            prefs[Keys.FILES_FOLDERS_FIRST] = config.foldersFirst
         }
     }
 }

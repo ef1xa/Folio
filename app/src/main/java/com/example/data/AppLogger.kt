@@ -24,6 +24,7 @@ enum class AppLogCategory(val label: String) {
     ARCHIVE("Archive"),
     VIEWER("Viewer"),
     USB("USB"),
+    STORAGE("Storage"),
     NETWORK("Network"),
     DRIVE("Drive"),
     ERROR("Error"),

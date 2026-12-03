@@ -68,7 +68,9 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.model.FileItem
+import com.example.model.FileListDensity
 import com.example.model.FileType
+import com.example.model.FilesTabConfig
 import com.example.model.formatFileSize
 import com.example.model.formatTimestamp
 import com.example.ui.dragdrop.DropTarget
@@ -93,6 +95,7 @@ fun DraggableFileListRow(
     dragEnabled: Boolean = true,
     isPinned: Boolean = false,
     showTimestamp: Boolean = false,
+    filesTabConfig: FilesTabConfig = FilesTabConfig(),
 ) {
     val controller = LocalDragDropController.current
     val themeConfig = LocalThemeConfig.current
@@ -157,10 +160,18 @@ fun DraggableFileListRow(
         label = "row_border",
     )
 
+    val rowBorder = if (isHovered || isSelected) {
+        BorderStroke(1.75.dp, borderColor)
+    } else if (filesTabConfig.showItemBorders) {
+        BorderStroke(1.dp, borderColor)
+    } else {
+        null
+    }
+
     Surface(
         shape = MaterialTheme.shapes.medium,
         color = containerColor,
-        border = BorderStroke(if (isHovered || isSelected) 1.75.dp else 1.dp, borderColor),
+        border = rowBorder,
         tonalElevation = if (isHovered) 4.dp else 0.dp,
         modifier = modifier
             .fillMaxWidth()
@@ -235,16 +246,20 @@ fun DraggableFileListRow(
             }
             .testTag("file_row_${item.name}"),
     ) {
-        val verticalPad = if (themeConfig.compactListDensity) 3.dp else 6.dp
-        val badgeSize = if (themeConfig.compactListDensity) 36.dp else 42.dp
+        val verticalPad = when (filesTabConfig.listDensity) {
+            FileListDensity.COMPACT -> 2.dp
+            FileListDensity.COMFORTABLE -> if (themeConfig.compactListDensity) 3.dp else 6.dp
+            FileListDensity.SPACIOUS -> 11.dp
+        }
+        val badgeSize = filesTabConfig.iconSize.sizeDp.dp
+        val showCheckbox = selectionEnabled && (filesTabConfig.showSelectionCheckboxes || isMultiSelectMode)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = if (selectionEnabled) 4.dp else 10.dp, end = 2.dp, top = verticalPad, bottom = verticalPad),
+                .padding(start = if (showCheckbox) 4.dp else 12.dp, end = 2.dp, top = verticalPad, bottom = verticalPad),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            // Always-visible Checkbox right next to file icon & filename for quick multi-selection
-            if (selectionEnabled) {
+            if (showCheckbox) {
                 Checkbox(
                     checked = isSelected,
                     onCheckedChange = { onToggleSelect() },
@@ -252,7 +267,12 @@ fun DraggableFileListRow(
                 )
             }
 
-            FileThumbnailBadge(item = item, size = badgeSize, cornerRadius = 11.dp)
+            FileThumbnailBadge(
+                item = item,
+                size = badgeSize,
+                cornerRadius = 11.dp,
+                showThumbnail = filesTabConfig.showImageThumbnails,
+            )
 
             Spacer(modifier = Modifier.width(10.dp))
 
@@ -265,10 +285,10 @@ fun DraggableFileListRow(
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
                     Text(
-                        text = item.name,
+                        text = filesTabConfig.displayNameFor(item),
                         style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
+                        maxLines = filesTabConfig.maxNameLines,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false),
                     )
@@ -284,10 +304,14 @@ fun DraggableFileListRow(
 
                 val subtitle = if (item.isDirectory) {
                     val countText = if (item.childCount == 1) "1 item" else "${item.childCount} items"
-                    val sizePart = when {
-                        item.sizeBytes > 0L -> formatFileSize(item.sizeBytes)
-                        item.childCount == 0 -> "0 B"
-                        else -> null
+                    val sizePart = if (filesTabConfig.showFileSizes) {
+                        when {
+                            item.sizeBytes > 0L -> formatFileSize(item.sizeBytes)
+                            item.childCount == 0 -> "0 B"
+                            else -> null
+                        }
+                    } else {
+                        null
                     }
                     buildList {
                         add(countText)
@@ -296,18 +320,20 @@ fun DraggableFileListRow(
                     }.joinToString(" · ")
                 } else {
                     buildList {
-                        add(item.type.label.uppercase())
-                        add(formatFileSize(item.sizeBytes))
+                        if (filesTabConfig.showFileTypeBadge) add(item.type.label.uppercase())
+                        if (filesTabConfig.showFileSizes) add(formatFileSize(item.sizeBytes))
                         if (showTimestamp) add(formatTimestamp(item.lastModified))
                     }.joinToString(" · ")
                 }
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                if (subtitle.isNotEmpty()) {
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
 
                 AnimatedVisibility(visible = isHovered) {
                     Text(
@@ -381,6 +407,7 @@ fun DraggableFileGridCard(
     dragEnabled: Boolean = true,
     isPinned: Boolean = false,
     showTimestamp: Boolean = false,
+    filesTabConfig: FilesTabConfig = FilesTabConfig(),
 ) {
     val controller = LocalDragDropController.current
     val currentBatchProvider by rememberUpdatedState(dragBatchProvider)
@@ -429,10 +456,18 @@ fun DraggableFileGridCard(
         label = "grid_border",
     )
 
+    val cardBorder = if (isHovered || isSelected) {
+        BorderStroke(2.dp, borderColor)
+    } else if (filesTabConfig.showItemBorders) {
+        BorderStroke(1.dp, borderColor)
+    } else {
+        null
+    }
+
     Surface(
         shape = MaterialTheme.shapes.medium,
         color = containerColor,
-        border = BorderStroke(if (isHovered || isSelected) 2.dp else 1.dp, borderColor),
+        border = cardBorder,
         tonalElevation = if (isHovered) 5.dp else 0.dp,
         modifier = modifier
             .fillMaxWidth()
@@ -480,7 +515,7 @@ fun DraggableFileGridCard(
                     .background(fileTypeAccent(item.type).copy(alpha = 0.11f)),
                 contentAlignment = Alignment.Center,
             ) {
-                if (item.type == FileType.IMAGE && item.file.exists()) {
+                if (filesTabConfig.showImageThumbnails && item.type == FileType.IMAGE && item.file.exists()) {
                     AsyncImage(
                         model = item.file,
                         contentDescription = item.name,
@@ -532,24 +567,26 @@ fun DraggableFileGridCard(
                     }
                 }
 
-                // Top-right always-visible selection checkbox pill for instant multi-select in grid view
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(6.dp)
-                        .size(34.dp)
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.9f))
-                        .clickable(onClick = onToggleSelect)
-                        .testTag("grid_select_${item.name}"),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = if (isSelected) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
-                        contentDescription = if (isSelected) "Deselect ${item.name}" else "Select ${item.name}",
-                        tint = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(21.dp),
-                    )
+                // Top-right selection checkbox pill (always visible or multi-select only per customization)
+                if (filesTabConfig.showSelectionCheckboxes || isMultiSelectMode) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(6.dp)
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.9f))
+                            .clickable(onClick = onToggleSelect)
+                            .testTag("grid_select_${item.name}"),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = if (isSelected) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
+                            contentDescription = if (isSelected) "Deselect ${item.name}" else "Select ${item.name}",
+                            tint = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(21.dp),
+                        )
+                    }
                 }
 
                 if (isHovered) {
@@ -582,9 +619,9 @@ fun DraggableFileGridCard(
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         Text(
-                            text = item.name,
+                            text = filesTabConfig.displayNameFor(item),
                             style = MaterialTheme.typography.titleSmall,
-                            maxLines = 1,
+                            maxLines = filesTabConfig.maxNameLines,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false),
                         )
@@ -600,10 +637,14 @@ fun DraggableFileGridCard(
                     Spacer(modifier = Modifier.height(2.dp))
                     val meta = if (item.isDirectory) {
                         val countText = if (item.childCount == 1) "1 item" else "${item.childCount} items"
-                        val sizePart = when {
-                            item.sizeBytes > 0L -> formatFileSize(item.sizeBytes)
-                            item.childCount == 0 -> "0 B"
-                            else -> null
+                        val sizePart = if (filesTabConfig.showFileSizes) {
+                            when {
+                                item.sizeBytes > 0L -> formatFileSize(item.sizeBytes)
+                                item.childCount == 0 -> "0 B"
+                                else -> null
+                            }
+                        } else {
+                            null
                         }
                         buildList {
                             add(countText)
@@ -612,18 +653,20 @@ fun DraggableFileGridCard(
                         }.joinToString(" · ")
                     } else {
                         buildList {
-                            add(item.type.label.uppercase())
-                            add(formatFileSize(item.sizeBytes))
+                            if (filesTabConfig.showFileTypeBadge) add(item.type.label.uppercase())
+                            if (filesTabConfig.showFileSizes) add(formatFileSize(item.sizeBytes))
                             if (showTimestamp) add(formatTimestamp(item.lastModified))
                         }.joinToString(" · ")
                     }
-                    Text(
-                        text = meta,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    if (meta.isNotEmpty()) {
+                        Text(
+                            text = meta,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
 
                 IconButton(

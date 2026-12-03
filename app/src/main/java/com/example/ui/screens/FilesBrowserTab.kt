@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
@@ -33,12 +34,15 @@ import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -48,8 +52,12 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.model.FileItem
+import com.example.model.FileListDensity
+import com.example.model.FilesQuickFilter
 import com.example.model.StorageDrive
 import com.example.model.ViewMode
+import com.example.model.formatFileSize
+import com.example.model.matchesQuickFilter
 import com.example.ui.components.BreadcrumbDropBar
 import com.example.ui.components.DraggableFileGridCard
 import com.example.ui.components.DraggableFileListRow
@@ -75,9 +83,11 @@ fun FilesBrowserTab(
     onRequestCreateFolder: () -> Unit,
     onQuickShelfHeightChange: (Float) -> Unit,
     onToggleQuickShelfSizeLocked: () -> Unit,
+    onSelectQuickFilter: (FilesQuickFilter) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val rootLabel = state.activeRootLabel
+    val cfg = state.filesTabConfig
 
     if (!state.hasAllFilesAccess) {
         InternalStoragePermissionGate(
@@ -137,16 +147,84 @@ fun FilesBrowserTab(
                 }
 
                 if (!state.isSearchActive) {
-                    DriveSelectorBar(
-                        drives = state.drives,
-                        activeDriveId = state.activeDriveId,
-                        onSelectDrive = onSelectDrive,
-                    )
+                    if (cfg.showDriveBar) {
+                        DriveSelectorBar(
+                            drives = state.drives,
+                            activeDriveId = state.activeDriveId,
+                            onSelectDrive = onSelectDrive,
+                        )
+                    }
 
-                    BreadcrumbDropBar(
-                        segments = state.breadcrumbs,
-                        onSegmentClick = onNavigateFolder,
-                    )
+                    if (cfg.showBreadcrumbs) {
+                        BreadcrumbDropBar(
+                            segments = state.breadcrumbs,
+                            onSegmentClick = onNavigateFolder,
+                        )
+                    }
+
+                    AnimatedVisibility(visible = cfg.showCategoryFilterBar) {
+                        LazyRow(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("files_quick_filter_bar"),
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            items(FilesQuickFilter.entries, key = { it.name }) { filter ->
+                                FilterChip(
+                                    selected = state.filesQuickFilter == filter,
+                                    onClick = { onSelectQuickFilter(filter) },
+                                    label = { Text(filter.label) },
+                                    modifier = Modifier.testTag("files_filter_${filter.name.lowercase()}"),
+                                )
+                            }
+                        }
+                    }
+
+                    AnimatedVisibility(visible = cfg.showFolderSummaryBar) {
+                        val folderCount = state.items.count { it.isDirectory }
+                        val fileCount = state.items.count { !it.isDirectory }
+                        val totalSize = state.items.sumOf { if (it.isDirectory) 0L else it.sizeBytes }
+                        val summaryLabel = buildString {
+                            append("$folderCount folder${if (folderCount == 1) "" else "s"}")
+                            append(" · ")
+                            append("$fileCount file${if (fileCount == 1) "" else "s"}")
+                            if (totalSize > 0L) {
+                                append(" · ")
+                                append(formatFileSize(totalSize))
+                            }
+                        }
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 4.dp)
+                                .testTag("files_folder_summary_bar"),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = summaryLabel,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                if (cfg.showCategoryFilterBar && state.filesQuickFilter != FilesQuickFilter.ALL) {
+                                    TextButton(
+                                        onClick = { onSelectQuickFilter(FilesQuickFilter.ALL) },
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                    ) {
+                                        Text("Show all", style = MaterialTheme.typography.labelMedium)
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
 
                 // First-run dismissible drag-and-drop tip banner
@@ -193,19 +271,29 @@ fun FilesBrowserTab(
                     }
                 }
 
-                if (state.items.isEmpty() && !state.isLoading) {
+                val visibleItems = remember(state.items, state.filesQuickFilter, cfg.showCategoryFilterBar, state.isSearchActive) {
+                    if (state.isSearchActive || !cfg.showCategoryFilterBar || state.filesQuickFilter == FilesQuickFilter.ALL) {
+                        state.items
+                    } else {
+                        state.items.filter { it.matchesQuickFilter(state.filesQuickFilter) }
+                    }
+                }
+
+                if (visibleItems.isEmpty() && !state.isLoading) {
                     EmptyFolderState(
-                        title = if (state.isSearchActive) {
-                            "No results for \"${state.searchQuery}\""
-                        } else {
-                            stringResource(R.string.empty_folder_title)
+                        title = when {
+                            state.isSearchActive -> "No results for \"${state.searchQuery}\""
+                            cfg.showCategoryFilterBar && state.filesQuickFilter != FilesQuickFilter.ALL ->
+                                "No ${state.filesQuickFilter.label.lowercase()} here"
+                            else -> stringResource(R.string.empty_folder_title)
                         },
-                        subtitle = if (state.isSearchActive) {
-                            "Try searching by file extension like .pdf, .docx, .xlsx, or .jpg."
-                        } else {
-                            stringResource(R.string.empty_folder_subtitle)
+                        subtitle = when {
+                            state.isSearchActive -> "Try searching by file extension like .pdf, .docx, .xlsx, or .jpg."
+                            cfg.showCategoryFilterBar && state.filesQuickFilter != FilesQuickFilter.ALL ->
+                                "Switch back to All to see other items in this folder."
+                            else -> stringResource(R.string.empty_folder_subtitle)
                         },
-                        showCreateButton = !state.isSearchActive,
+                        showCreateButton = !state.isSearchActive && state.filesQuickFilter == FilesQuickFilter.ALL,
                         onCreateFolder = onRequestCreateFolder,
                         modifier = Modifier
                             .weight(1f)
@@ -214,10 +302,21 @@ fun FilesBrowserTab(
                 } else {
                     val dragBatchFor: (FileItem) -> List<FileItem> = { item ->
                         if (item.path in state.selectedPaths && state.selectedPaths.size > 1) {
-                            state.items.filter { it.path in state.selectedPaths }
+                            visibleItems.filter { it.path in state.selectedPaths }
                         } else {
                             listOf(item)
                         }
+                    }
+
+                    val listSpacing = when (cfg.listDensity) {
+                        FileListDensity.COMPACT -> 4.dp
+                        FileListDensity.COMFORTABLE -> if (state.themeConfig.compactListDensity) 5.dp else 8.dp
+                        FileListDensity.SPACIOUS -> 12.dp
+                    }
+                    val gridSpacing = when (cfg.listDensity) {
+                        FileListDensity.COMPACT -> 6.dp
+                        FileListDensity.COMFORTABLE -> 10.dp
+                        FileListDensity.SPACIOUS -> 14.dp
                     }
 
                     if (state.viewMode == ViewMode.LIST) {
@@ -227,9 +326,9 @@ fun FilesBrowserTab(
                                 .fillMaxWidth()
                                 .testTag("files_list_view"),
                             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 104.dp),
-                            verticalArrangement = Arrangement.spacedBy(if (state.themeConfig.compactListDensity) 5.dp else 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(listSpacing),
                         ) {
-                            items(state.items, key = { it.path }) { item ->
+                            items(visibleItems, key = { it.path }) { item ->
                                 DraggableFileListRow(
                                     item = item,
                                     isSelected = item.path in state.selectedPaths,
@@ -242,21 +341,24 @@ fun FilesBrowserTab(
                                     dragEnabled = state.dragAndDropEnabled,
                                     isPinned = state.pinnedFoldersEnabled && item.path in state.pinnedFolderPaths,
                                     showTimestamp = state.showFileTimestamps,
+                                    filesTabConfig = cfg,
                                 )
                             }
                         }
                     } else {
+                        val gridCells = cfg.gridColumns.fixedCount?.let { GridCells.Fixed(it) }
+                            ?: GridCells.Adaptive(minSize = 156.dp)
                         LazyVerticalGrid(
-                            columns = GridCells.Adaptive(minSize = 156.dp),
+                            columns = gridCells,
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxWidth()
                                 .testTag("files_grid_view"),
                             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 104.dp),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(gridSpacing),
+                            verticalArrangement = Arrangement.spacedBy(gridSpacing),
                         ) {
-                            items(state.items, key = { it.path }) { item ->
+                            items(visibleItems, key = { it.path }) { item ->
                                 DraggableFileGridCard(
                                     item = item,
                                     isSelected = item.path in state.selectedPaths,
@@ -269,6 +371,7 @@ fun FilesBrowserTab(
                                     dragEnabled = state.dragAndDropEnabled,
                                     isPinned = state.pinnedFoldersEnabled && item.path in state.pinnedFolderPaths,
                                     showTimestamp = state.showFileTimestamps,
+                                    filesTabConfig = cfg,
                                 )
                             }
                         }

@@ -42,6 +42,7 @@ import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.RestoreFromTrash
+import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.UnfoldLess
 import androidx.compose.material.icons.rounded.UnfoldMore
@@ -90,8 +91,10 @@ import com.example.model.FileItem
 import com.example.model.FileType
 import com.example.model.StorageCategoryStats
 import com.example.model.StorageDrive
+import com.example.model.StorageSpeedTestResult
 import com.example.model.TrashEntry
 import com.example.model.formatFileSize
+import com.example.model.formatSpeedMBps
 import com.example.model.formatTimestamp
 import com.example.ui.components.DraggableFileListRow
 import com.example.ui.components.fileTypeAccent
@@ -877,6 +880,8 @@ fun StorageAndTrashTab(
     onOpenPartitionManager: () -> Unit,
     storageCleanerEnabled: Boolean = true,
     onOpenStorageCleaner: () -> Unit = {},
+    latestSpeedTestResults: Map<String, StorageSpeedTestResult> = emptyMap(),
+    onOpenSpeedTest: (StorageDrive?) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val usbDrives = remember(drives) { drives.filter { it.isRemovable } }
@@ -1135,6 +1140,76 @@ fun StorageAndTrashTab(
             }
         }
 
+        // Storage Speed Test Card (Internal + All Connected USB / SD Drives)
+        item(key = "storage_speed_test_card") {
+            val latestAny = remember(latestSpeedTestResults) {
+                latestSpeedTestResults.values.maxByOrNull { it.testedAtMillis }
+            }
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier
+                    .widthIn(max = 640.dp)
+                    .fillMaxWidth()
+                    .testTag("storage_speed_test_card"),
+            ) {
+                Column(
+                    modifier = Modifier.padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(MaterialTheme.colorScheme.tertiaryContainer),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Speed,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.tertiary,
+                                modifier = Modifier.size(22.dp),
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(R.string.storage_speed_test_title),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                text = if (latestAny != null) {
+                                    "${latestAny.driveLabel}: W ${formatSpeedMBps(latestAny.seqWriteMBps)} · R ${formatSpeedMBps(latestAny.seqReadMBps)}"
+                                } else {
+                                    "Benchmark sequential & 4K I/O on ${drives.size} drive${if (drives.size == 1) "" else "s"}"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    Button(
+                        onClick = { onOpenSpeedTest(null) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("open_storage_speed_test_button"),
+                    ) {
+                        Icon(Icons.Rounded.Speed, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(stringResource(R.string.action_open_speed_test))
+                    }
+                }
+            }
+        }
+
         // USB & External Drives Card with Format Option
         item(key = "usb_drives_card") {
             Surface(
@@ -1252,6 +1327,22 @@ fun StorageAndTrashTab(
                                                 expanded = showDriveMenu,
                                                 onDismissRequest = { showDriveMenu = false },
                                             ) {
+                                                DropdownMenuItem(
+                                                    text = {
+                                                        Text(stringResource(R.string.action_test_drive_speed))
+                                                    },
+                                                    leadingIcon = {
+                                                        Icon(
+                                                            imageVector = Icons.Rounded.Speed,
+                                                            contentDescription = null,
+                                                            tint = MaterialTheme.colorScheme.tertiary,
+                                                        )
+                                                    },
+                                                    onClick = {
+                                                        showDriveMenu = false
+                                                        onOpenSpeedTest(drive)
+                                                    },
+                                                )
                                                 DropdownMenuItem(
                                                     text = {
                                                         Text(

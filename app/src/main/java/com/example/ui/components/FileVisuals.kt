@@ -88,6 +88,7 @@ fun FileThumbnailBadge(
     item: FileItem,
     size: Dp = 44.dp,
     cornerRadius: Dp = 12.dp,
+    showThumbnail: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     val accent = fileTypeAccent(item.type)
@@ -98,7 +99,7 @@ fun FileThumbnailBadge(
             .background(accent.copy(alpha = 0.13f)),
         contentAlignment = Alignment.Center,
     ) {
-        if (item.type == FileType.IMAGE && item.file.exists()) {
+        if (showThumbnail && item.type == FileType.IMAGE && item.file.exists()) {
             AsyncImage(
                 model = item.file,
                 contentDescription = item.name,

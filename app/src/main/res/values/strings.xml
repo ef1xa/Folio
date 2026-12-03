@@ -78,6 +78,9 @@
     <string name="empty_trash_subtitle">Deleted files rest here for 30 days before being automatically removed.</string>
 
     <string name="storage_overview_title">Internal Storage</string>
+    <string name="storage_speed_test_title">Storage Speed Test</string>
+    <string name="action_open_speed_test">Open Speed Test</string>
+    <string name="action_test_drive_speed">Test Drive Speed</string>
     <string name="trash_section_title">Recycle Bin</string>
     <string name="recycle_bin_toggle_title">Keep Deleted Files in Recycle Bin</string>
     <string name="recycle_bin_toggle_subtitle_on">Deleted files are kept for 30 days, then automatically deleted forever.</string>
