@@ -1033,7 +1033,7 @@ private fun DetailedResultCard(
                 MetricTile(
                     title = "Sequential Read",
                     primaryValue = formatSpeedMBps(result.seqReadMBps),
-                    secondaryValue = "1 MB block size",
+                    secondaryValue = if (result.usedDirectIoRead) "Direct I/O (uncached)" else "1 MB buffered",
                     accent = MaterialTheme.colorScheme.tertiary,
                     modifier = Modifier.weight(1f),
                 )

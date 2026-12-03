@@ -2,9 +2,12 @@ package com.example.data
 
 import android.content.Context
 import android.net.Uri
+import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.os.StatFs
 import android.provider.DocumentsContract
+import android.system.Os
+import android.system.OsConstants
 import com.example.model.SpeedTestPhase
 import com.example.model.SpeedTestProgress
 import com.example.model.SpeedTestSample
@@ -16,16 +19,19 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.FileDescriptor
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
+import java.util.Locale
 import java.util.Random
 
 /**
  * Real hardware I/O storage benchmark engine supporting:
- *  - Internal Storage (POSIX File / FileChannel with optional fsync cache flush)
+ *  - Internal Storage (native F2FS/ext4 via app cache dir on the internal flash partition,
+ *    bypassing Android FUSE so Linux O_DIRECT uncached flash reads work reliably)
  *  - POSIX-mounted removable drives (USB OTG flash drives, SD cards, external SSDs)
  *  - SAF-granted removable drives (via DocumentsContract + ParcelFileDescriptor / streams)
  *
@@ -34,14 +40,29 @@ import java.util.Random
 class StorageSpeedTestEngine(private val context: Context) {
 
     companion object {
-        private const val SEQ_BLOCK_BYTES = 1024 * 1024 // 1 MB sequential transfer block
+        private const val SEQ_BLOCK_BYTES = 1024 * 1024 // 1 MB sequential transfer block (4 KB aligned)
         private const val RANDOM_BLOCK_BYTES = 4 * 1024 // 4 KB random I/O block
         private const val RANDOM_OPS_POSIX = 512
         private const val RANDOM_OPS_SAF = 256
         private const val SAFETY_HEADROOM_BYTES = 64L * 1024L * 1024L // Keep at least 64 MB free
         private const val MIN_TEST_BYTES = 16L * 1024L * 1024L
-        private const val SAMPLE_INTERVAL_NS = 100_000_000L // 100 ms live telemetry update
+        private const val SAMPLE_INTERVAL_NS = 35_000_000L // 35 ms smooth live telemetry cadence
+        private const val MIN_DIRECT_READ_DURATION_NS = 900_000_000L // ~0.9s minimum window for accurate O_DIRECT read
+        private const val MAX_DIRECT_READ_PASSES = 12
+
+        // Linux kernel O_DIRECT bit is ABI-dependent:
+        // ARM / ARM64: octal 0200000 = 0x10000; x86 / x86_64 / RISC-V: octal 0040000 = 0x4000
+        private fun linuxODirectFlag(): Int {
+            val abi = Build.SUPPORTED_ABIS.firstOrNull()?.lowercase(Locale.ROOT).orEmpty()
+            return if (abi.startsWith("arm")) 0x10000 else 0x4000
+        }
     }
+
+    private data class ReadBenchmarkOutput(
+        val avgMBps: Double,
+        val usedDirectIo: Boolean,
+        val passesCompleted: Int,
+    )
 
     suspend fun runBenchmark(
         drive: StorageDrive,
@@ -103,7 +124,7 @@ class StorageSpeedTestEngine(private val context: Context) {
             )
         }
 
-        // Prepare non-compressible pseudo-random 1 MB buffer so controller compression doesn't skew results
+        // Prepare non-compressible pseudo-random 1 MB buffer so flash controller compression doesn't skew results
         emit(SpeedTestPhase.PREPARING, 0f, 0.02f, 0.0, 0.0)
         val seqPattern = buildNonCompressibleBlock(SEQ_BLOCK_BYTES)
         val randomWritePattern = buildNonCompressibleBlock(RANDOM_BLOCK_BYTES)
@@ -111,11 +132,9 @@ class StorageSpeedTestEngine(private val context: Context) {
         val posixDir = resolveWritablePosixDir(drive)
         return@withContext when {
             posixDir != null -> {
-                val accessModeLabel = if (drive.isInternal) "Internal POSIX" else "External POSIX"
                 runPosixBenchmark(
                     drive = drive,
                     targetDir = posixDir,
-                    accessModeLabel = accessModeLabel,
                     requestedBytes = requestedBytes,
                     includeRandom4k = includeRandom4k,
                     flushWriteCache = flushWriteCache,
@@ -155,7 +174,6 @@ class StorageSpeedTestEngine(private val context: Context) {
     private suspend fun runPosixBenchmark(
         drive: StorageDrive,
         targetDir: File,
-        accessModeLabel: String,
         requestedBytes: Long,
         includeRandom4k: Boolean,
         flushWriteCache: Boolean,
@@ -170,14 +188,14 @@ class StorageSpeedTestEngine(private val context: Context) {
         val effectiveBytes = computeEffectiveTestSize(availableBytes, requestedBytes, drive.label)
         val tempFile = File(targetDir, ".folio_speedtest_${System.currentTimeMillis()}.tmp")
 
-        val phaseWeightSeqWrite = if (includeRandom4k) 0.38f else 0.50f
-        val phaseWeightSeqRead = if (includeRandom4k) 0.32f else 0.46f
+        val phaseWeightSeqWrite = if (includeRandom4k) 0.36f else 0.48f
+        val phaseWeightSeqRead = if (includeRandom4k) 0.34f else 0.48f
         val phaseWeightRandWrite = 0.14f
         val phaseWeightRandRead = 0.12f
 
         var peakMBps = 0.0
         try {
-            // 1. Sequential Write
+            // 1. Sequential Write (1 MB non-compressible blocks + optional fsync)
             val seqWriteMBps = measurePosixSequentialWrite(
                 file = tempFile,
                 totalBytes = effectiveBytes,
@@ -200,25 +218,25 @@ class StorageSpeedTestEngine(private val context: Context) {
             }
             if (seqWriteMBps > peakMBps) peakMBps = seqWriteMBps
 
-            // 2. Sequential Read
-            val seqReadMBps = measurePosixSequentialRead(
+            // 2. Sequential Read (uses Linux O_DIRECT to bypass OS RAM page cache whenever supported)
+            val seqReadOut = measurePosixSequentialRead(
                 file = tempFile,
                 totalBytes = effectiveBytes,
-            ) { readBytes, instMBps ->
+            ) { phaseFraction, bytesReadSoFar, totalPhaseBytes, instMBps ->
                 if (instMBps > peakMBps) peakMBps = instMBps
-                val p = (readBytes.toFloat() / effectiveBytes.toFloat()).coerceIn(0f, 1f)
                 emit(
                     SpeedTestPhase.SEQ_READ,
-                    p,
-                    0.04f + phaseWeightSeqWrite + p * phaseWeightSeqRead,
+                    phaseFraction,
+                    0.04f + phaseWeightSeqWrite + phaseFraction * phaseWeightSeqRead,
                     instMBps,
                     peakMBps,
                     0.0,
-                    readBytes,
-                    effectiveBytes,
+                    bytesReadSoFar,
+                    totalPhaseBytes,
                     true,
                 )
             }
+            val seqReadMBps = seqReadOut.avgMBps
             if (seqReadMBps > peakMBps) peakMBps = seqReadMBps
 
             // 3 & 4. Random 4K Write & Read
@@ -257,6 +275,7 @@ class StorageSpeedTestEngine(private val context: Context) {
                     file = tempFile,
                     fileSizeBytes = effectiveBytes,
                     opsCount = RANDOM_OPS_POSIX,
+                    preferDirectIo = seqReadOut.usedDirectIo,
                 ) { doneOps, instMBps, instIops ->
                     val p = doneOps.toFloat() / RANDOM_OPS_POSIX.toFloat()
                     emit(
@@ -278,10 +297,19 @@ class StorageSpeedTestEngine(private val context: Context) {
 
             emit(SpeedTestPhase.CLEANING_UP, 0.5f, 0.99f, 0.0, peakMBps, 0.0, 0L, 0L, false)
 
+            val accessModeLabel = when {
+                drive.isInternal && seqReadOut.usedDirectIo -> "Internal Direct I/O"
+                drive.isInternal -> "Internal POSIX"
+                seqReadOut.usedDirectIo -> "External Direct I/O"
+                else -> "External POSIX"
+            }
+
             val note = buildResultNote(
                 requestedBytes = requestedBytes,
                 effectiveBytes = effectiveBytes,
                 flushWriteCache = flushWriteCache,
+                usedDirectIoRead = seqReadOut.usedDirectIo,
+                readPasses = seqReadOut.passesCompleted,
                 isSaf = false,
                 usedRandomFallback = false,
             )
@@ -292,6 +320,7 @@ class StorageSpeedTestEngine(private val context: Context) {
                 accessModeLabel = accessModeLabel,
                 testSizeBytes = effectiveBytes,
                 flushWriteCache = flushWriteCache,
+                usedDirectIoRead = seqReadOut.usedDirectIo,
                 seqWriteMBps = seqWriteMBps,
                 seqReadMBps = seqReadMBps,
                 random4kWriteMBps = randWriteMBps,
@@ -338,8 +367,8 @@ class StorageSpeedTestEngine(private val context: Context) {
             tempName,
         ) ?: throw IllegalStateException("Could not create temporary benchmark file on \"${drive.label}\".")
 
-        val phaseWeightSeqWrite = if (includeRandom4k) 0.38f else 0.50f
-        val phaseWeightSeqRead = if (includeRandom4k) 0.32f else 0.46f
+        val phaseWeightSeqWrite = if (includeRandom4k) 0.36f else 0.48f
+        val phaseWeightSeqRead = if (includeRandom4k) 0.34f else 0.48f
         val phaseWeightRandWrite = 0.14f
         val phaseWeightRandRead = 0.12f
 
@@ -454,6 +483,8 @@ class StorageSpeedTestEngine(private val context: Context) {
                 requestedBytes = requestedBytes,
                 effectiveBytes = effectiveBytes,
                 flushWriteCache = flushWriteCache,
+                usedDirectIoRead = false,
+                readPasses = 1,
                 isSaf = true,
                 usedRandomFallback = usedRandomFallback,
             )
@@ -465,6 +496,7 @@ class StorageSpeedTestEngine(private val context: Context) {
                 accessModeLabel = "USB SAF",
                 testSizeBytes = effectiveBytes,
                 flushWriteCache = flushWriteCache,
+                usedDirectIoRead = false,
                 seqWriteMBps = seqWriteMBps,
                 seqReadMBps = seqReadMBps,
                 random4kWriteMBps = randWriteMBps,
@@ -490,6 +522,7 @@ class StorageSpeedTestEngine(private val context: Context) {
         onTick: (written: Long, instMBps: Double) -> Unit,
     ): Double {
         val ctx = currentCoroutineContext()
+        val sampleByteStep = maxOf(SEQ_BLOCK_BYTES.toLong(), totalBytes / 24L)
         var written = 0L
         var windowBytes = 0L
         val startNs = System.nanoTime()
@@ -504,8 +537,9 @@ class StorageSpeedTestEngine(private val context: Context) {
                 windowBytes += toWrite
 
                 val nowNs = System.nanoTime()
-                if (nowNs - windowStartNs >= SAMPLE_INTERVAL_NS) {
-                    val instMBps = bytesPerNsToMBps(windowBytes, nowNs - windowStartNs)
+                if (nowNs - windowStartNs >= SAMPLE_INTERVAL_NS || windowBytes >= sampleByteStep) {
+                    val elapsedNs = (nowNs - windowStartNs).coerceAtLeast(1L)
+                    val instMBps = bytesPerNsToMBps(windowBytes, elapsedNs)
                     onTick(written, instMBps)
                     windowStartNs = nowNs
                     windowBytes = 0L
@@ -522,39 +556,161 @@ class StorageSpeedTestEngine(private val context: Context) {
         return avgMBps
     }
 
+    /**
+     * Measures Sequential Read accurately:
+     *  1. First attempts Linux O_DIRECT with a 4 KB-aligned direct ByteBuffer via android.system.Os,
+     *     completely bypassing the kernel RAM page cache so reads reflect genuine flash/USB throughput.
+     *     If pass 1 finishes in < 0.9s (e.g. small test file on fast UFS 4.0), runs additional
+     *     back-to-back uncached O_DIRECT passes so measurements stabilize and gauge/chart animate cleanly.
+     *  2. Falls back transparently to buffered FileInputStream if the filesystem/FUSE rejects O_DIRECT.
+     */
     private suspend fun measurePosixSequentialRead(
         file: File,
         totalBytes: Long,
-        onTick: (readBytes: Long, instMBps: Double) -> Unit,
-    ): Double {
+        onTick: (phaseFraction: Float, bytesRead: Long, totalPhaseBytes: Long, instMBps: Double) -> Unit,
+    ): ReadBenchmarkOutput {
+        val directResult = tryDirectPosixSequentialRead(file, totalBytes, onTick)
+        if (directResult != null) return directResult
+
+        // Fallback: standard POSIX buffered sequential read
         val ctx = currentCoroutineContext()
         val buffer = ByteArray(SEQ_BLOCK_BYTES)
+        val sampleByteStep = maxOf(SEQ_BLOCK_BYTES.toLong(), totalBytes / 24L)
         var totalRead = 0L
         var windowBytes = 0L
         val startNs = System.nanoTime()
         var windowStartNs = startNs
 
         FileInputStream(file).use { fis ->
-            while (true) {
+            while (totalRead < totalBytes) {
                 ctx.ensureActive()
                 val read = fis.read(buffer)
-                if (read <= 0) break
+                if (read == -1) break
+                if (read == 0) continue
                 totalRead += read
                 windowBytes += read
 
                 val nowNs = System.nanoTime()
-                if (nowNs - windowStartNs >= SAMPLE_INTERVAL_NS) {
-                    val instMBps = bytesPerNsToMBps(windowBytes, nowNs - windowStartNs)
-                    onTick(totalRead.coerceAtMost(totalBytes), instMBps)
+                if (nowNs - windowStartNs >= SAMPLE_INTERVAL_NS || windowBytes >= sampleByteStep) {
+                    val elapsedNs = (nowNs - windowStartNs).coerceAtLeast(1L)
+                    val instMBps = bytesPerNsToMBps(windowBytes, elapsedNs)
+                    val frac = (totalRead.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
+                    onTick(frac, totalRead, totalBytes, instMBps)
                     windowStartNs = nowNs
                     windowBytes = 0L
                 }
             }
         }
+        if (totalRead <= 0L) {
+            throw IllegalStateException("Sequential read returned 0 bytes from ${file.name}.")
+        }
         val totalNs = (System.nanoTime() - startNs).coerceAtLeast(1L)
         val avgMBps = bytesPerNsToMBps(totalRead, totalNs)
-        onTick(totalRead, avgMBps)
-        return avgMBps
+        onTick(1f, totalRead, totalBytes, avgMBps)
+        return ReadBenchmarkOutput(avgMBps = avgMBps, usedDirectIo = false, passesCompleted = 1)
+    }
+
+    private suspend fun tryDirectPosixSequentialRead(
+        file: File,
+        totalBytes: Long,
+        onTick: (phaseFraction: Float, bytesRead: Long, totalPhaseBytes: Long, instMBps: Double) -> Unit,
+    ): ReadBenchmarkOutput? {
+        val ctx = currentCoroutineContext()
+        val directFlag = linuxODirectFlag()
+        val fd: FileDescriptor = runCatching {
+            Os.open(file.absolutePath, OsConstants.O_RDONLY or directFlag, 0)
+        }.getOrNull() ?: return null
+
+        val directBuf = ByteBuffer.allocateDirect(SEQ_BLOCK_BYTES)
+        // Probe first aligned 1 MB block to confirm kernel & filesystem accept O_DIRECT on this mount + buffer alignment
+        val probeStartNs = System.nanoTime()
+        val firstBlockRead = runCatching {
+            directBuf.clear()
+            var blockRead = 0
+            while (directBuf.hasRemaining()) {
+                val n = Os.read(fd, directBuf)
+                if (n <= 0) break
+                blockRead += n
+            }
+            blockRead
+        }.getOrElse {
+            runCatching { Os.close(fd) }
+            return null
+        }
+
+        if (firstBlockRead <= 0) {
+            runCatching { Os.close(fd) }
+            return null
+        }
+
+        try {
+            val sampleByteStep = maxOf(SEQ_BLOCK_BYTES.toLong(), totalBytes / 24L)
+            var totalBytesRead = firstBlockRead.toLong()
+            var passBytesRead = firstBlockRead.toLong()
+            var windowBytes = firstBlockRead.toLong()
+            val startNs = probeStartNs
+            var windowStartNs = probeStartNs
+            var passes = 1
+
+            while (true) {
+                while (passBytesRead < totalBytes) {
+                    ctx.ensureActive()
+                    directBuf.clear()
+                    val remainingInPass = (totalBytes - passBytesRead).coerceAtMost(SEQ_BLOCK_BYTES.toLong()).toInt()
+                    directBuf.limit(remainingInPass)
+                    var chunkRead = 0
+                    while (directBuf.hasRemaining()) {
+                        val n = Os.read(fd, directBuf)
+                        if (n <= 0) break
+                        chunkRead += n
+                    }
+                    if (chunkRead <= 0) break
+
+                    passBytesRead += chunkRead
+                    totalBytesRead += chunkRead
+                    windowBytes += chunkRead
+
+                    val nowNs = System.nanoTime()
+                    if (nowNs - windowStartNs >= SAMPLE_INTERVAL_NS || windowBytes >= sampleByteStep) {
+                        val elapsedWindowNs = (nowNs - windowStartNs).coerceAtLeast(1L)
+                        val instMBps = bytesPerNsToMBps(windowBytes, elapsedWindowNs)
+                        val elapsedTotalNs = (nowNs - startNs).coerceAtLeast(1L)
+                        val passFrac = (passBytesRead.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
+                        val timeFrac = (elapsedTotalNs.toFloat() / MIN_DIRECT_READ_DURATION_NS.toFloat()).coerceIn(0f, 1f)
+                        val progressFrac = if (passes == 1 && elapsedTotalNs >= MIN_DIRECT_READ_DURATION_NS) {
+                            passFrac
+                        } else {
+                            maxOf(passFrac * 0.5f, timeFrac).coerceIn(0f, 0.99f)
+                        }
+                        onTick(progressFrac, totalBytesRead, totalBytes * passes, instMBps)
+                        windowStartNs = nowNs
+                        windowBytes = 0L
+                    }
+                }
+
+                val elapsedTotalNs = System.nanoTime() - startNs
+                if (elapsedTotalNs >= MIN_DIRECT_READ_DURATION_NS || passes >= MAX_DIRECT_READ_PASSES || passBytesRead < totalBytes) {
+                    break
+                }
+
+                // Rewind for another uncached O_DIRECT pass so fast UFS 4.0 drives accumulate a stable measurement window
+                Os.lseek(fd, 0L, OsConstants.SEEK_SET)
+                passBytesRead = 0L
+                passes++
+            }
+
+            if (totalBytesRead <= 0L) return null
+            val totalNs = (System.nanoTime() - startNs).coerceAtLeast(1L)
+            val avgMBps = bytesPerNsToMBps(totalBytesRead, totalNs)
+            onTick(1f, totalBytesRead, totalBytesRead, avgMBps)
+            return ReadBenchmarkOutput(
+                avgMBps = avgMBps,
+                usedDirectIo = true,
+                passesCompleted = passes,
+            )
+        } finally {
+            runCatching { Os.close(fd) }
+        }
     }
 
     private suspend fun measurePosixRandom4kWrite(
@@ -608,8 +764,14 @@ class StorageSpeedTestEngine(private val context: Context) {
         file: File,
         fileSizeBytes: Long,
         opsCount: Int,
+        preferDirectIo: Boolean,
         onTick: (doneOps: Int, instMBps: Double, instIops: Double) -> Unit,
     ): Triple<Double, Double, Double> {
+        if (preferDirectIo) {
+            val direct = tryDirectPosixRandom4kRead(file, fileSizeBytes, opsCount, onTick)
+            if (direct != null) return direct
+        }
+
         val ctx = currentCoroutineContext()
         val maxBlocks = (fileSizeBytes / RANDOM_BLOCK_BYTES).toInt().coerceAtLeast(1)
         val rng = Random(0x9C31_4096L)
@@ -647,6 +809,68 @@ class StorageSpeedTestEngine(private val context: Context) {
         return Triple(avgMBps, iops, avgLatMs)
     }
 
+    private suspend fun tryDirectPosixRandom4kRead(
+        file: File,
+        fileSizeBytes: Long,
+        opsCount: Int,
+        onTick: (doneOps: Int, instMBps: Double, instIops: Double) -> Unit,
+    ): Triple<Double, Double, Double>? {
+        val ctx = currentCoroutineContext()
+        val fd = runCatching {
+            Os.open(file.absolutePath, OsConstants.O_RDONLY or linuxODirectFlag(), 0)
+        }.getOrNull() ?: return null
+
+        // Allocate a page-aligned 1 MB direct buffer and slice the first 4 KB so alignment is preserved
+        val baseDirect = ByteBuffer.allocateDirect(SEQ_BLOCK_BYTES)
+        baseDirect.position(0)
+        baseDirect.limit(RANDOM_BLOCK_BYTES)
+        val slice4k = baseDirect.slice()
+
+        val maxBlocks = (fileSizeBytes / RANDOM_BLOCK_BYTES).toInt().coerceAtLeast(1)
+        val rng = Random(0x9C31_4096L)
+
+        try {
+            val startNs = System.nanoTime()
+            var lastTickNs = startNs
+            var windowOps = 0
+
+            for (i in 1..opsCount) {
+                ctx.ensureActive()
+                val offset = rng.nextInt(maxBlocks).toLong() * RANDOM_BLOCK_BYTES
+                slice4k.clear()
+                var readPos = offset
+                while (slice4k.hasRemaining()) {
+                    val n = runCatching { Os.pread(fd, slice4k, readPos) }.getOrElse {
+                        if (i == 1) return null else throw it
+                    }
+                    if (n <= 0) break
+                    readPos += n
+                }
+                windowOps++
+
+                val nowNs = System.nanoTime()
+                if (nowNs - lastTickNs >= SAMPLE_INTERVAL_NS || i == opsCount) {
+                    val elapsedNs = (nowNs - lastTickNs).coerceAtLeast(1L)
+                    val instBytes = windowOps.toLong() * RANDOM_BLOCK_BYTES
+                    val instMBps = bytesPerNsToMBps(instBytes, elapsedNs)
+                    val instIops = windowOps.toDouble() / (elapsedNs / 1_000_000_000.0)
+                    onTick(i, instMBps, instIops)
+                    lastTickNs = nowNs
+                    windowOps = 0
+                }
+            }
+
+            val totalNs = (System.nanoTime() - startNs).coerceAtLeast(1L)
+            val totalBytes = opsCount.toLong() * RANDOM_BLOCK_BYTES
+            val avgMBps = bytesPerNsToMBps(totalBytes, totalNs)
+            val iops = opsCount.toDouble() / (totalNs / 1_000_000_000.0)
+            val avgLatMs = (totalNs / 1_000_000.0) / opsCount.toDouble()
+            return Triple(avgMBps, iops, avgLatMs)
+        } finally {
+            runCatching { Os.close(fd) }
+        }
+    }
+
     private suspend fun measureSafSequentialWrite(
         uri: Uri,
         totalBytes: Long,
@@ -656,12 +880,14 @@ class StorageSpeedTestEngine(private val context: Context) {
     ): Double {
         val ctx = currentCoroutineContext()
         val resolver = context.contentResolver
+        val sampleByteStep = maxOf(SEQ_BLOCK_BYTES.toLong(), totalBytes / 24L)
         var written = 0L
         var windowBytes = 0L
         val startNs = System.nanoTime()
         var windowStartNs = startNs
 
-        val pfd: ParcelFileDescriptor? = runCatching { resolver.openFileDescriptor(uri, "w") }.getOrNull()
+        val pfd: ParcelFileDescriptor? = runCatching { resolver.openFileDescriptor(uri, "wt") }.getOrNull()
+            ?: runCatching { resolver.openFileDescriptor(uri, "w") }.getOrNull()
         if (pfd != null) {
             pfd.use { descriptor ->
                 FileOutputStream(descriptor.fileDescriptor).use { fos ->
@@ -673,8 +899,9 @@ class StorageSpeedTestEngine(private val context: Context) {
                         windowBytes += toWrite
 
                         val nowNs = System.nanoTime()
-                        if (nowNs - windowStartNs >= SAMPLE_INTERVAL_NS) {
-                            val instMBps = bytesPerNsToMBps(windowBytes, nowNs - windowStartNs)
+                        if (nowNs - windowStartNs >= SAMPLE_INTERVAL_NS || windowBytes >= sampleByteStep) {
+                            val elapsedNs = (nowNs - windowStartNs).coerceAtLeast(1L)
+                            val instMBps = bytesPerNsToMBps(windowBytes, elapsedNs)
                             onTick(written, instMBps)
                             windowStartNs = nowNs
                             windowBytes = 0L
@@ -698,8 +925,9 @@ class StorageSpeedTestEngine(private val context: Context) {
                     windowBytes += toWrite
 
                     val nowNs = System.nanoTime()
-                    if (nowNs - windowStartNs >= SAMPLE_INTERVAL_NS) {
-                        val instMBps = bytesPerNsToMBps(windowBytes, nowNs - windowStartNs)
+                    if (nowNs - windowStartNs >= SAMPLE_INTERVAL_NS || windowBytes >= sampleByteStep) {
+                        val elapsedNs = (nowNs - windowStartNs).coerceAtLeast(1L)
+                        val instMBps = bytesPerNsToMBps(windowBytes, elapsedNs)
                         onTick(written, instMBps)
                         windowStartNs = nowNs
                         windowBytes = 0L
@@ -723,34 +951,65 @@ class StorageSpeedTestEngine(private val context: Context) {
         val ctx = currentCoroutineContext()
         val resolver = context.contentResolver
         val buffer = ByteArray(SEQ_BLOCK_BYTES)
+        val sampleByteStep = maxOf(SEQ_BLOCK_BYTES.toLong(), totalBytes / 24L)
         var totalRead = 0L
         var windowBytes = 0L
         val startNs = System.nanoTime()
         var windowStartNs = startNs
 
-        val input = resolver.openInputStream(uri)
-            ?: throw IllegalStateException("Could not open input stream on USB drive.")
-        input.use { ins ->
-            while (true) {
-                ctx.ensureActive()
-                val read = ins.read(buffer)
-                if (read <= 0) break
-                totalRead += read
-                windowBytes += read
+        val pfd = runCatching { resolver.openFileDescriptor(uri, "r") }.getOrNull()
+        if (pfd != null) {
+            pfd.use { descriptor ->
+                FileInputStream(descriptor.fileDescriptor).use { fis ->
+                    while (totalRead < totalBytes) {
+                        ctx.ensureActive()
+                        val read = fis.read(buffer)
+                        if (read == -1) break
+                        if (read == 0) continue
+                        totalRead += read
+                        windowBytes += read
 
-                val nowNs = System.nanoTime()
-                if (nowNs - windowStartNs >= SAMPLE_INTERVAL_NS) {
-                    val instMBps = bytesPerNsToMBps(windowBytes, nowNs - windowStartNs)
-                    onTick(totalRead.coerceAtMost(totalBytes), instMBps)
-                    windowStartNs = nowNs
-                    windowBytes = 0L
+                        val nowNs = System.nanoTime()
+                        if (nowNs - windowStartNs >= SAMPLE_INTERVAL_NS || windowBytes >= sampleByteStep) {
+                            val elapsedNs = (nowNs - windowStartNs).coerceAtLeast(1L)
+                            val instMBps = bytesPerNsToMBps(windowBytes, elapsedNs)
+                            onTick(totalRead.coerceAtMost(totalBytes), instMBps)
+                            windowStartNs = nowNs
+                            windowBytes = 0L
+                        }
+                    }
+                }
+            }
+        } else {
+            val input = resolver.openInputStream(uri)
+                ?: throw IllegalStateException("Could not open input stream on USB drive.")
+            input.use { ins ->
+                while (totalRead < totalBytes) {
+                    ctx.ensureActive()
+                    val read = ins.read(buffer)
+                    if (read == -1) break
+                    if (read == 0) continue
+                    totalRead += read
+                    windowBytes += read
+
+                    val nowNs = System.nanoTime()
+                    if (nowNs - windowStartNs >= SAMPLE_INTERVAL_NS || windowBytes >= sampleByteStep) {
+                        val elapsedNs = (nowNs - windowStartNs).coerceAtLeast(1L)
+                        val instMBps = bytesPerNsToMBps(windowBytes, elapsedNs)
+                        onTick(totalRead.coerceAtMost(totalBytes), instMBps)
+                        windowStartNs = nowNs
+                        windowBytes = 0L
+                    }
                 }
             }
         }
 
+        if (totalRead <= 0L) {
+            throw IllegalStateException("Sequential read returned 0 bytes from USB drive.")
+        }
         val totalNs = (System.nanoTime() - startNs).coerceAtLeast(1L)
         val avgMBps = bytesPerNsToMBps(totalRead, totalNs)
-        onTick(totalRead, avgMBps)
+        onTick(totalRead.coerceAtMost(totalBytes), avgMBps)
         return avgMBps
     }
 
@@ -866,18 +1125,19 @@ class StorageSpeedTestEngine(private val context: Context) {
     }
 
     private fun resolveWritablePosixDir(drive: StorageDrive): File? {
+        // For Internal Storage, prefer app-private cacheDir on native F2FS/ext4 (/data partition) rather than
+        // /storage/emulated/0 (FUSE), because FUSE blocks O_DIRECT and distorts raw flash read/write speeds.
+        if (drive.isInternal) {
+            val appCache = context.cacheDir
+            if (appCache != null && isDirectoryWritable(appCache)) {
+                return appCache
+            }
+        }
         val rootPath = drive.rootPath
         if (!rootPath.isNullOrBlank()) {
             val rootDir = File(rootPath)
             if (isDirectoryWritable(rootDir)) {
                 return rootDir
-            }
-        }
-        // For Internal Storage, if All Files Access isn't granted yet, app-private internal cache lives on the exact same internal flash partition
-        if (drive.isInternal) {
-            val appCache = context.cacheDir
-            if (appCache != null && isDirectoryWritable(appCache)) {
-                return appCache
             }
         }
         return null
@@ -901,14 +1161,16 @@ class StorageSpeedTestEngine(private val context: Context) {
         requestedBytes: Long,
         driveLabel: String,
     ): Long {
-        if (availableBytes <= 0L) return requestedBytes
+        val alignedRequested = ((requestedBytes / SEQ_BLOCK_BYTES).coerceAtLeast(16L)) * SEQ_BLOCK_BYTES
+        if (availableBytes <= 0L) return alignedRequested
         val safeBudget = availableBytes - SAFETY_HEADROOM_BYTES
         if (safeBudget < MIN_TEST_BYTES) {
             throw IllegalStateException(
                 "Not enough free space on \"$driveLabel\" (${formatFileSize(availableBytes)} free). At least ${formatFileSize(MIN_TEST_BYTES + SAFETY_HEADROOM_BYTES)} is needed."
             )
         }
-        return minOf(requestedBytes, safeBudget)
+        val capped = minOf(alignedRequested, safeBudget)
+        return ((capped / SEQ_BLOCK_BYTES).coerceAtLeast(16L)) * SEQ_BLOCK_BYTES
     }
 
     private fun buildNonCompressibleBlock(sizeBytes: Int): ByteArray {
@@ -949,12 +1211,23 @@ class StorageSpeedTestEngine(private val context: Context) {
         requestedBytes: Long,
         effectiveBytes: Long,
         flushWriteCache: Boolean,
+        usedDirectIoRead: Boolean,
+        readPasses: Int,
         isSaf: Boolean,
         usedRandomFallback: Boolean,
     ): String? {
         val parts = mutableListOf<String>()
         if (effectiveBytes < requestedBytes) {
             parts.add("Auto-scaled to ${formatFileSize(effectiveBytes)} to preserve free space")
+        }
+        if (usedDirectIoRead) {
+            if (readPasses > 1) {
+                parts.add("Direct I/O (O_DIRECT) uncached read · averaged over $readPasses passes")
+            } else {
+                parts.add("Direct I/O (O_DIRECT) uncached read")
+            }
+        } else {
+            parts.add("Direct I/O unavailable on this mount — read may include OS cache; use 1 GB+ for sustained uncached reads")
         }
         if (isSaf && usedRandomFallback) {
             parts.add("USB SAF provider only supports streaming I/O; 4K random test skipped")

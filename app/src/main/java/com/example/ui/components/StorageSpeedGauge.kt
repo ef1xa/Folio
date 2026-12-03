@@ -49,7 +49,7 @@ import kotlin.math.sin
  */
 private fun speedToLogFraction(mbps: Double): Float {
     if (!mbps.isFinite() || mbps <= 0.0) return 0f
-    val maxRef = 2600.0
+    val maxRef = 4500.0
     val frac = ln(1.0 + mbps) / ln(1.0 + maxRef)
     return frac.toFloat().coerceIn(0f, 1f)
 }

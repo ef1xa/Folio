@@ -97,6 +97,7 @@ data class StorageSpeedTestResult(
     val accessModeLabel: String,
     val testSizeBytes: Long,
     val flushWriteCache: Boolean,
+    val usedDirectIoRead: Boolean = false,
     val seqWriteMBps: Double,
     val seqReadMBps: Double,
     val random4kWriteMBps: Double?,
