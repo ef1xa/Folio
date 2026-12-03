@@ -8,9 +8,12 @@ import com.example.data.AppLogLevel
 import com.example.data.AppLogger
 import com.example.data.StorageSpeedTestEngine
 import com.example.model.SpeedTestProgress
+import com.example.model.SpeedTestSizeLimits
 import com.example.model.SpeedTestSizePreset
+import com.example.model.SpeedTestSizeUnit
 import com.example.model.StorageDrive
 import com.example.model.StorageSpeedTestResult
+import com.example.model.formatFileSize
 import com.example.model.formatIops
 import com.example.model.formatLatencyMs
 import com.example.model.formatSpeedMBps
@@ -24,7 +27,8 @@ import kotlinx.coroutines.launch
 
 data class StorageSpeedTestUiState(
     val selectedDriveId: String = "internal_primary",
-    val preset: SpeedTestSizePreset = SpeedTestSizePreset.STANDARD,
+    val sizeInputText: String = SpeedTestSizePreset.STANDARD.inputValue,
+    val sizeUnit: SpeedTestSizeUnit = SpeedTestSizePreset.STANDARD.unit,
     val includeRandom4k: Boolean = true,
     val flushWriteCache: Boolean = true,
     val isRunning: Boolean = false,
@@ -34,6 +38,20 @@ data class StorageSpeedTestUiState(
     val history: List<StorageSpeedTestResult> = emptyList(),
     val lastError: String? = null,
 ) {
+    val sizeValidation: SpeedTestSizeLimits.ValidationResult
+        get() = SpeedTestSizeLimits.validate(sizeInputText, sizeUnit)
+
+    val resolvedTestSizeBytes: Long?
+        get() = sizeValidation.bytes
+
+    val sizeValidationError: String?
+        get() = sizeValidation.error
+
+    val matchingPreset: SpeedTestSizePreset?
+        get() = resolvedTestSizeBytes?.let { bytes ->
+            SpeedTestSizePreset.entries.firstOrNull { it.sizeBytes == bytes }
+        }
+
     val activeResult: StorageSpeedTestResult?
         get() = latestByDriveId[selectedDriveId] ?: history.firstOrNull()
 }
@@ -54,7 +72,64 @@ class StorageSpeedTestViewModel(application: Application) : AndroidViewModel(app
 
     fun selectPreset(preset: SpeedTestSizePreset) {
         if (_uiState.value.isRunning) return
-        _uiState.update { it.copy(preset = preset) }
+        _uiState.update {
+            it.copy(
+                sizeInputText = preset.inputValue,
+                sizeUnit = preset.unit,
+                lastError = null,
+            )
+        }
+    }
+
+    fun updateSizeInput(rawInput: String) {
+        if (_uiState.value.isRunning) return
+        // Allow digits and at most one decimal point (useful for e.g. 1.5 GB)
+        val filtered = buildString {
+            var hasDot = false
+            for (ch in rawInput) {
+                if (ch.isDigit()) {
+                    append(ch)
+                } else if (ch == '.' && !hasDot && _uiState.value.sizeUnit == SpeedTestSizeUnit.GB) {
+                    hasDot = true
+                    append(ch)
+                }
+            }
+        }.take(6)
+        _uiState.update { it.copy(sizeInputText = filtered, lastError = null) }
+    }
+
+    fun selectSizeUnit(unit: SpeedTestSizeUnit) {
+        if (_uiState.value.isRunning) return
+        val current = _uiState.value
+        if (current.sizeUnit == unit) return
+        // Cleanly convert existing valid value when switching units so user doesn't accidentally jump from 128 MB to 128 GB
+        val convertedText = when {
+            current.sizeUnit == SpeedTestSizeUnit.MB && unit == SpeedTestSizeUnit.GB -> {
+                val mb = current.sizeInputText.toDoubleOrNull()
+                if (mb != null && mb > 0.0) {
+                    val gb = (mb / 1024.0).coerceIn(0.25, 16.0)
+                    if (gb % 1.0 == 0.0) gb.toInt().toString() else String.format(java.util.Locale.US, "%.2f", gb).trimEnd('0').trimEnd('.')
+                } else {
+                    "1"
+                }
+            }
+            current.sizeUnit == SpeedTestSizeUnit.GB && unit == SpeedTestSizeUnit.MB -> {
+                val gb = current.sizeInputText.toDoubleOrNull()
+                if (gb != null && gb > 0.0) {
+                    (gb * 1024.0).toLong().coerceIn(16L, 16384L).toString()
+                } else {
+                    "128"
+                }
+            }
+            else -> current.sizeInputText
+        }
+        _uiState.update {
+            it.copy(
+                sizeUnit = unit,
+                sizeInputText = convertedText,
+                lastError = null,
+            )
+        }
     }
 
     fun setIncludeRandom4k(enabled: Boolean) {
@@ -88,6 +163,12 @@ class StorageSpeedTestViewModel(application: Application) : AndroidViewModel(app
     ) {
         if (_uiState.value.isRunning) return
         val snapshot = _uiState.value
+        val testBytes = snapshot.resolvedTestSizeBytes
+        if (testBytes == null) {
+            _uiState.update { it.copy(lastError = snapshot.sizeValidationError ?: "Enter a valid test file size.") }
+            return
+        }
+
         _uiState.update {
             it.copy(
                 selectedDriveId = drive.id,
@@ -99,7 +180,7 @@ class StorageSpeedTestViewModel(application: Application) : AndroidViewModel(app
         }
         appLogger.log(
             AppLogCategory.STORAGE,
-            "Starting storage speed test on ${drive.label} (${snapshot.preset.label}, 4K=${snapshot.includeRandom4k}, fsync=${snapshot.flushWriteCache})",
+            "Starting storage speed test on ${drive.label} (${formatFileSize(testBytes)}, 4K=${snapshot.includeRandom4k}, fsync=${snapshot.flushWriteCache})",
         )
 
         benchmarkJob?.cancel()
@@ -107,7 +188,7 @@ class StorageSpeedTestViewModel(application: Application) : AndroidViewModel(app
             try {
                 val result = engine.runBenchmark(
                     drive = drive,
-                    preset = snapshot.preset,
+                    requestedBytes = testBytes,
                     includeRandom4k = snapshot.includeRandom4k,
                     flushWriteCache = snapshot.flushWriteCache,
                     batchIndex = 0,
@@ -152,6 +233,13 @@ class StorageSpeedTestViewModel(application: Application) : AndroidViewModel(app
         onNotify: (String) -> Unit = {},
     ) {
         if (_uiState.value.isRunning) return
+        val snapshot = _uiState.value
+        val testBytes = snapshot.resolvedTestSizeBytes
+        if (testBytes == null) {
+            _uiState.update { it.copy(lastError = snapshot.sizeValidationError ?: "Enter a valid test file size.") }
+            return
+        }
+
         val testable = drives.filter { drive ->
             drive.isMounted &&
                 !drive.stateLabel.equals("Read-only", ignoreCase = true) &&
@@ -162,7 +250,6 @@ class StorageSpeedTestViewModel(application: Application) : AndroidViewModel(app
             return
         }
 
-        val snapshot = _uiState.value
         _uiState.update {
             it.copy(
                 selectedDriveId = testable.first().id,
@@ -174,7 +261,7 @@ class StorageSpeedTestViewModel(application: Application) : AndroidViewModel(app
         }
         appLogger.log(
             AppLogCategory.STORAGE,
-            "Starting batch storage speed test across ${testable.size} drive(s): ${testable.joinToString { it.label }}",
+            "Starting batch storage speed test (${formatFileSize(testBytes)}) across ${testable.size} drive(s): ${testable.joinToString { it.label }}",
         )
 
         benchmarkJob?.cancel()
@@ -187,7 +274,7 @@ class StorageSpeedTestViewModel(application: Application) : AndroidViewModel(app
                     try {
                         val result = engine.runBenchmark(
                             drive = drive,
-                            preset = snapshot.preset,
+                            requestedBytes = testBytes,
                             includeRandom4k = snapshot.includeRandom4k,
                             flushWriteCache = snapshot.flushWriteCache,
                             batchIndex = idx,
@@ -241,7 +328,7 @@ class StorageSpeedTestViewModel(application: Application) : AndroidViewModel(app
     fun buildSummaryText(result: StorageSpeedTestResult): String {
         return buildString {
             appendLine("Folio Storage Speed Test — ${result.driveLabel}")
-            appendLine("Mode: ${result.accessModeLabel} · Size: ${result.testSizeBytes / (1024 * 1024)} MB · fsync: ${if (result.flushWriteCache) "On" else "Off"}")
+            appendLine("Mode: ${result.accessModeLabel} · Size: ${formatFileSize(result.testSizeBytes)} · fsync: ${if (result.flushWriteCache) "On" else "Off"}")
             appendLine("Sequential Write: ${formatSpeedMBps(result.seqWriteMBps)}")
             appendLine("Sequential Read:  ${formatSpeedMBps(result.seqReadMBps)}")
             if (result.random4kWriteMBps != null && result.random4kReadMBps != null) {

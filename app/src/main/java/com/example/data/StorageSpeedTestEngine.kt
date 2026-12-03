@@ -8,7 +8,6 @@ import android.provider.DocumentsContract
 import com.example.model.SpeedTestPhase
 import com.example.model.SpeedTestProgress
 import com.example.model.SpeedTestSample
-import com.example.model.SpeedTestSizePreset
 import com.example.model.StorageDrive
 import com.example.model.StorageSpeedTestResult
 import com.example.model.formatFileSize
@@ -46,7 +45,7 @@ class StorageSpeedTestEngine(private val context: Context) {
 
     suspend fun runBenchmark(
         drive: StorageDrive,
-        preset: SpeedTestSizePreset,
+        requestedBytes: Long,
         includeRandom4k: Boolean,
         flushWriteCache: Boolean,
         batchIndex: Int = 0,
@@ -117,7 +116,7 @@ class StorageSpeedTestEngine(private val context: Context) {
                     drive = drive,
                     targetDir = posixDir,
                     accessModeLabel = accessModeLabel,
-                    requestedBytes = preset.sizeBytes,
+                    requestedBytes = requestedBytes,
                     includeRandom4k = includeRandom4k,
                     flushWriteCache = flushWriteCache,
                     seqPattern = seqPattern,
@@ -133,7 +132,7 @@ class StorageSpeedTestEngine(private val context: Context) {
                 runSafBenchmark(
                     drive = drive,
                     treeUri = treeUri,
-                    requestedBytes = preset.sizeBytes,
+                    requestedBytes = requestedBytes,
                     includeRandom4k = includeRandom4k,
                     flushWriteCache = flushWriteCache,
                     seqPattern = seqPattern,

@@ -2,17 +2,60 @@ package com.example.model
 
 import java.util.Locale
 
+enum class SpeedTestSizeUnit(
+    val label: String,
+    val bytesPerUnit: Long,
+) {
+    MB("MB", 1024L * 1024L),
+    GB("GB", 1024L * 1024L * 1024L),
+}
+
 enum class SpeedTestSizePreset(
     val label: String,
     val sizeMb: Int,
     val subtitle: String,
+    val inputValue: String,
+    val unit: SpeedTestSizeUnit,
 ) {
-    QUICK("64 MB", 64, "Quick"),
-    STANDARD("128 MB", 128, "Balanced"),
-    DEEP("256 MB", 256, "Sustained"),
+    QUICK("64 MB", 64, "Quick", "64", SpeedTestSizeUnit.MB),
+    STANDARD("128 MB", 128, "Balanced", "128", SpeedTestSizeUnit.MB),
+    DEEP("256 MB", 256, "Sustained", "256", SpeedTestSizeUnit.MB),
+    HEAVY("1 GB", 1024, "Heavy", "1", SpeedTestSizeUnit.GB),
     ;
 
     val sizeBytes: Long get() = sizeMb.toLong() * 1024L * 1024L
+}
+
+object SpeedTestSizeLimits {
+    const val MIN_BYTES: Long = 16L * 1024L * 1024L // 16 MB
+    const val MAX_BYTES: Long = 16L * 1024L * 1024L * 1024L // 16 GB
+
+    data class ValidationResult(
+        val bytes: Long?,
+        val error: String?,
+    )
+
+    fun validate(rawInput: String, unit: SpeedTestSizeUnit): ValidationResult {
+        val trimmed = rawInput.trim()
+        if (trimmed.isEmpty()) {
+            return ValidationResult(null, "Enter a test file size (16 MB – 16 GB)")
+        }
+        val parsed = trimmed.toDoubleOrNull()
+            ?: return ValidationResult(null, "Enter a valid number")
+        if (!parsed.isFinite() || parsed <= 0.0) {
+            return ValidationResult(null, "Size must be greater than 0")
+        }
+        val bytesDouble = parsed * unit.bytesPerUnit.toDouble()
+        if (bytesDouble < MIN_BYTES.toDouble()) {
+            return ValidationResult(null, "Minimum test size is 16 MB")
+        }
+        if (bytesDouble > MAX_BYTES.toDouble()) {
+            return ValidationResult(null, "Maximum test size is 16 GB")
+        }
+        // Align to 1 MB boundary so sequential 1 MB blocks fill cleanly
+        val mbAligned = (bytesDouble / (1024.0 * 1024.0)).toLong().coerceAtLeast(16L)
+        return ValidationResult(mbAligned * 1024L * 1024L, null)
+    }
 }
 
 enum class SpeedTestPhase(val label: String, val shortLabel: String) {
