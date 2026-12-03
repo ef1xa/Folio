@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Bolt
@@ -53,6 +54,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -71,10 +73,12 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.model.SpeedTestPhase
 import com.example.model.SpeedTestSizePreset
+import com.example.model.SpeedTestSizeUnit
 import com.example.model.StorageDrive
 import com.example.model.StorageSpeedTestResult
 import com.example.model.formatFileSize
@@ -94,6 +98,8 @@ fun StorageSpeedTestScreen(
     state: StorageSpeedTestUiState,
     onSelectDrive: (String) -> Unit,
     onSelectPreset: (SpeedTestSizePreset) -> Unit,
+    onUpdateSizeInput: (String) -> Unit,
+    onSelectSizeUnit: (SpeedTestSizeUnit) -> Unit,
     onToggleRandom4k: (Boolean) -> Unit,
     onToggleFlushCache: (Boolean) -> Unit,
     onStartSingleTest: (StorageDrive) -> Unit,
@@ -320,7 +326,9 @@ fun StorageSpeedTestScreen(
                                 Text("Stop Benchmark")
                             }
                         } else {
+                            val hasValidSize = state.resolvedTestSizeBytes != null
                             val canTestSelected = selectedDrive != null &&
+                                hasValidSize &&
                                 selectedDrive.isMounted &&
                                 !selectedDrive.stateLabel.equals("Read-only", ignoreCase = true) &&
                                 (selectedDrive.isInternal || selectedDrive.isDirectlyAccessible)
@@ -365,6 +373,7 @@ fun StorageSpeedTestScreen(
                                 if (testableDrives.size > 1) {
                                     FilledTonalButton(
                                         onClick = { onStartAllDrivesTest(drives) },
+                                        enabled = hasValidSize,
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .testTag("speed_test_all_drives_button"),
@@ -492,25 +501,102 @@ fun StorageSpeedTestScreen(
                             fontWeight = FontWeight.SemiBold,
                         )
 
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(
-                                text = "Test File Size",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "Test File Size",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Text(
+                                    text = state.resolvedTestSizeBytes?.let { formatFileSize(it) } ?: "Invalid size",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (state.sizeValidationError == null) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.error
+                                    },
+                                )
+                            }
+
+                            // User-enterable custom test file size + MB / GB unit switcher
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.Top,
+                            ) {
+                                val resolvedBytes = state.resolvedTestSizeBytes
+                                val driveFreeBytes = selectedDrive?.freeBytes ?: 0L
+                                val exceedsDriveSpace = resolvedBytes != null &&
+                                    driveFreeBytes > 0L &&
+                                    resolvedBytes > (driveFreeBytes - 64L * 1024L * 1024L).coerceAtLeast(0L)
+
+                                OutlinedTextField(
+                                    value = state.sizeInputText,
+                                    onValueChange = onUpdateSizeInput,
+                                    enabled = !state.isRunning,
+                                    singleLine = true,
+                                    isError = state.sizeValidationError != null,
+                                    label = { Text("Custom size (${state.sizeUnit.label})") },
+                                    placeholder = {
+                                        Text(if (state.sizeUnit == SpeedTestSizeUnit.GB) "e.g. 1.5" else "e.g. 256")
+                                    },
+                                    supportingText = {
+                                        val sizeError = state.sizeValidationError
+                                        val msg = when {
+                                            sizeError != null -> sizeError
+                                            exceedsDriveSpace -> "Exceeds free space — will auto-scale to preserve 64 MB free"
+                                            else -> "Range: 16 MB – 16 GB (temp file is auto-deleted after test)"
+                                        }
+                                        Text(msg)
+                                    },
+                                    keyboardOptions = KeyboardOptions(
+                                        keyboardType = if (state.sizeUnit == SpeedTestSizeUnit.GB) {
+                                            KeyboardType.Decimal
+                                        } else {
+                                            KeyboardType.Number
+                                        },
+                                    ),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("speed_custom_size_input"),
+                                )
+
+                                Row(
+                                    modifier = Modifier.padding(top = 6.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    SpeedTestSizeUnit.entries.forEach { unit ->
+                                        FilterChip(
+                                            selected = state.sizeUnit == unit,
+                                            enabled = !state.isRunning,
+                                            onClick = { onSelectSizeUnit(unit) },
+                                            label = { Text(unit.label, fontWeight = FontWeight.SemiBold) },
+                                            modifier = Modifier.testTag("speed_unit_${unit.label.lowercase()}"),
+                                        )
+                                    }
+                                }
+                            }
+
+                            // Quick size presets
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 SpeedTestSizePreset.entries.forEach { preset ->
-                                    val selected = state.preset == preset
+                                    val selected = state.matchingPreset == preset
                                     FilterChip(
                                         selected = selected,
                                         enabled = !state.isRunning,
                                         onClick = { onSelectPreset(preset) },
                                         label = {
                                             Text(
-                                                text = "${preset.label} · ${preset.subtitle}",
+                                                text = preset.label,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis,
                                             )

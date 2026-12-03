@@ -1117,6 +1117,8 @@ fun FolioApp(
                     state = speedTestState,
                     onSelectDrive = speedTestViewModel::selectDrive,
                     onSelectPreset = speedTestViewModel::selectPreset,
+                    onUpdateSizeInput = speedTestViewModel::updateSizeInput,
+                    onSelectSizeUnit = speedTestViewModel::selectSizeUnit,
                     onToggleRandom4k = speedTestViewModel::setIncludeRandom4k,
                     onToggleFlushCache = speedTestViewModel::setFlushWriteCache,
                     onStartSingleTest = { drive ->
