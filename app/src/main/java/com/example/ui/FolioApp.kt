@@ -78,8 +78,10 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -96,6 +98,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -149,6 +152,9 @@ import com.example.ui.screens.StorageAndTrashTab
 import com.example.ui.screens.StorageCleanerScreen
 import com.example.ui.screens.StorageSpeedTestScreen
 import com.example.ui.screens.UsbPartitionManagerScreen
+import com.example.ui.theme.folioIconTint
+import com.example.ui.theme.folioThemeBackdrop
+import com.example.ui.theme.isFolioDarkTheme
 import com.example.ui.viewer.FileViewerScreen
 import com.example.usb.UsbBlockDevice
 import com.example.usb.UsbHardwareDeviceInfo
@@ -156,6 +162,9 @@ import com.example.viewmodel.FileManagerViewModel
 import com.example.viewmodel.GoogleDriveViewModel
 import com.example.viewmodel.NetworkViewModel
 import com.example.viewmodel.StorageSpeedTestViewModel
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 private data class NavDestination(
     val tab: AppTab,
@@ -422,6 +431,24 @@ fun FolioApp(
         },
     )
 
+    val exportSettingsLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json"),
+        onResult = { uri ->
+            if (uri != null) {
+                viewModel.exportSettingsToUri(uri)
+            }
+        },
+    )
+
+    val importSettingsLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+        onResult = { uri ->
+            if (uri != null) {
+                viewModel.importSettingsFromUri(uri)
+            }
+        },
+    )
+
     fun installApk(item: FileItem) {
         if (item.isDirectory || !item.file.exists()) return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !context.packageManager.canRequestPackageInstalls()) {
@@ -521,8 +548,35 @@ fun FolioApp(
         )
     }
 
+    val isDarkTheme = isFolioDarkTheme(state.themeConfig.themeMode)
+    val customIconTint = folioIconTint(MaterialTheme.colorScheme.primary)
+    val navRailItemColors = if (state.themeConfig.useCustomIconColor) {
+        NavigationRailItemDefaults.colors(
+            selectedIconColor = customIconTint,
+            unselectedIconColor = customIconTint.copy(alpha = 0.65f),
+        )
+    } else {
+        NavigationRailItemDefaults.colors()
+    }
+    val navBarItemColors = if (state.themeConfig.useCustomIconColor) {
+        NavigationBarItemDefaults.colors(
+            selectedIconColor = customIconTint,
+            unselectedIconColor = customIconTint.copy(alpha = 0.65f),
+        )
+    } else {
+        NavigationBarItemDefaults.colors()
+    }
+
     CompositionLocalProvider(LocalDragDropController provides dragController) {
-        Box(modifier = Modifier.fillMaxSize()) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .folioThemeBackdrop(
+                    themeConfig = state.themeConfig,
+                    colorScheme = MaterialTheme.colorScheme,
+                    darkTheme = isDarkTheme,
+                ),
+        ) {
             BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                 val useNavRail = maxWidth >= 720.dp
                 LaunchedEffect(useNavRail) {
@@ -540,6 +594,7 @@ fun FolioApp(
                                 NavigationRailItem(
                                     selected = selected,
                                     onClick = { viewModel.selectTab(dest.tab) },
+                                    colors = navRailItemColors,
                                     icon = {
                                         if (dest.tab == AppTab.RECYCLE_BIN && state.trashEntries.isNotEmpty()) {
                                             BadgedBox(
@@ -575,7 +630,7 @@ fun FolioApp(
 
                     Scaffold(
                         modifier = Modifier.weight(1f),
-                        containerColor = MaterialTheme.colorScheme.background,
+                        containerColor = Color.Transparent,
                         contentWindowInsets = WindowInsets.safeDrawing,
                         topBar = {
                             if (state.isMultiSelectMode) {
@@ -668,7 +723,17 @@ fun FolioApp(
                             } else {
                                 TopAppBar(
                                     colors = TopAppBarDefaults.topAppBarColors(
-                                        containerColor = MaterialTheme.colorScheme.background,
+                                        containerColor = Color.Transparent,
+                                        navigationIconContentColor = if (state.themeConfig.useCustomIconColor) {
+                                            customIconTint
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurface
+                                        },
+                                        actionIconContentColor = if (state.themeConfig.useCustomIconColor) {
+                                            customIconTint
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
                                     ),
                                     navigationIcon = {
                                         if (state.currentTab == AppTab.FILES && state.canNavigateUp) {
@@ -696,7 +761,7 @@ fun FolioApp(
                                             AppTab.RECYCLE_BIN -> stringResource(R.string.nav_recycle_bin)
                                             AppTab.STORAGE -> stringResource(R.string.nav_storage)
                                             AppTab.SETTINGS -> when (settingsSubmenu) {
-                                                SettingsSubmenu.THEME -> "Theme & Appearance"
+                                                SettingsSubmenu.THEME -> "Theme Studio"
                                                 SettingsSubmenu.FILES_TAB -> "Files Tab Customization"
                                                 SettingsSubmenu.NONE -> stringResource(R.string.nav_settings)
                                             }
@@ -905,6 +970,7 @@ fun FolioApp(
                                                 NavigationBarItem(
                                                     selected = selected,
                                                     onClick = { viewModel.selectTab(dest.tab) },
+                                                    colors = navBarItemColors,
                                                     icon = {
                                                         if (dest.tab == AppTab.RECYCLE_BIN && state.trashEntries.isNotEmpty()) {
                                                             BadgedBox(
@@ -1015,6 +1081,8 @@ fun FolioApp(
                                 filesTabConfig = state.filesTabConfig,
                                 viewMode = state.viewMode,
                                 sortOption = state.sortOption,
+                                settingsLastSavedAt = state.settingsLastSavedAt,
+                                hasSavedSettingsSnapshot = state.hasSavedSettingsSnapshot,
                                 activeSubmenu = settingsSubmenu,
                                 onSelectSubmenu = { settingsSubmenu = it },
                                 dragAndDropEnabled = state.dragAndDropEnabled,
@@ -1032,6 +1100,17 @@ fun FolioApp(
                                 onResetTheme = viewModel::resetThemeConfig,
                                 onUpdateFilesTab = viewModel::updateFilesTabConfig,
                                 onResetFilesTab = viewModel::resetFilesTabConfig,
+                                onSaveAllSettings = viewModel::saveAllSettings,
+                                onRestoreSavedSettings = viewModel::restoreSavedSettingsSnapshot,
+                                onExportSettings = {
+                                    val stamp = SimpleDateFormat("yyyyMMdd-HHmm", Locale.US).format(Date())
+                                    runCatching { exportSettingsLauncher.launch("folio-settings-$stamp.json") }
+                                        .onFailure { viewModel.notifyFeedback("Unable to open file picker") }
+                                },
+                                onImportSettings = {
+                                    runCatching { importSettingsLauncher.launch(arrayOf("application/json", "*/*")) }
+                                        .onFailure { viewModel.notifyFeedback("Unable to open file picker") }
+                                },
                                 onSetViewMode = viewModel::setViewMode,
                                 onSetSortOption = viewModel::setSortOption,
                                 onToggleDragAndDrop = viewModel::setDragAndDropEnabled,

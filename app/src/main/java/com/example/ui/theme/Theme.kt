@@ -15,6 +15,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
@@ -27,9 +31,143 @@ import com.example.model.SurfaceStyle
 import com.example.model.ThemeConfig
 import com.example.model.ThemeMode
 import com.example.model.ThemePreset
+import com.example.model.ThemeStyle
 import android.graphics.Color as AndroidColor
 
 val LocalThemeConfig = staticCompositionLocalOf { ThemeConfig() }
+
+/**
+ * Resolves the active icon color: returns the user's custom picked icon color when enabled
+ * in Theme Studio, or [defaultTint] when set to Auto.
+ */
+@Composable
+fun folioIconTint(defaultTint: Color = MaterialTheme.colorScheme.primary): Color {
+    val cfg = LocalThemeConfig.current
+    return if (cfg.useCustomIconColor) Color(cfg.customIconArgb) else defaultTint
+}
+
+/**
+ * Renders a layered atmospheric mesh backdrop behind the main scaffold for translucent and
+ * expressive styles (Glass, Aurora, Cyber Neon, Soft Pastel, Warm Sunset).
+ */
+fun Modifier.folioThemeBackdrop(
+    themeConfig: ThemeConfig,
+    colorScheme: ColorScheme,
+    darkTheme: Boolean,
+): Modifier = drawBehind {
+    drawRect(color = colorScheme.background)
+
+    val primary = colorScheme.primary
+    val secondary = colorScheme.secondary
+    val tertiary = colorScheme.tertiary
+
+    when (themeConfig.themeStyle) {
+        ThemeStyle.GLASS -> {
+            val topAlpha = if (darkTheme) 0.28f else 0.22f
+            val midAlpha = if (darkTheme) 0.22f else 0.18f
+            val botAlpha = if (darkTheme) 0.24f else 0.16f
+            drawRect(
+                brush = Brush.linearGradient(
+                    colors = listOf(
+                        primary.copy(alpha = topAlpha * 0.65f),
+                        colorScheme.background,
+                        secondary.copy(alpha = botAlpha * 0.65f),
+                    ),
+                    start = Offset.Zero,
+                    end = Offset(size.width, size.height),
+                ),
+            )
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(primary.copy(alpha = topAlpha), Color.Transparent),
+                    center = Offset(size.width * 0.14f, size.height * 0.10f),
+                    radius = size.maxDimension * 0.58f,
+                ),
+                center = Offset(size.width * 0.14f, size.height * 0.10f),
+                radius = size.maxDimension * 0.58f,
+            )
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(secondary.copy(alpha = midAlpha), Color.Transparent),
+                    center = Offset(size.width * 0.88f, size.height * 0.34f),
+                    radius = size.maxDimension * 0.54f,
+                ),
+                center = Offset(size.width * 0.88f, size.height * 0.34f),
+                radius = size.maxDimension * 0.54f,
+            )
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(tertiary.copy(alpha = botAlpha), Color.Transparent),
+                    center = Offset(size.width * 0.35f, size.height * 0.88f),
+                    radius = size.maxDimension * 0.56f,
+                ),
+                center = Offset(size.width * 0.35f, size.height * 0.88f),
+                radius = size.maxDimension * 0.56f,
+            )
+        }
+
+        ThemeStyle.AURORA -> {
+            val alpha = if (darkTheme) 0.26f else 0.19f
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(primary.copy(alpha = alpha), Color.Transparent),
+                    center = Offset(size.width * 0.80f, size.height * 0.08f),
+                    radius = size.maxDimension * 0.62f,
+                ),
+                center = Offset(size.width * 0.80f, size.height * 0.08f),
+                radius = size.maxDimension * 0.62f,
+            )
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(tertiary.copy(alpha = alpha * 0.9f), Color.Transparent),
+                    center = Offset(size.width * 0.12f, size.height * 0.62f),
+                    radius = size.maxDimension * 0.56f,
+                ),
+                center = Offset(size.width * 0.12f, size.height * 0.62f),
+                radius = size.maxDimension * 0.56f,
+            )
+        }
+
+        ThemeStyle.NEON -> {
+            val alpha = if (darkTheme) 0.20f else 0.10f
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(primary.copy(alpha = alpha), Color.Transparent),
+                    center = Offset(size.width * 0.12f, size.height * 0.12f),
+                    radius = size.maxDimension * 0.52f,
+                ),
+                center = Offset(size.width * 0.12f, size.height * 0.12f),
+                radius = size.maxDimension * 0.52f,
+            )
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(secondary.copy(alpha = alpha * 0.85f), Color.Transparent),
+                    center = Offset(size.width * 0.90f, size.height * 0.82f),
+                    radius = size.maxDimension * 0.52f,
+                ),
+                center = Offset(size.width * 0.90f, size.height * 0.82f),
+                radius = size.maxDimension * 0.52f,
+            )
+        }
+
+        ThemeStyle.PASTEL, ThemeStyle.SUNSET -> {
+            val alpha = if (darkTheme) 0.12f else 0.14f
+            drawRect(
+                brush = Brush.linearGradient(
+                    colors = listOf(
+                        primary.copy(alpha = alpha * 0.55f),
+                        Color.Transparent,
+                        secondary.copy(alpha = alpha * 0.55f),
+                    ),
+                    start = Offset(0f, 0f),
+                    end = Offset(size.width, size.height),
+                ),
+            )
+        }
+
+        ThemeStyle.MATERIAL, ThemeStyle.NORDIC, ThemeStyle.OBSIDIAN -> Unit
+    }
+}
 
 private val FolioDarkColorScheme = darkColorScheme(
     primary = DarkCobaltPrimary,
@@ -135,13 +273,12 @@ private fun buildScaledTypography(scale: Float): Typography {
     )
 }
 
-private fun contrastingInk(bg: Color): Color =
+internal fun contrastingInk(bg: Color): Color =
     if (bg.luminance() > 0.42f) Color(0xFF10131A) else Color(0xFFFFFFFF)
 
 private fun shiftLightness(color: Color, targetLightness: Float, satMultiplier: Float = 1f): Color {
     val hsl = FloatArray(3)
     AndroidColor.colorToHSV(color.toArgb(), hsl)
-    // Convert via RGB->HSL approximation using lerp for perceptual smoothness
     val clamped = targetLightness.coerceIn(0.05f, 0.96f)
     val base = Color(
         AndroidColor.HSVToColor(
@@ -159,6 +296,73 @@ private fun shiftLightness(color: Color, targetLightness: Float, satMultiplier: 
     }
 }
 
+private fun applyTextAndStyleOverrides(
+    scheme: ColorScheme,
+    config: ThemeConfig,
+    darkTheme: Boolean,
+): ColorScheme {
+    var result = scheme
+
+    // Apply Glass / Aurora translucent frosted surface treatment & luminous borders
+    if (config.themeStyle == ThemeStyle.GLASS) {
+        result = if (darkTheme) {
+            result.copy(
+                surface = result.surface.copy(alpha = 0.66f),
+                surfaceContainerLowest = result.surfaceContainerLowest.copy(alpha = 0.58f),
+                surfaceContainerLow = result.surfaceContainerLow.copy(alpha = 0.60f),
+                surfaceContainer = result.surfaceContainer.copy(alpha = 0.68f),
+                surfaceContainerHigh = result.surfaceContainerHigh.copy(alpha = 0.78f),
+                outline = Color.White.copy(alpha = 0.30f),
+                outlineVariant = Color.White.copy(alpha = 0.18f),
+            )
+        } else {
+            result.copy(
+                surface = Color.White.copy(alpha = 0.72f),
+                surfaceContainerLowest = Color.White.copy(alpha = 0.62f),
+                surfaceContainerLow = Color.White.copy(alpha = 0.60f),
+                surfaceContainer = Color.White.copy(alpha = 0.68f),
+                surfaceContainerHigh = Color.White.copy(alpha = 0.82f),
+                outline = Color.White.copy(alpha = 0.78f),
+                outlineVariant = lerp(result.primary, Color.White, 0.68f).copy(alpha = 0.65f),
+            )
+        }
+    } else if (config.themeStyle == ThemeStyle.AURORA) {
+        result = if (darkTheme) {
+            result.copy(
+                surface = result.surface.copy(alpha = 0.80f),
+                surfaceContainerLow = result.surfaceContainerLow.copy(alpha = 0.74f),
+                surfaceContainer = result.surfaceContainer.copy(alpha = 0.82f),
+                outlineVariant = lerp(result.outlineVariant, result.primary, 0.25f),
+            )
+        } else {
+            result.copy(
+                surface = result.surface.copy(alpha = 0.86f),
+                surfaceContainerLow = result.surfaceContainerLow.copy(alpha = 0.80f),
+                outlineVariant = lerp(result.outlineVariant, result.primary, 0.22f),
+            )
+        }
+    } else if (config.themeStyle == ThemeStyle.NEON && darkTheme) {
+        result = result.copy(
+            outline = lerp(result.outline, result.primary, 0.45f),
+            outlineVariant = lerp(result.outlineVariant, result.primary, 0.32f),
+        )
+    }
+
+    // Apply user's custom picked text color across primary & secondary text roles
+    if (config.useCustomTextColor) {
+        val customText = Color(config.customTextArgb)
+        val secondaryText = customText.copy(alpha = 0.72f)
+        result = result.copy(
+            onBackground = customText,
+            onSurface = customText,
+            onSurfaceVariant = secondaryText,
+            inverseOnSurface = customText,
+        )
+    }
+
+    return result
+}
+
 private fun buildCustomColorScheme(
     config: ThemeConfig,
     darkTheme: Boolean,
@@ -168,62 +372,80 @@ private fun buildCustomColorScheme(
     val seedTertiary = Color(config.activeTertiaryArgb)
 
     val useClassicCobalt = config.preset == ThemePreset.COBALT &&
+        config.themeStyle == ThemeStyle.MATERIAL &&
         config.surfaceStyle == SurfaceStyle.WARM_PAPER &&
         !config.amoledPureBlack
 
     if (useClassicCobalt) {
-        return if (darkTheme) FolioDarkColorScheme else FolioLightColorScheme
+        val base = if (darkTheme) FolioDarkColorScheme else FolioLightColorScheme
+        return applyTextAndStyleOverrides(base, config, darkTheme)
     }
 
-    if (darkTheme) {
-        val primary = shiftLightness(seedPrimary, 0.72f, 0.78f)
+    val baseScheme = if (darkTheme) {
+        val primaryLightness = when (config.themeStyle) {
+            ThemeStyle.NEON -> 0.76f
+            ThemeStyle.OBSIDIAN -> 0.74f
+            else -> 0.72f
+        }
+        val primary = shiftLightness(seedPrimary, primaryLightness, if (config.themeStyle == ThemeStyle.NEON) 0.92f else 0.80f)
         val onPrimary = contrastingInk(primary)
-        val primaryContainer = shiftLightness(seedPrimary, 0.24f, 0.9f)
+        val primaryContainer = shiftLightness(seedPrimary, 0.24f, 0.90f)
         val onPrimaryContainer = lerp(primary, Color.White, 0.72f)
 
-        val secondary = shiftLightness(seedSecondary, 0.74f, 0.8f)
+        val secondary = shiftLightness(seedSecondary, 0.74f, 0.82f)
         val onSecondary = contrastingInk(secondary)
         val secondaryContainer = shiftLightness(seedSecondary, 0.23f, 0.85f)
         val onSecondaryContainer = lerp(secondary, Color.White, 0.72f)
 
-        val tertiary = shiftLightness(seedTertiary, 0.72f, 0.8f)
+        val tertiary = shiftLightness(seedTertiary, 0.72f, 0.82f)
         val onTertiary = contrastingInk(tertiary)
         val tertiaryContainer = shiftLightness(seedTertiary, 0.22f, 0.85f)
         val onTertiaryContainer = lerp(tertiary, Color.White, 0.72f)
 
         val (bg, surf, surfLow, surfCont, surfHigh, surfHighest, outline, outlineVar, onSurfVar) = when {
-            config.amoledPureBlack -> SurfaceTokens(
+            config.amoledPureBlack || config.themeStyle == ThemeStyle.OBSIDIAN -> SurfaceTokens(
                 bg = Color(0xFF000000),
-                surf = Color(0xFF0B0D12),
-                surfLow = Color(0xFF0F1218),
-                surfCont = Color(0xFF151922),
-                surfHigh = Color(0xFF1C222E),
-                surfHighest = Color(0xFF262E3E),
-                outline = Color(0xFF354055),
-                outlineVar = Color(0xFF202736),
-                onSurfVar = Color(0xFFA0AABF),
+                surf = Color(0xFF0C0E13),
+                surfLow = Color(0xFF10131A),
+                surfCont = Color(0xFF161A24),
+                surfHigh = Color(0xFF1E2432),
+                surfHighest = Color(0xFF283042),
+                outline = Color(0xFF39445C),
+                outlineVar = Color(0xFF232A3A),
+                onSurfVar = Color(0xFFA2ACC2),
             )
-            config.surfaceStyle == SurfaceStyle.CRISP_NEUTRAL -> SurfaceTokens(
-                bg = Color(0xFF101114),
-                surf = Color(0xFF17181C),
-                surfLow = Color(0xFF1B1C21),
-                surfCont = Color(0xFF212329),
-                surfHigh = Color(0xFF292B32),
-                surfHighest = Color(0xFF333640),
-                outline = Color(0xFF474B57),
-                outlineVar = Color(0xFF2D303A),
-                onSurfVar = Color(0xFFA8ADB8),
+            config.themeStyle == ThemeStyle.NEON -> SurfaceTokens(
+                bg = Color(0xFF070917),
+                surf = Color(0xFF10142A),
+                surfLow = Color(0xFF131833),
+                surfCont = Color(0xFF192042),
+                surfHigh = Color(0xFF222B56),
+                surfHighest = Color(0xFF2C376B),
+                outline = lerp(Color(0xFF3B487E), seedPrimary, 0.35f),
+                outlineVar = lerp(Color(0xFF242D54), seedPrimary, 0.24f),
+                onSurfVar = Color(0xFFAEBCE0),
             )
-            config.surfaceStyle == SurfaceStyle.TINTED -> SurfaceTokens(
-                bg = lerp(Color(0xFF0C1017), seedPrimary, 0.10f),
-                surf = lerp(Color(0xFF141923), seedPrimary, 0.12f),
-                surfLow = lerp(Color(0xFF171D28), seedPrimary, 0.13f),
-                surfCont = lerp(Color(0xFF1D2432), seedPrimary, 0.15f),
-                surfHigh = lerp(Color(0xFF252E3F), seedPrimary, 0.17f),
-                surfHighest = lerp(Color(0xFF2E384D), seedPrimary, 0.19f),
-                outline = lerp(Color(0xFF3B475E), seedPrimary, 0.25f),
-                outlineVar = lerp(Color(0xFF283245), seedPrimary, 0.20f),
-                onSurfVar = lerp(Color(0xFF9BA5B8), primary, 0.18f),
+            config.surfaceStyle == SurfaceStyle.CRISP_NEUTRAL || config.themeStyle == ThemeStyle.NORDIC -> SurfaceTokens(
+                bg = Color(0xFF0F131A),
+                surf = Color(0xFF161B24),
+                surfLow = Color(0xFF1A202B),
+                surfCont = Color(0xFF212836),
+                surfHigh = Color(0xFF293242),
+                surfHighest = Color(0xFF343F52),
+                outline = Color(0xFF47556B),
+                outlineVar = Color(0xFF2D3647),
+                onSurfVar = Color(0xFFA8B3C5),
+            )
+            config.surfaceStyle == SurfaceStyle.TINTED || config.themeStyle == ThemeStyle.GLASS || config.themeStyle == ThemeStyle.AURORA -> SurfaceTokens(
+                bg = lerp(Color(0xFF0B1019), seedPrimary, 0.11f),
+                surf = lerp(Color(0xFF141A26), seedPrimary, 0.13f),
+                surfLow = lerp(Color(0xFF171E2C), seedPrimary, 0.14f),
+                surfCont = lerp(Color(0xFF1E2637), seedPrimary, 0.16f),
+                surfHigh = lerp(Color(0xFF263045), seedPrimary, 0.18f),
+                surfHighest = lerp(Color(0xFF303C54), seedPrimary, 0.20f),
+                outline = lerp(Color(0xFF3E4B66), seedPrimary, 0.25f),
+                outlineVar = lerp(Color(0xFF293348), seedPrimary, 0.20f),
+                onSurfVar = lerp(Color(0xFF9EA8BC), primary, 0.18f),
             )
             config.surfaceStyle == SurfaceStyle.HIGH_CONTRAST -> SurfaceTokens(
                 bg = Color(0xFF07090D),
@@ -249,7 +471,7 @@ private fun buildCustomColorScheme(
             )
         }
 
-        return darkColorScheme(
+        darkColorScheme(
             primary = primary,
             onPrimary = onPrimary,
             primaryContainer = primaryContainer,
@@ -299,30 +521,52 @@ private fun buildCustomColorScheme(
         val tertiaryContainer = lerp(seedTertiary, Color.White, 0.84f)
         val onTertiaryContainer = lerp(seedTertiary, Color.Black, 0.58f)
 
-        val (bg, surf, surfLow, surfCont, surfHigh, surfHighest, outline, outlineVar, onSurfVar) = when (config.surfaceStyle) {
-            SurfaceStyle.CRISP_NEUTRAL -> SurfaceTokens(
-                bg = Color(0xFFF7F8FA),
+        val (bg, surf, surfLow, surfCont, surfHigh, surfHighest, outline, outlineVar, onSurfVar) = when {
+            config.themeStyle == ThemeStyle.PASTEL -> SurfaceTokens(
+                bg = lerp(Color(0xFFFDF8FC), seedPrimary, 0.045f),
                 surf = Color(0xFFFFFFFF),
-                surfLow = Color(0xFFF3F4F7),
-                surfCont = Color(0xFFECEEF2),
-                surfHigh = Color(0xFFE3E6EC),
-                surfHighest = Color(0xFFD8DCE5),
-                outline = Color(0xFFC5CBD6),
-                outlineVar = Color(0xFFE0E4EC),
-                onSurfVar = Color(0xFF525A69),
+                surfLow = lerp(Color(0xFFFAF5FA), seedPrimary, 0.04f),
+                surfCont = lerp(Color(0xFFF3ECF6), seedPrimary, 0.07f),
+                surfHigh = lerp(Color(0xFFEBE2F0), seedPrimary, 0.10f),
+                surfHighest = lerp(Color(0xFFE0D5E8), seedPrimary, 0.13f),
+                outline = lerp(Color(0xFFD2C4DB), seedPrimary, 0.18f),
+                outlineVar = lerp(Color(0xFFE6DCEB), seedPrimary, 0.12f),
+                onSurfVar = Color(0xFF5D536B),
             )
-            SurfaceStyle.TINTED -> SurfaceTokens(
-                bg = lerp(Color(0xFFF8F9FC), seedPrimary, 0.055f),
+            config.themeStyle == ThemeStyle.SUNSET -> SurfaceTokens(
+                bg = Color(0xFFFFF8F3),
+                surf = Color(0xFFFFFFFF),
+                surfLow = Color(0xFFFFF3EA),
+                surfCont = Color(0xFFFCE9DC),
+                surfHigh = Color(0xFFF7DCCB),
+                surfHighest = Color(0xFFEECAB5),
+                outline = Color(0xFFDAB6A1),
+                outlineVar = Color(0xFFF0D8C8),
+                onSurfVar = Color(0xFF6B5347),
+            )
+            config.surfaceStyle == SurfaceStyle.CRISP_NEUTRAL || config.themeStyle == ThemeStyle.NORDIC -> SurfaceTokens(
+                bg = Color(0xFFF4F7FA),
+                surf = Color(0xFFFFFFFF),
+                surfLow = Color(0xFFEEF2F6),
+                surfCont = Color(0xFFE5EBF2),
+                surfHigh = Color(0xFFDCE3EC),
+                surfHighest = Color(0xFFCFD8E4),
+                outline = Color(0xFFB8C4D4),
+                outlineVar = Color(0xFFD9E1EB),
+                onSurfVar = Color(0xFF4D5B6E),
+            )
+            config.surfaceStyle == SurfaceStyle.TINTED || config.themeStyle == ThemeStyle.GLASS || config.themeStyle == ThemeStyle.AURORA -> SurfaceTokens(
+                bg = lerp(Color(0xFFF6F8FC), seedPrimary, 0.06f),
                 surf = lerp(Color(0xFFFFFFFF), seedPrimary, 0.015f),
-                surfLow = lerp(Color(0xFFF5F6FA), seedPrimary, 0.05f),
-                surfCont = lerp(Color(0xFFEDF0F7), seedPrimary, 0.09f),
-                surfHigh = lerp(Color(0xFFE4E8F2), seedPrimary, 0.13f),
-                surfHighest = lerp(Color(0xFFDCE1EE), seedPrimary, 0.16f),
-                outline = lerp(Color(0xFFC7CEDD), seedPrimary, 0.20f),
-                outlineVar = lerp(Color(0xFFDEE3EE), seedPrimary, 0.14f),
-                onSurfVar = lerp(Color(0xFF4F5768), seedPrimary, 0.18f),
+                surfLow = lerp(Color(0xFFF3F5FA), seedPrimary, 0.05f),
+                surfCont = lerp(Color(0xFFEBEEF7), seedPrimary, 0.09f),
+                surfHigh = lerp(Color(0xFFE2E7F2), seedPrimary, 0.13f),
+                surfHighest = lerp(Color(0xFFD9DFEE), seedPrimary, 0.16f),
+                outline = lerp(Color(0xFFC5CDDD), seedPrimary, 0.20f),
+                outlineVar = lerp(Color(0xFFDCE2EE), seedPrimary, 0.14f),
+                onSurfVar = lerp(Color(0xFF4D5566), seedPrimary, 0.18f),
             )
-            SurfaceStyle.HIGH_CONTRAST -> SurfaceTokens(
+            config.surfaceStyle == SurfaceStyle.HIGH_CONTRAST -> SurfaceTokens(
                 bg = Color(0xFFFFFFFF),
                 surf = Color(0xFFFFFFFF),
                 surfLow = Color(0xFFF4F5F8),
@@ -333,7 +577,7 @@ private fun buildCustomColorScheme(
                 outlineVar = Color(0xFF9AA2B2),
                 onSurfVar = Color(0xFF2D3340),
             )
-            SurfaceStyle.WARM_PAPER -> SurfaceTokens(
+            else -> SurfaceTokens(
                 bg = AlabasterBackground,
                 surf = PaperSurface,
                 surfLow = PaperSurfaceLow,
@@ -346,7 +590,7 @@ private fun buildCustomColorScheme(
             )
         }
 
-        return lightColorScheme(
+        lightColorScheme(
             primary = primary,
             onPrimary = onPrimary,
             primaryContainer = primaryContainer,
@@ -381,6 +625,8 @@ private fun buildCustomColorScheme(
             inversePrimary = primary,
         )
     }
+
+    return applyTextAndStyleOverrides(baseScheme, config, darkTheme)
 }
 
 private data class SurfaceTokens(
@@ -419,7 +665,7 @@ fun FolioTheme(
                     inverseOnSurface = base.onSurface,
                     inversePrimary = base.primary,
                 )
-                if (darkTheme && themeConfig.amoledPureBlack) {
+                val amoledAdjusted = if (darkTheme && themeConfig.amoledPureBlack) {
                     harmonized.copy(
                         background = Color(0xFF000000),
                         surface = Color(0xFF0B0D12),
@@ -430,6 +676,7 @@ fun FolioTheme(
                 } else {
                     harmonized
                 }
+                applyTextAndStyleOverrides(amoledAdjusted, themeConfig, darkTheme)
             }
             else -> buildCustomColorScheme(themeConfig, darkTheme)
         }

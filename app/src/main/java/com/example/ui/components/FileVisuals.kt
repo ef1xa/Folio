@@ -45,6 +45,7 @@ import com.example.ui.theme.ImageViolet
 import com.example.ui.theme.PdfCrimson
 import com.example.ui.theme.PowerPointOrange
 import com.example.ui.theme.VideoIndigo
+import com.example.ui.theme.LocalThemeConfig
 import com.example.ui.theme.WordBlue
 
 fun fileTypeIcon(type: FileType): ImageVector = when (type) {
@@ -91,12 +92,17 @@ fun FileThumbnailBadge(
     showThumbnail: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
-    val accent = fileTypeAccent(item.type)
+    val themeConfig = LocalThemeConfig.current
+    val accent = if (themeConfig.useCustomIconColor) {
+        Color(themeConfig.customIconArgb)
+    } else {
+        fileTypeAccent(item.type)
+    }
     Box(
         modifier = modifier
             .size(size)
             .clip(RoundedCornerShape(cornerRadius))
-            .background(accent.copy(alpha = 0.13f)),
+            .background(accent.copy(alpha = 0.14f)),
         contentAlignment = Alignment.Center,
     ) {
         if (showThumbnail && item.type == FileType.IMAGE && item.file.exists()) {

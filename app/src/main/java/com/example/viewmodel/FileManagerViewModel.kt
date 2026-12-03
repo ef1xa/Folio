@@ -13,6 +13,7 @@ import com.example.data.AppLogger
 import com.example.data.ArchiveManager
 import com.example.data.FileRepository
 import com.example.data.SafUsbRepository
+import com.example.data.SettingsBackupManager
 import com.example.data.StorageCleaner
 import com.example.data.StorageCleanerProgress
 import com.example.data.StorageCleanerReport
@@ -138,6 +139,8 @@ data class FileManagerUiState(
     val themeConfig: ThemeConfig = ThemeConfig(),
     val filesTabConfig: FilesTabConfig = FilesTabConfig(),
     val filesQuickFilter: FilesQuickFilter = FilesQuickFilter.ALL,
+    val settingsLastSavedAt: Long = 0L,
+    val hasSavedSettingsSnapshot: Boolean = false,
     val isLoading: Boolean = true,
     val feedback: SnackFeedback? = null,
     val activeNotification: FolioNotificationItem? = null,
@@ -157,6 +160,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     val safUsb = SafUsbRepository(application)
     val appLogger = AppLogger.getInstance(application)
     private val preferences = WorkspacePreferences(application)
+    private val settingsBackup = SettingsBackupManager(application)
 
     private var latestPrefs = UserPrefsState()
     private var hadAllFilesAccessBefore: Boolean = repository.hasAllFilesAccess()
@@ -182,6 +186,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                 activeDriveId = drives.firstOrNull()?.id ?: "internal_primary",
                 currentDirPath = root.absolutePath,
                 breadcrumbs = repository.buildBreadcrumbs(root, root, "Internal Storage"),
+                hasSavedSettingsSnapshot = settingsBackup.hasSavedSnapshot(),
             )
         }
     )
@@ -217,6 +222,8 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                         themeConfig = prefs.themeConfig,
                         filesTabConfig = prefs.filesTabConfig,
                         filesQuickFilter = if (prefs.filesTabConfig.showCategoryFilterBar) it.filesQuickFilter else FilesQuickFilter.ALL,
+                        settingsLastSavedAt = prefs.settingsLastSavedAt,
+                        hasSavedSettingsSnapshot = settingsBackup.hasSavedSnapshot(),
                     )
                 }
                 val needsFullReload = !hasInitializedOnce ||
@@ -284,6 +291,140 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         viewModelScope.launch { preferences.saveThemeConfig(defaults) }
         appLogger.log(AppLogCategory.APP, "Theme settings reset to defaults")
         showFeedback("Theme reset to defaults")
+    }
+
+    private fun buildCurrentPrefsSnapshot(): UserPrefsState {
+        val current = _uiState.value
+        return UserPrefsState(
+            recentPaths = latestPrefs.recentPaths,
+            viewMode = current.viewMode,
+            sortOption = current.sortOption,
+            showDragTip = current.showDragTip,
+            showQuickShelf = current.showQuickShelf,
+            quickShelfHeightDp = current.quickShelfHeightDp,
+            quickShelfSizeLocked = current.quickShelfSizeLocked,
+            recentTabsHeightDp = current.recentTabsHeightDp,
+            recentTabsSizeLocked = current.recentTabsSizeLocked,
+            dragAndDropEnabled = current.dragAndDropEnabled,
+            appLoggingEnabled = current.appLoggingEnabled,
+            recycleBinEnabled = current.recycleBinEnabled,
+            pinnedFoldersEnabled = current.pinnedFoldersEnabled,
+            pinnedFolderPaths = current.pinnedFolderPaths.toList(),
+            storageCleanerEnabled = current.storageCleanerEnabled,
+            fileInspectorEnabled = current.fileInspectorEnabled,
+            showHiddenFiles = current.showHiddenFiles,
+            showFolderSizes = current.showFolderSizes,
+            showFileTimestamps = current.showFileTimestamps,
+            themeConfig = current.themeConfig,
+            filesTabConfig = current.filesTabConfig,
+            settingsLastSavedAt = current.settingsLastSavedAt,
+        )
+    }
+
+    fun saveAllSettings() {
+        val now = System.currentTimeMillis()
+        val snapshot = buildCurrentPrefsSnapshot()
+        viewModelScope.launch {
+            preferences.saveAllSettings(snapshot, now)
+            val result = settingsBackup.saveLocalSnapshot(snapshot, now)
+            _uiState.update {
+                it.copy(
+                    settingsLastSavedAt = now,
+                    hasSavedSettingsSnapshot = settingsBackup.hasSavedSnapshot(),
+                )
+            }
+            if (result.isSuccess) {
+                appLogger.log(AppLogCategory.APP, "Saved all settings & local snapshot")
+                showFeedback("All settings saved")
+            } else {
+                appLogger.log(
+                    AppLogCategory.APP,
+                    "Settings saved to preferences; snapshot failed: ${result.exceptionOrNull()?.message}",
+                    AppLogLevel.WARN,
+                )
+                showFeedback("Settings saved")
+            }
+        }
+    }
+
+    fun restoreSavedSettingsSnapshot() {
+        viewModelScope.launch {
+            val loaded = settingsBackup.loadLocalSnapshot()
+            loaded.onSuccess { restored ->
+                applyImportedSettings(restored, sourceLabel = "saved snapshot")
+            }.onFailure { err ->
+                showFeedback(err.message ?: "No saved settings snapshot available")
+            }
+        }
+    }
+
+    fun exportSettingsToUri(uri: Uri) {
+        val now = System.currentTimeMillis()
+        val snapshot = buildCurrentPrefsSnapshot()
+        viewModelScope.launch {
+            preferences.saveAllSettings(snapshot, now)
+            settingsBackup.saveLocalSnapshot(snapshot, now)
+            val exported = settingsBackup.exportToUri(uri, snapshot, now)
+            _uiState.update {
+                it.copy(
+                    settingsLastSavedAt = now,
+                    hasSavedSettingsSnapshot = settingsBackup.hasSavedSnapshot(),
+                )
+            }
+            exported.onSuccess {
+                appLogger.log(AppLogCategory.APP, "Exported all settings to JSON file")
+                showFeedback("All settings exported to JSON")
+            }.onFailure { err ->
+                appLogger.log(AppLogCategory.APP, "Settings export failed: ${err.message}", AppLogLevel.ERROR)
+                showFeedback("Export failed: ${err.message ?: "Unknown error"}")
+            }
+        }
+    }
+
+    fun importSettingsFromUri(uri: Uri) {
+        viewModelScope.launch {
+            val imported = settingsBackup.importFromUri(uri)
+            imported.onSuccess { restored ->
+                applyImportedSettings(restored, sourceLabel = "backup file")
+            }.onFailure { err ->
+                appLogger.log(AppLogCategory.APP, "Settings import failed: ${err.message}", AppLogLevel.ERROR)
+                showFeedback("Import failed: invalid or unreadable settings file")
+            }
+        }
+    }
+
+    private suspend fun applyImportedSettings(restored: UserPrefsState, sourceLabel: String) {
+        val savedAt = restored.settingsLastSavedAt.takeIf { it > 0L } ?: System.currentTimeMillis()
+        preferences.saveAllSettings(restored, savedAt)
+        _uiState.update {
+            it.copy(
+                viewMode = restored.viewMode,
+                sortOption = restored.sortOption,
+                showDragTip = restored.showDragTip,
+                showQuickShelf = restored.showQuickShelf,
+                quickShelfHeightDp = restored.quickShelfHeightDp,
+                quickShelfSizeLocked = restored.quickShelfSizeLocked,
+                recentTabsHeightDp = restored.recentTabsHeightDp,
+                recentTabsSizeLocked = restored.recentTabsSizeLocked,
+                dragAndDropEnabled = restored.dragAndDropEnabled,
+                appLoggingEnabled = restored.appLoggingEnabled,
+                recycleBinEnabled = restored.recycleBinEnabled,
+                pinnedFoldersEnabled = restored.pinnedFoldersEnabled,
+                pinnedFolderPaths = restored.pinnedFolderPaths.toSet(),
+                storageCleanerEnabled = restored.storageCleanerEnabled,
+                fileInspectorEnabled = restored.fileInspectorEnabled,
+                showHiddenFiles = restored.showHiddenFiles,
+                showFolderSizes = restored.showFolderSizes,
+                showFileTimestamps = restored.showFileTimestamps,
+                themeConfig = restored.themeConfig,
+                filesTabConfig = restored.filesTabConfig,
+                settingsLastSavedAt = savedAt,
+                hasSavedSettingsSnapshot = settingsBackup.hasSavedSnapshot(),
+            )
+        }
+        appLogger.log(AppLogCategory.APP, "Restored all settings from $sourceLabel")
+        showFeedback("All settings restored from $sourceLabel")
+        refreshAll()
     }
 
     fun updateFilesTabConfig(transform: (FilesTabConfig) -> FilesTabConfig) {

@@ -26,18 +26,25 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.DashboardCustomize
+import androidx.compose.material.icons.rounded.FileDownload
+import androidx.compose.material.icons.rounded.FileUpload
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.ReceiptLong
+import androidx.compose.material.icons.rounded.Restore
+import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.TouchApp
+import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -52,6 +59,10 @@ import com.example.model.SortOption
 import com.example.model.ThemeConfig
 import com.example.model.ThemePreset
 import com.example.model.ViewMode
+import com.example.ui.theme.folioIconTint
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 enum class SettingsSubmenu {
     NONE,
@@ -65,6 +76,8 @@ fun SettingsTab(
     filesTabConfig: FilesTabConfig,
     viewMode: ViewMode,
     sortOption: SortOption,
+    settingsLastSavedAt: Long,
+    hasSavedSettingsSnapshot: Boolean,
     activeSubmenu: SettingsSubmenu,
     onSelectSubmenu: (SettingsSubmenu) -> Unit,
     dragAndDropEnabled: Boolean,
@@ -82,6 +95,10 @@ fun SettingsTab(
     onResetTheme: () -> Unit,
     onUpdateFilesTab: ((FilesTabConfig) -> FilesTabConfig) -> Unit,
     onResetFilesTab: () -> Unit,
+    onSaveAllSettings: () -> Unit,
+    onRestoreSavedSettings: () -> Unit,
+    onExportSettings: () -> Unit,
+    onImportSettings: () -> Unit,
     onSetViewMode: (ViewMode) -> Unit,
     onSetSortOption: (SortOption) -> Unit,
     onToggleDragAndDrop: (Boolean) -> Unit,
@@ -115,6 +132,7 @@ fun SettingsTab(
             SettingsSubmenu.THEME -> ThemeSettingsSubmenu(
                 themeConfig = themeConfig,
                 onUpdateTheme = onUpdateTheme,
+                onSaveAllSettings = onSaveAllSettings,
                 onResetTheme = onResetTheme,
                 onBack = { onSelectSubmenu(SettingsSubmenu.NONE) },
             )
@@ -145,8 +163,14 @@ fun SettingsTab(
                 themeConfig = themeConfig,
                 filesTabConfig = filesTabConfig,
                 viewMode = viewMode,
+                settingsLastSavedAt = settingsLastSavedAt,
+                hasSavedSettingsSnapshot = hasSavedSettingsSnapshot,
                 onOpenThemeSubmenu = { onSelectSubmenu(SettingsSubmenu.THEME) },
                 onOpenFilesTabSubmenu = { onSelectSubmenu(SettingsSubmenu.FILES_TAB) },
+                onSaveAllSettings = onSaveAllSettings,
+                onRestoreSavedSettings = onRestoreSavedSettings,
+                onExportSettings = onExportSettings,
+                onImportSettings = onImportSettings,
                 dragAndDropEnabled = dragAndDropEnabled,
                 showQuickShelf = showQuickShelf,
                 recycleBinEnabled = recycleBinEnabled,
@@ -171,8 +195,14 @@ private fun SettingsMainMenu(
     themeConfig: ThemeConfig,
     filesTabConfig: FilesTabConfig,
     viewMode: ViewMode,
+    settingsLastSavedAt: Long,
+    hasSavedSettingsSnapshot: Boolean,
     onOpenThemeSubmenu: () -> Unit,
     onOpenFilesTabSubmenu: () -> Unit,
+    onSaveAllSettings: () -> Unit,
+    onRestoreSavedSettings: () -> Unit,
+    onExportSettings: () -> Unit,
+    onImportSettings: () -> Unit,
     dragAndDropEnabled: Boolean,
     showQuickShelf: Boolean,
     recycleBinEnabled: Boolean,
@@ -196,18 +226,20 @@ private fun SettingsMainMenu(
         verticalArrangement = Arrangement.spacedBy(16.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        // 1. Theme & Appearance Submenu Entry
+        // 1. Theme Studio Entry
         item(key = "theme_submenu_entry") {
-            val paletteLabel = if (themeConfig.useDynamicColor) {
+            val styleLabel = if (themeConfig.useDynamicColor) {
                 "Material You"
             } else {
-                themeConfig.preset.label
+                themeConfig.themeStyle.label
             }
-            val modeLabel = buildString {
-                append(themeConfig.themeMode.label)
-                if (themeConfig.amoledPureBlack) append(" · AMOLED")
-            }
-            val summaryText = "$modeLabel · $paletteLabel · ${themeConfig.cornerStyle.label} · ${themeConfig.fontScale.label}"
+            val summaryText = buildList {
+                add(styleLabel)
+                add(themeConfig.themeMode.label)
+                if (themeConfig.amoledPureBlack) add("AMOLED")
+                if (themeConfig.useCustomIconColor) add("Custom icons")
+                if (themeConfig.useCustomTextColor) add("Custom text")
+            }.joinToString(" · ")
 
             val orbPrimary = if (themeConfig.useDynamicColor) {
                 MaterialTheme.colorScheme.primary
@@ -260,7 +292,7 @@ private fun SettingsMainMenu(
                         Icon(
                             imageVector = Icons.Rounded.Palette,
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
+                            tint = folioIconTint(MaterialTheme.colorScheme.primary),
                             modifier = Modifier.size(22.dp),
                         )
                     }
@@ -270,7 +302,7 @@ private fun SettingsMainMenu(
                         verticalArrangement = Arrangement.spacedBy(3.dp),
                     ) {
                         Text(
-                            text = "Theme & Appearance",
+                            text = "Theme Studio",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.SemiBold,
                         )
@@ -292,7 +324,7 @@ private fun SettingsMainMenu(
 
                     Icon(
                         imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                        contentDescription = "Open Theme & Appearance",
+                        contentDescription = "Open Theme Studio",
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
@@ -339,7 +371,7 @@ private fun SettingsMainMenu(
                         Icon(
                             imageVector = Icons.Rounded.DashboardCustomize,
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                            tint = folioIconTint(MaterialTheme.colorScheme.onSecondaryContainer),
                             modifier = Modifier.size(22.dp),
                         )
                     }
@@ -371,7 +403,79 @@ private fun SettingsMainMenu(
             }
         }
 
-        // 3. Gestures & Navigation
+        // 3. Save All Settings, Snapshot & JSON Backup/Restore
+        item(key = "save_all_settings_card") {
+            val savedSubtitle = remember(settingsLastSavedAt) {
+                if (settingsLastSavedAt > 0L) {
+                    val fmt = SimpleDateFormat("MMM d, yyyy · h:mm a", Locale.getDefault())
+                    "Last saved ${fmt.format(Date(settingsLastSavedAt))}"
+                } else {
+                    "Save a complete snapshot of your theme, layout & preferences"
+                }
+            }
+            SettingsSectionCard(
+                icon = Icons.Rounded.Save,
+                title = "Save & Backup Settings",
+                subtitle = savedSubtitle,
+            ) {
+                Button(
+                    onClick = onSaveAllSettings,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("settings_save_all_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Save,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Save All Settings")
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    FilledTonalButton(
+                        onClick = onRestoreSavedSettings,
+                        enabled = hasSavedSettingsSnapshot,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("settings_restore_saved_button"),
+                    ) {
+                        Icon(Icons.Rounded.Restore, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text("Restore", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    OutlinedButton(
+                        onClick = onExportSettings,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("settings_export_json_button"),
+                    ) {
+                        Icon(Icons.Rounded.FileUpload, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text("Export", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    OutlinedButton(
+                        onClick = onImportSettings,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("settings_import_json_button"),
+                    ) {
+                        Icon(Icons.Rounded.FileDownload, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text("Import", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+        }
+
+        // 4. Gestures & Navigation
         item(key = "gestures_navigation_card") {
             SettingsSectionCard(
                 icon = Icons.Rounded.TouchApp,
@@ -407,7 +511,7 @@ private fun SettingsMainMenu(
             }
         }
 
-        // 4. Storage, Safety & Tools
+        // 5. Storage, Safety & Tools
         item(key = "storage_tools_card") {
             SettingsSectionCard(
                 icon = Icons.Rounded.Storage,
@@ -456,7 +560,7 @@ private fun SettingsMainMenu(
             }
         }
 
-        // 5. Diagnostics
+        // 6. Diagnostics
         item(key = "diagnostics_card") {
             SettingsSectionCard(
                 icon = Icons.Rounded.BugReport,
@@ -541,7 +645,7 @@ internal fun SettingsSectionCard(
                     Icon(
                         imageVector = icon,
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
+                        tint = folioIconTint(MaterialTheme.colorScheme.primary),
                         modifier = Modifier.size(20.dp),
                     )
                 }

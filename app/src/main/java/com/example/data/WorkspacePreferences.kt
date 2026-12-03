@@ -20,6 +20,7 @@ import com.example.model.SurfaceStyle
 import com.example.model.ThemeConfig
 import com.example.model.ThemeMode
 import com.example.model.ThemePreset
+import com.example.model.ThemeStyle
 import com.example.model.ViewMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -48,6 +49,7 @@ data class UserPrefsState(
     val showFileTimestamps: Boolean = false,
     val themeConfig: ThemeConfig = ThemeConfig(),
     val filesTabConfig: FilesTabConfig = FilesTabConfig(),
+    val settingsLastSavedAt: Long = 0L,
 )
 
 class WorkspacePreferences(private val context: Context) {
@@ -75,16 +77,22 @@ class WorkspacePreferences(private val context: Context) {
 
         // Theme customization keys
         val THEME_MODE = stringPreferencesKey("theme_mode")
+        val THEME_STYLE = stringPreferencesKey("theme_style")
         val THEME_PRESET = stringPreferencesKey("theme_preset")
         val THEME_DYNAMIC_COLOR = booleanPreferencesKey("theme_dynamic_color")
         val THEME_AMOLED_BLACK = booleanPreferencesKey("theme_amoled_black")
         val THEME_CUSTOM_PRIMARY = longPreferencesKey("theme_custom_primary")
         val THEME_CUSTOM_SECONDARY = longPreferencesKey("theme_custom_secondary")
         val THEME_CUSTOM_TERTIARY = longPreferencesKey("theme_custom_tertiary")
+        val THEME_USE_CUSTOM_ICON = booleanPreferencesKey("theme_use_custom_icon")
+        val THEME_CUSTOM_ICON = longPreferencesKey("theme_custom_icon")
+        val THEME_USE_CUSTOM_TEXT = booleanPreferencesKey("theme_use_custom_text")
+        val THEME_CUSTOM_TEXT = longPreferencesKey("theme_custom_text")
         val THEME_SURFACE_STYLE = stringPreferencesKey("theme_surface_style")
         val THEME_CORNER_STYLE = stringPreferencesKey("theme_corner_style")
         val THEME_FONT_SCALE = stringPreferencesKey("theme_font_scale")
         val THEME_COMPACT_DENSITY = booleanPreferencesKey("theme_compact_density")
+        val SETTINGS_LAST_SAVED_AT = longPreferencesKey("settings_last_saved_at")
 
         // Files tab customization keys
         val FILES_GRID_COLUMNS = stringPreferencesKey("files_grid_columns")
@@ -127,6 +135,9 @@ class WorkspacePreferences(private val context: Context) {
         val themeMode = runCatching {
             ThemeMode.valueOf(prefs[Keys.THEME_MODE] ?: ThemeMode.SYSTEM.name)
         }.getOrDefault(ThemeMode.SYSTEM)
+        val themeStyle = runCatching {
+            ThemeStyle.valueOf(prefs[Keys.THEME_STYLE] ?: ThemeStyle.MATERIAL.name)
+        }.getOrDefault(ThemeStyle.MATERIAL)
         val themePreset = runCatching {
             ThemePreset.valueOf(prefs[Keys.THEME_PRESET] ?: ThemePreset.COBALT.name)
         }.getOrDefault(ThemePreset.COBALT)
@@ -142,12 +153,17 @@ class WorkspacePreferences(private val context: Context) {
 
         val themeConfig = ThemeConfig(
             themeMode = themeMode,
+            themeStyle = themeStyle,
             preset = themePreset,
             useDynamicColor = prefs[Keys.THEME_DYNAMIC_COLOR] ?: false,
             amoledPureBlack = prefs[Keys.THEME_AMOLED_BLACK] ?: false,
             customPrimaryArgb = prefs[Keys.THEME_CUSTOM_PRIMARY] ?: ThemePreset.COBALT.primaryArgb,
             customSecondaryArgb = prefs[Keys.THEME_CUSTOM_SECONDARY] ?: ThemePreset.COBALT.secondaryArgb,
             customTertiaryArgb = prefs[Keys.THEME_CUSTOM_TERTIARY] ?: ThemePreset.COBALT.tertiaryArgb,
+            useCustomIconColor = prefs[Keys.THEME_USE_CUSTOM_ICON] ?: false,
+            customIconArgb = prefs[Keys.THEME_CUSTOM_ICON] ?: ThemePreset.COBALT.primaryArgb,
+            useCustomTextColor = prefs[Keys.THEME_USE_CUSTOM_TEXT] ?: false,
+            customTextArgb = prefs[Keys.THEME_CUSTOM_TEXT] ?: 0xFF141821L,
             surfaceStyle = surfaceStyle,
             cornerStyle = cornerStyle,
             fontScale = fontScale,
@@ -207,6 +223,7 @@ class WorkspacePreferences(private val context: Context) {
             showFileTimestamps = prefs[Keys.SHOW_FILE_TIMESTAMPS] ?: false,
             themeConfig = themeConfig,
             filesTabConfig = filesTabConfig,
+            settingsLastSavedAt = prefs[Keys.SETTINGS_LAST_SAVED_AT] ?: 0L,
         )
     }
 
@@ -337,12 +354,17 @@ class WorkspacePreferences(private val context: Context) {
     suspend fun saveThemeConfig(config: ThemeConfig) {
         context.folioDataStore.edit { prefs ->
             prefs[Keys.THEME_MODE] = config.themeMode.name
+            prefs[Keys.THEME_STYLE] = config.themeStyle.name
             prefs[Keys.THEME_PRESET] = config.preset.name
             prefs[Keys.THEME_DYNAMIC_COLOR] = config.useDynamicColor
             prefs[Keys.THEME_AMOLED_BLACK] = config.amoledPureBlack
             prefs[Keys.THEME_CUSTOM_PRIMARY] = config.customPrimaryArgb
             prefs[Keys.THEME_CUSTOM_SECONDARY] = config.customSecondaryArgb
             prefs[Keys.THEME_CUSTOM_TERTIARY] = config.customTertiaryArgb
+            prefs[Keys.THEME_USE_CUSTOM_ICON] = config.useCustomIconColor
+            prefs[Keys.THEME_CUSTOM_ICON] = config.customIconArgb
+            prefs[Keys.THEME_USE_CUSTOM_TEXT] = config.useCustomTextColor
+            prefs[Keys.THEME_CUSTOM_TEXT] = config.customTextArgb
             prefs[Keys.THEME_SURFACE_STYLE] = config.surfaceStyle.name
             prefs[Keys.THEME_CORNER_STYLE] = config.cornerStyle.name
             prefs[Keys.THEME_FONT_SCALE] = config.fontScale.name
@@ -371,6 +393,74 @@ class WorkspacePreferences(private val context: Context) {
             prefs[Keys.FILES_SHOW_THUMBNAILS] = config.showImageThumbnails
             prefs[Keys.FILES_SHOW_BORDERS] = config.showItemBorders
             prefs[Keys.FILES_FOLDERS_FIRST] = config.foldersFirst
+        }
+    }
+
+    /**
+     * Atomically commits every app preference (general, layout, Theme Studio, and Files Tab)
+     * into DataStore along with the saved timestamp.
+     */
+    suspend fun saveAllSettings(state: UserPrefsState, savedAtMs: Long) {
+        context.folioDataStore.edit { prefs ->
+            prefs[Keys.VIEW_MODE] = state.viewMode.name
+            prefs[Keys.SORT_OPTION] = state.sortOption.name
+            prefs[Keys.SHOW_DRAG_TIP] = state.showDragTip
+            prefs[Keys.SHOW_QUICK_SHELF] = state.showQuickShelf
+            prefs[Keys.QUICK_SHELF_HEIGHT_DP] = state.quickShelfHeightDp.coerceIn(52f, 280f)
+            prefs[Keys.QUICK_SHELF_SIZE_LOCKED] = state.quickShelfSizeLocked
+            prefs[Keys.RECENT_TABS_HEIGHT_DP] = state.recentTabsHeightDp.coerceIn(48f, 240f)
+            prefs[Keys.RECENT_TABS_SIZE_LOCKED] = state.recentTabsSizeLocked
+            prefs[Keys.DRAG_AND_DROP_ENABLED] = state.dragAndDropEnabled
+            prefs[Keys.APP_LOGGING_ENABLED] = state.appLoggingEnabled
+            prefs[Keys.RECYCLE_BIN_ENABLED] = state.recycleBinEnabled
+            prefs[Keys.PINNED_FOLDERS_ENABLED] = state.pinnedFoldersEnabled
+            prefs[Keys.PINNED_FOLDER_PATHS] = state.pinnedFolderPaths.take(24).joinToString("\n")
+            prefs[Keys.STORAGE_CLEANER_ENABLED] = state.storageCleanerEnabled
+            prefs[Keys.FILE_INSPECTOR_ENABLED] = state.fileInspectorEnabled
+            prefs[Keys.SHOW_HIDDEN_FILES] = state.showHiddenFiles
+            prefs[Keys.SHOW_FOLDER_SIZES] = state.showFolderSizes
+            prefs[Keys.SHOW_FILE_TIMESTAMPS] = state.showFileTimestamps
+
+            val theme = state.themeConfig
+            prefs[Keys.THEME_MODE] = theme.themeMode.name
+            prefs[Keys.THEME_STYLE] = theme.themeStyle.name
+            prefs[Keys.THEME_PRESET] = theme.preset.name
+            prefs[Keys.THEME_DYNAMIC_COLOR] = theme.useDynamicColor
+            prefs[Keys.THEME_AMOLED_BLACK] = theme.amoledPureBlack
+            prefs[Keys.THEME_CUSTOM_PRIMARY] = theme.customPrimaryArgb
+            prefs[Keys.THEME_CUSTOM_SECONDARY] = theme.customSecondaryArgb
+            prefs[Keys.THEME_CUSTOM_TERTIARY] = theme.customTertiaryArgb
+            prefs[Keys.THEME_USE_CUSTOM_ICON] = theme.useCustomIconColor
+            prefs[Keys.THEME_CUSTOM_ICON] = theme.customIconArgb
+            prefs[Keys.THEME_USE_CUSTOM_TEXT] = theme.useCustomTextColor
+            prefs[Keys.THEME_CUSTOM_TEXT] = theme.customTextArgb
+            prefs[Keys.THEME_SURFACE_STYLE] = theme.surfaceStyle.name
+            prefs[Keys.THEME_CORNER_STYLE] = theme.cornerStyle.name
+            prefs[Keys.THEME_FONT_SCALE] = theme.fontScale.name
+            prefs[Keys.THEME_COMPACT_DENSITY] = theme.compactListDensity
+
+            val files = state.filesTabConfig
+            prefs[Keys.FILES_GRID_COLUMNS] = files.gridColumns.name
+            prefs[Keys.FILES_LIST_DENSITY] = files.listDensity.name
+            prefs[Keys.FILES_ICON_SIZE] = files.iconSize.name
+            prefs[Keys.FILES_MAX_NAME_LINES] = files.maxNameLines.coerceIn(1, 2).toLong()
+            prefs[Keys.FILES_SHOW_DRIVE_BAR] = files.showDriveBar
+            prefs[Keys.FILES_SHOW_BREADCRUMBS] = files.showBreadcrumbs
+            prefs[Keys.FILES_SHOW_SUMMARY_BAR] = files.showFolderSummaryBar
+            prefs[Keys.FILES_SHOW_CATEGORY_BAR] = files.showCategoryFilterBar
+            prefs[Keys.FILES_SHOW_ADD_FAB] = files.showAddFab
+            prefs[Keys.FILES_SHOW_TOOLBAR_SEARCH] = files.showToolbarSearch
+            prefs[Keys.FILES_SHOW_TOOLBAR_VIEW] = files.showToolbarViewToggle
+            prefs[Keys.FILES_SHOW_TOOLBAR_SORT] = files.showToolbarSort
+            prefs[Keys.FILES_SHOW_CHECKBOXES] = files.showSelectionCheckboxes
+            prefs[Keys.FILES_SHOW_EXTENSIONS] = files.showFileExtensions
+            prefs[Keys.FILES_SHOW_TYPE_BADGE] = files.showFileTypeBadge
+            prefs[Keys.FILES_SHOW_SIZES] = files.showFileSizes
+            prefs[Keys.FILES_SHOW_THUMBNAILS] = files.showImageThumbnails
+            prefs[Keys.FILES_SHOW_BORDERS] = files.showItemBorders
+            prefs[Keys.FILES_FOLDERS_FIRST] = files.foldersFirst
+
+            prefs[Keys.SETTINGS_LAST_SAVED_AT] = savedAtMs
         }
     }
 }
