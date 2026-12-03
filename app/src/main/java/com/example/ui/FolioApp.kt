@@ -64,7 +64,7 @@ import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Usb
 import androidx.compose.material.icons.rounded.ViewCarousel
 import androidx.compose.material.icons.rounded.Wifi
-import androidx.compose.material3.AlertDialog
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
@@ -126,8 +126,10 @@ import com.example.ui.components.DropActionDialog
 import com.example.ui.components.FileConflictDialog
 import com.example.ui.components.FileDetailsInspectorSheet
 import com.example.ui.components.FileOptionsSheet
+import com.example.ui.components.FolioDialogSectionCard
 import com.example.ui.components.FolioFloatingNotificationOverlay
 import com.example.ui.components.FolioNotificationCenterSheet
+import com.example.ui.components.FolioOperationDialog
 import com.example.ui.components.FormatUsbDriveDialog
 import com.example.ui.components.RenameItemDialog
 import com.example.ui.components.TransferProgressDialog
@@ -1389,25 +1391,17 @@ fun FolioApp(
     }
 
     state.pendingSafGrantDrive?.let { usbDrive ->
-        AlertDialog(
+        FolioOperationDialog(
             onDismissRequest = viewModel::dismissSafGrantPrompt,
-            icon = {
-                Icon(
-                    imageVector = Icons.Rounded.Usb,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.tertiary,
-                )
-            },
-            title = { Text("Unlock \"${usbDrive.label}\" in Folio") },
-            text = {
-                Text(
-                    text = "Android restricts direct access to this USB drive's exFAT mount point. " +
-                        "Tap Continue, then tap \"Use this folder\" → \"Allow\" at the bottom of the permission screen. " +
-                        "You will return directly into Folio with full read, write, cut, copy, and paste access.",
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-            },
-            confirmButton = {
+            title = "Unlock \"${usbDrive.label}\" in Folio",
+            categoryLabel = "USB Access",
+            subtitle = "Grant one-time Storage Access Framework permission",
+            icon = Icons.Rounded.Usb,
+            accent = MaterialTheme.colorScheme.tertiary,
+            footer = {
+                TextButton(onClick = viewModel::dismissSafGrantPrompt) {
+                    Text(stringResource(R.string.action_cancel))
+                }
                 Button(
                     onClick = {
                         launchingSafDrive = usbDrive
@@ -1415,17 +1409,26 @@ fun FolioApp(
                         val intent = viewModel.repository.usbStorageManager.buildOpenVolumeTreeIntent(usbDrive.volumeUuid)
                         runCatching { safUsbTreeLauncher.launch(intent) }
                     },
+                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.testTag("confirm_unlock_usb_saf"),
                 ) {
                     Text("Continue")
                 }
             },
-            dismissButton = {
-                TextButton(onClick = viewModel::dismissSafGrantPrompt) {
-                    Text(stringResource(R.string.action_cancel))
-                }
-            },
-        )
+        ) {
+            FolioDialogSectionCard {
+                Text(
+                    text = "Android restricts direct access to this USB drive's exFAT mount point.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Text(
+                    text = "Tap Continue, then tap \"Use this folder\" → \"Allow\" at the bottom of the permission screen to unlock full read, write, cut, copy, and paste access.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
     }
 
     formatDriveDialogTarget?.let { drive ->

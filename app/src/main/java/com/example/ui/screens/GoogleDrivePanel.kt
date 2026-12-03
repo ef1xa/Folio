@@ -28,7 +28,6 @@ import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.CloudUpload
 import androidx.compose.material.icons.rounded.FolderZip
 import androidx.compose.material.icons.rounded.Send
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -54,6 +53,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.model.FileItem
 import com.example.model.formatFileSize
+import com.example.ui.components.FolioOperationDialog
+import com.example.ui.components.FolioOptionActionCard
+import com.example.ui.components.FolioSelectionSummaryCard
 import com.example.viewmodel.DriveTransferDirection
 import com.example.viewmodel.DriveTransferRecord
 import com.example.viewmodel.GoogleDriveUiState
@@ -442,125 +444,89 @@ fun SendToGoogleDriveDialog(
     onSendAsZip: () -> Unit,
     onSendAsFiles: () -> Unit,
 ) {
-    val folderCount = itemsToSend.count { it.isDirectory }
-    val fileCount = itemsToSend.count { !it.isDirectory }
-    val hasFolders = folderCount > 0
+    val hasFolders = itemsToSend.any { it.isDirectory }
 
-    val selectionSummary = remember(itemsToSend) {
-        when {
-            itemsToSend.size == 1 -> {
-                val single = itemsToSend.first()
-                if (single.isDirectory) "Folder: ${single.name} (includes all subfolders & files)"
-                else "File: ${single.name} (${formatFileSize(single.sizeBytes)})"
-            }
-            folderCount > 0 && fileCount > 0 ->
-                "$folderCount folder${if (folderCount == 1) "" else "s"} & $fileCount file${if (fileCount == 1) "" else "s"}"
-            folderCount > 0 ->
-                "$folderCount folder${if (folderCount == 1) "" else "s"} (includes all subfolders & files)"
-            else ->
-                "$fileCount file${if (fileCount == 1) "" else "s"}"
-        }
-    }
-
-    AlertDialog(
-        onDismissRequest = {
-            if (!isBusy) onDismiss()
+    FolioOperationDialog(
+        onDismissRequest = { if (!isBusy) onDismiss() },
+        title = "Send to Google Drive",
+        categoryLabel = "Cloud Upload",
+        subtitle = if (hasFolders) {
+            "Pack as ZIP to preserve subfolder layout, or upload files directly"
+        } else {
+            "Pick your destination Drive folder right in the Google Drive app"
         },
-        icon = {
-            Icon(
-                Icons.Rounded.AddToDrive,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-            )
-        },
-        title = { Text("Send to Google Drive") },
-        text = {
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Surface(
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text(
-                        text = selectionSummary,
-                        style = MaterialTheme.typography.bodySmall,
-                        fontWeight = FontWeight.Medium,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                    )
-                }
-
-                Text(
-                    text = if (hasFolders) {
-                        "Choose how to send to your Google Drive app. Packing as a ZIP keeps your exact subfolder layout intact."
-                    } else {
-                        "Opens Google Drive so you can pick the destination Drive folder and upload right away."
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-
-                if (hasFolders) {
-                    Button(
-                        onClick = onSendAsZip,
-                        enabled = !isBusy,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp)
-                            .testTag("send_drive_app_zip_button"),
-                    ) {
-                        if (isBusy) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(18.dp),
-                                strokeWidth = 2.dp,
-                                color = MaterialTheme.colorScheme.onPrimary,
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Text(busyLabel ?: "Packing Folder…")
-                        } else {
-                            Icon(Icons.Rounded.FolderZip, contentDescription = null)
-                            Spacer(Modifier.width(8.dp))
-                            Text("Send Folder as ZIP to Drive")
-                        }
-                    }
-
-                    OutlinedButton(
-                        onClick = onSendAsFiles,
-                        enabled = !isBusy,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp)
-                            .testTag("send_drive_app_files_button"),
-                    ) {
-                        Icon(Icons.Rounded.Send, contentDescription = null)
-                        Spacer(Modifier.width(8.dp))
-                        Text("Send All Files Inside Folder")
-                    }
-                } else {
-                    Button(
-                        onClick = onSendAsFiles,
-                        enabled = !isBusy,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp)
-                            .testTag("send_drive_app_direct_button"),
-                    ) {
-                        Icon(Icons.Rounded.Send, contentDescription = null)
-                        Spacer(Modifier.width(8.dp))
-                        Text("Send via Google Drive App")
-                    }
-                }
-            }
-        },
-        confirmButton = {},
-        dismissButton = {
-            if (!isBusy) {
+        icon = Icons.Rounded.AddToDrive,
+        accent = MaterialTheme.colorScheme.primary,
+        dismissible = !isBusy,
+        footer = if (!isBusy) {
+            {
                 TextButton(onClick = onDismiss) {
                     Text("Cancel")
                 }
             }
+        } else {
+            null
         },
-    )
+    ) {
+        FolioSelectionSummaryCard(
+            items = itemsToSend,
+            accent = MaterialTheme.colorScheme.primary,
+        )
+
+        if (hasFolders) {
+            FolioOptionActionCard(
+                icon = Icons.Rounded.FolderZip,
+                title = if (isBusy) (busyLabel ?: "Packing Folder…") else "Send Folder as ZIP to Drive",
+                subtitle = "Keeps your exact subfolder hierarchy intact",
+                accent = MaterialTheme.colorScheme.primary,
+                emphasized = true,
+                enabled = !isBusy,
+                onClick = onSendAsZip,
+                trailing = if (isBusy) {
+                    {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                } else {
+                    null
+                },
+                modifier = Modifier.testTag("send_drive_app_zip_button"),
+            )
+
+            FolioOptionActionCard(
+                icon = Icons.Rounded.Send,
+                title = "Send All Files Inside Folder",
+                subtitle = "Uploads individual files directly without zipping",
+                accent = MaterialTheme.colorScheme.secondary,
+                enabled = !isBusy,
+                onClick = onSendAsFiles,
+                modifier = Modifier.testTag("send_drive_app_files_button"),
+            )
+        } else {
+            FolioOptionActionCard(
+                icon = Icons.Rounded.Send,
+                title = if (isBusy) (busyLabel ?: "Preparing upload…") else "Send via Google Drive App",
+                subtitle = "Opens Drive so you can choose the target cloud folder",
+                accent = MaterialTheme.colorScheme.primary,
+                emphasized = true,
+                enabled = !isBusy,
+                onClick = onSendAsFiles,
+                trailing = if (isBusy) {
+                    {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                } else {
+                    null
+                },
+                modifier = Modifier.testTag("send_drive_app_direct_button"),
+            )
+        }
+    }
 }

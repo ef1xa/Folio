@@ -47,9 +47,10 @@ import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.UnfoldLess
 import androidx.compose.material.icons.rounded.UnfoldMore
 import androidx.compose.material.icons.rounded.Usb
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import com.example.ui.components.FolioDialogSectionCard
+import com.example.ui.components.FolioOperationDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalButton
@@ -542,70 +543,84 @@ fun RecycleBinTab(
     var pendingPurgeEntry by remember { mutableStateOf<TrashEntry?>(null) }
 
     pendingPurgeEntry?.let { entry ->
-        AlertDialog(
+        FolioOperationDialog(
             onDismissRequest = { pendingPurgeEntry = null },
-            icon = {
-                Icon(
-                    imageVector = Icons.Rounded.DeleteForever,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.error,
-                    modifier = Modifier.size(28.dp),
-                )
-            },
-            title = { Text(stringResource(R.string.action_delete_permanently)) },
-            text = {
-                Text("Permanently delete \"${entry.displayName}\" from the Recycle Bin? This cannot be undone.")
-            },
-            confirmButton = {
+            title = stringResource(R.string.action_delete_permanently),
+            categoryLabel = "Recycle Bin",
+            subtitle = "This item cannot be recovered after deletion",
+            icon = Icons.Rounded.DeleteForever,
+            accent = MaterialTheme.colorScheme.error,
+            footer = {
+                TextButton(onClick = { pendingPurgeEntry = null }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
                 Button(
                     onClick = {
                         pendingPurgeEntry = null
                         onDeleteForever(entry)
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.testTag("confirm_purge_trash_item"),
                 ) {
                     Text(stringResource(R.string.action_delete_permanently))
                 }
             },
-            dismissButton = {
-                TextButton(onClick = { pendingPurgeEntry = null }) {
-                    Text(stringResource(R.string.action_cancel))
-                }
-            },
-        )
+        ) {
+            FolioDialogSectionCard(
+                containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.2f),
+                borderColor = MaterialTheme.colorScheme.error.copy(alpha = 0.3f),
+            ) {
+                Text(
+                    text = entry.displayName,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Text(
+                    text = "Permanently remove this item from your Recycle Bin? This action cannot be undone.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
     }
 
     if (confirmEmptyTrash) {
-        AlertDialog(
+        FolioOperationDialog(
             onDismissRequest = { confirmEmptyTrash = false },
-            icon = {
-                Icon(
-                    imageVector = Icons.Rounded.DeleteSweep,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.error,
-                    modifier = Modifier.size(28.dp),
-                )
-            },
-            title = { Text(stringResource(R.string.action_empty_trash)) },
-            text = { Text("Permanently remove all ${trashEntries.size} item(s) in the Recycle Bin? This cannot be undone.") },
-            confirmButton = {
+            title = stringResource(R.string.action_empty_trash),
+            categoryLabel = "Recycle Bin",
+            subtitle = "${trashEntries.size} item(s) will be erased forever",
+            icon = Icons.Rounded.DeleteSweep,
+            accent = MaterialTheme.colorScheme.error,
+            footer = {
+                TextButton(onClick = { confirmEmptyTrash = false }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
                 Button(
                     onClick = {
                         confirmEmptyTrash = false
                         onEmptyTrash()
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                    shape = RoundedCornerShape(14.dp),
                 ) {
                     Text(stringResource(R.string.action_empty_trash))
                 }
             },
-            dismissButton = {
-                TextButton(onClick = { confirmEmptyTrash = false }) {
-                    Text(stringResource(R.string.action_cancel))
-                }
-            },
-        )
+        ) {
+            FolioDialogSectionCard(
+                containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.2f),
+                borderColor = MaterialTheme.colorScheme.error.copy(alpha = 0.3f),
+            ) {
+                Text(
+                    text = "Permanently remove all ${trashEntries.size} item(s) in the Recycle Bin? Freed storage is reclaimed immediately and items cannot be restored.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+            }
+        }
     }
 
     LazyColumn(
