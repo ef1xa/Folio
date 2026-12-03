@@ -15,6 +15,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -37,6 +38,7 @@ import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.automirrored.rounded.ViewList
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.PieChart
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Wifi
@@ -53,6 +55,7 @@ import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FolderZip
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.PieChart
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
@@ -79,9 +82,6 @@ import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SnackbarDuration
-import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -94,6 +94,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -125,7 +126,8 @@ import com.example.ui.components.DropActionDialog
 import com.example.ui.components.FileConflictDialog
 import com.example.ui.components.FileDetailsInspectorSheet
 import com.example.ui.components.FileOptionsSheet
-import com.example.ui.components.FolioNotificationHost
+import com.example.ui.components.FolioFloatingNotificationOverlay
+import com.example.ui.components.FolioNotificationCenterSheet
 import com.example.ui.components.FormatUsbDriveDialog
 import com.example.ui.components.RenameItemDialog
 import com.example.ui.components.TransferProgressDialog
@@ -190,12 +192,13 @@ fun FolioApp(
     val driveState by driveViewModel.uiState.collectAsStateWithLifecycle()
     val speedTestState by speedTestViewModel.uiState.collectAsStateWithLifecycle()
     val dragController = rememberDragDropController()
-    val snackbarHostState = remember { SnackbarHostState() }
 
     // Sheet & Dialog state
     var showCreateSheet by remember { mutableStateOf(false) }
     var showCreateFolderDialog by remember { mutableStateOf(false) }
     var showCreateFileDialog by remember { mutableStateOf(false) }
+    var showNotificationCenter by remember { mutableStateOf(false) }
+    var isNavRailLayout by remember { mutableStateOf(false) }
     var optionsSheetItem by remember { mutableStateOf<FileItem?>(null) }
     var inspectingItem by remember { mutableStateOf<FileItem?>(null) }
     var renameDialogItem by remember { mutableStateOf<FileItem?>(null) }
@@ -450,21 +453,6 @@ fun FolioApp(
         }
     }
 
-    // Folio notification feedback with optional Undo action
-    LaunchedEffect(state.feedback?.id) {
-        val fb = state.feedback ?: return@LaunchedEffect
-        snackbarHostState.currentSnackbarData?.dismiss()
-        val result = snackbarHostState.showSnackbar(
-            message = fb.message,
-            actionLabel = if (fb.undoAction != null) "Undo" else null,
-            duration = if (fb.undoAction != null) SnackbarDuration.Long else SnackbarDuration.Short,
-        )
-        if (result == SnackbarResult.ActionPerformed && fb.undoAction != null) {
-            viewModel.performUndo(fb.undoAction)
-        }
-        viewModel.clearFeedback()
-    }
-
     LaunchedEffect(networkState.feedbackMessage?.first) {
         val msg = networkState.feedbackMessage?.second ?: return@LaunchedEffect
         viewModel.notifyFeedback(msg)
@@ -535,6 +523,9 @@ fun FolioApp(
         Box(modifier = Modifier.fillMaxSize()) {
             BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                 val useNavRail = maxWidth >= 720.dp
+                LaunchedEffect(useNavRail) {
+                    isNavRailLayout = useNavRail
+                }
 
                 Row(modifier = Modifier.fillMaxSize()) {
                     if (useNavRail) {
@@ -584,7 +575,6 @@ fun FolioApp(
                         modifier = Modifier.weight(1f),
                         containerColor = MaterialTheme.colorScheme.background,
                         contentWindowInsets = WindowInsets.safeDrawing,
-                        snackbarHost = { FolioNotificationHost(hostState = snackbarHostState) },
                         topBar = {
                             if (state.isMultiSelectMode) {
                                 TopAppBar(
@@ -828,6 +818,42 @@ fun FolioApp(
                                                             },
                                                         )
                                                     }
+                                                }
+                                            }
+                                        }
+                                        if (!(state.currentTab == AppTab.SETTINGS && settingsSubmenu != SettingsSubmenu.NONE)) {
+                                            IconButton(
+                                                onClick = {
+                                                    viewModel.dismissActiveNotification()
+                                                    showNotificationCenter = true
+                                                },
+                                                modifier = Modifier.testTag("open_notifications_center_button"),
+                                            ) {
+                                                if (state.unreadNotificationCount > 0) {
+                                                    BadgedBox(
+                                                        badge = {
+                                                            Badge {
+                                                                Text(
+                                                                    text = if (state.unreadNotificationCount > 9) {
+                                                                        "9+"
+                                                                    } else {
+                                                                        "${state.unreadNotificationCount}"
+                                                                    },
+                                                                )
+                                                            }
+                                                        },
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = Icons.Rounded.Notifications,
+                                                            contentDescription = "Notifications (${state.unreadNotificationCount} unread)",
+                                                            tint = MaterialTheme.colorScheme.primary,
+                                                        )
+                                                    }
+                                                } else {
+                                                    Icon(
+                                                        imageVector = Icons.Outlined.Notifications,
+                                                        contentDescription = "Notifications",
+                                                    )
                                                 }
                                             }
                                         }
@@ -1152,13 +1178,62 @@ fun FolioApp(
                     onClearLogs = viewModel::clearAppLogs,
                     onBuildLogReport = viewModel::buildFullAppLogReport,
                     onShareLogReport = ::shareAppLogReport,
+                    onNotify = viewModel::notifyFeedback,
                     onClose = viewModel::closeAppLogs,
                 )
             }
+
+            // Global Floating Notification Banner (renders crisply above all tabs & full-screen tools)
+            val anyFullScreenOpen = state.viewingFile != null ||
+                state.showPartitionManager ||
+                (state.showStorageCleaner && state.storageCleanerEnabled) ||
+                state.showStorageSpeedTest ||
+                state.showAppLogs
+            val targetToastBottomPadding = when {
+                anyFullScreenOpen -> 16.dp
+                !isNavRailLayout && !dragController.isDragging -> {
+                    if (state.clipboard != null) 156.dp else 92.dp
+                }
+                state.clipboard != null && !dragController.isDragging -> 76.dp
+                else -> 18.dp
+            }
+            val animatedToastBottomPadding by animateDpAsState(
+                targetValue = targetToastBottomPadding,
+                label = "toast_bottom_padding",
+            )
+            FolioFloatingNotificationOverlay(
+                notification = if (showNotificationCenter) null else state.activeNotification,
+                onDismiss = viewModel::dismissActiveNotification,
+                onUndo = viewModel::performNotificationUndo,
+                onOpenCenter = {
+                    viewModel.dismissActiveNotification()
+                    showNotificationCenter = true
+                },
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(bottom = animatedToastBottomPadding),
+            )
         }
     }
 
     // Bottom Sheets & Dialogs
+    if (showNotificationCenter) {
+        FolioNotificationCenterSheet(
+            notifications = state.notifications,
+            onDismissSheet = {
+                showNotificationCenter = false
+                if (state.unreadNotificationCount > 0) {
+                    viewModel.markAllNotificationsRead()
+                }
+            },
+            onMarkAllRead = viewModel::markAllNotificationsRead,
+            onDismissNotification = viewModel::dismissNotification,
+            onClearAll = viewModel::clearAllNotifications,
+            onUndo = viewModel::performNotificationUndo,
+        )
+    }
+
     if (showCreateSheet) {
         CreateActionSheet(
             onDismiss = { showCreateSheet = false },

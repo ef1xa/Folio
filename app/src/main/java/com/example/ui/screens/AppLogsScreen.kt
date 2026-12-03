@@ -35,8 +35,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SnackbarHostState
-import com.example.ui.components.FolioNotificationHost
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -46,7 +44,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -65,7 +62,6 @@ import com.example.R
 import com.example.data.AppLogCategory
 import com.example.data.AppLogEntry
 import com.example.data.AppLogLevel
-import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -79,6 +75,7 @@ fun AppLogsScreen(
     onClearLogs: () -> Unit,
     onBuildLogReport: () -> String,
     onShareLogReport: (String) -> Unit,
+    onNotify: (String) -> Unit,
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -86,8 +83,6 @@ fun AppLogsScreen(
 
     var selectedCategory by remember { mutableStateOf<AppLogCategory?>(null) }
     val clipboardManager = LocalClipboardManager.current
-    val snackbarHostState = remember { SnackbarHostState() }
-    val scope = rememberCoroutineScope()
     val timeFormat = remember { SimpleDateFormat("HH:mm:ss.SSS", Locale.US) }
 
     val filteredEntries = remember(entries, selectedCategory) {
@@ -100,7 +95,6 @@ fun AppLogsScreen(
             .testTag("app_logs_screen"),
         containerColor = MaterialTheme.colorScheme.background,
         contentWindowInsets = WindowInsets.safeDrawing,
-        snackbarHost = { FolioNotificationHost(hostState = snackbarHostState) },
         topBar = {
             TopAppBar(
                 colors = TopAppBarDefaults.topAppBarColors(
@@ -143,9 +137,7 @@ fun AppLogsScreen(
                         onClick = {
                             val report = onBuildLogReport()
                             clipboardManager.setText(AnnotatedString(report))
-                            scope.launch {
-                                snackbarHostState.showSnackbar("App log copied to clipboard")
-                            }
+                            onNotify("App log copied to clipboard")
                         },
                         modifier = Modifier.testTag("copy_app_logs_button"),
                     ) {
@@ -160,9 +152,7 @@ fun AppLogsScreen(
                     IconButton(
                         onClick = {
                             onClearLogs()
-                            scope.launch {
-                                snackbarHostState.showSnackbar("App log cleared")
-                            }
+                            onNotify("App log cleared")
                         },
                         enabled = entries.isNotEmpty(),
                         modifier = Modifier.testTag("clear_app_logs_button"),

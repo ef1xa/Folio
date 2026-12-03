@@ -29,6 +29,8 @@ import com.example.model.FileItem
 import com.example.model.FileType
 import com.example.model.FilesQuickFilter
 import com.example.model.FilesTabConfig
+import com.example.model.FolioNotificationClassifier
+import com.example.model.FolioNotificationItem
 import com.example.model.SortOption
 import com.example.model.StorageCategoryStats
 import com.example.model.StorageDrive
@@ -62,6 +64,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicLong
 
 sealed interface UndoAction {
     data class RestoreFromTrash(val entries: List<TrashEntry>) : UndoAction
@@ -137,8 +140,11 @@ data class FileManagerUiState(
     val filesQuickFilter: FilesQuickFilter = FilesQuickFilter.ALL,
     val isLoading: Boolean = true,
     val feedback: SnackFeedback? = null,
+    val activeNotification: FolioNotificationItem? = null,
+    val notifications: List<FolioNotificationItem> = emptyList(),
 ) {
     val isMultiSelectMode: Boolean get() = selectedPaths.isNotEmpty()
+    val unreadNotificationCount: Int get() = notifications.count { !it.isRead }
     val activeDrive: StorageDrive?
         get() = drives.firstOrNull { it.id == activeDriveId } ?: drives.firstOrNull()
     val activeRootLabel: String
@@ -159,6 +165,8 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     private var cleanerScanJob: Job? = null
     private var usbPollJob: Job? = null
     private var usbFormatJob: Job? = null
+    private val notificationIdSeq = AtomicLong(1L)
+    private val notificationUndoActions = LinkedHashMap<Long, UndoAction>()
     private var transferJob: Job? = null
     private var conflictDeferred: CompletableDeferred<ConflictResolution>? = null
     private var viewingSafOrigin: Pair<String, String>? = null // (localCachePath, safDocUri)
@@ -1967,7 +1975,45 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun clearFeedback() {
-        _uiState.update { it.copy(feedback = null) }
+        _uiState.update { it.copy(feedback = null, activeNotification = null) }
+    }
+
+    fun dismissActiveNotification() {
+        _uiState.update { it.copy(activeNotification = null, feedback = null) }
+    }
+
+    fun markAllNotificationsRead() {
+        _uiState.update { state ->
+            state.copy(notifications = state.notifications.map { it.copy(isRead = true) })
+        }
+    }
+
+    fun dismissNotification(id: Long) {
+        notificationUndoActions.remove(id)
+        _uiState.update { state ->
+            state.copy(
+                activeNotification = if (state.activeNotification?.id == id) null else state.activeNotification,
+                notifications = state.notifications.filterNot { it.id == id },
+            )
+        }
+    }
+
+    fun clearAllNotifications() {
+        notificationUndoActions.clear()
+        _uiState.update { it.copy(activeNotification = null, notifications = emptyList(), feedback = null) }
+    }
+
+    fun performNotificationUndo(id: Long) {
+        val action = notificationUndoActions.remove(id) ?: return
+        _uiState.update { state ->
+            state.copy(
+                activeNotification = if (state.activeNotification?.id == id) null else state.activeNotification,
+                notifications = state.notifications.map { item ->
+                    if (item.id == id) item.copy(isUndoable = false, actionLabel = null, isRead = true) else item
+                },
+            )
+        }
+        performUndo(action)
     }
 
     fun refreshAll() {
@@ -2162,8 +2208,25 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     private fun showFeedback(message: String, undoAction: UndoAction? = null) {
-        _uiState.update {
-            it.copy(feedback = SnackFeedback(message = message, undoAction = undoAction))
+        val id = notificationIdSeq.getAndIncrement()
+        val item = FolioNotificationClassifier.create(
+            id = id,
+            rawMessage = message,
+            hasUndo = undoAction != null,
+        )
+        if (undoAction != null) {
+            notificationUndoActions[id] = undoAction
+            if (notificationUndoActions.size > 15) {
+                val oldestKey = notificationUndoActions.keys.firstOrNull()
+                if (oldestKey != null) notificationUndoActions.remove(oldestKey)
+            }
+        }
+        _uiState.update { current ->
+            current.copy(
+                feedback = SnackFeedback(id = id, message = message, undoAction = undoAction),
+                activeNotification = item,
+                notifications = (listOf(item) + current.notifications).take(40),
+            )
         }
     }
 }
