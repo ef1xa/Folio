@@ -140,7 +140,7 @@ dependencies {
   implementation(libs.commons.net)
   implementation(libs.smbj)
   implementation(libs.zxing.core)
-  // implementation(libs.play.services.auth)
+  implementation(libs.play.services.auth)
   // implementation(libs.logging.interceptor)
   // implementation(libs.moshi.kotlin)
   // implementation(libs.okhttp)

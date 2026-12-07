@@ -84,6 +84,9 @@ fun FilesBrowserTab(
     onQuickShelfHeightChange: (Float) -> Unit,
     onToggleQuickShelfSizeLocked: () -> Unit,
     onSelectQuickFilter: (FilesQuickFilter) -> Unit = {},
+    isGoogleDriveMounted: Boolean = false,
+    googleDriveFreeBytes: Long = 0L,
+    onOpenGoogleDriveDisk: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val rootLabel = state.activeRootLabel
@@ -152,6 +155,9 @@ fun FilesBrowserTab(
                             drives = state.drives,
                             activeDriveId = state.activeDriveId,
                             onSelectDrive = onSelectDrive,
+                            isGoogleDriveMounted = isGoogleDriveMounted,
+                            googleDriveFreeBytes = googleDriveFreeBytes,
+                            onOpenGoogleDriveDisk = onOpenGoogleDriveDisk,
                         )
                     }
 

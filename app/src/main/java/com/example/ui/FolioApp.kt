@@ -120,6 +120,7 @@ import com.example.model.SortOption
 import com.example.model.StorageDrive
 import com.example.model.ViewMode
 import com.example.model.inferMimeTypeFromName
+import com.example.network.NetworkToolTab
 import com.example.ui.components.ClipboardActionBar
 import com.example.ui.components.CompressArchiveDialog
 import com.example.ui.components.CreateActionSheet
@@ -539,6 +540,12 @@ fun FolioApp(
         if (driveState.localFilesChangedNonce > 0L) {
             viewModel.refreshAll()
         }
+    }
+
+    LaunchedEffect(driveState.previewReadyItem?.first) {
+        val ready = driveState.previewReadyItem?.second ?: return@LaunchedEffect
+        driveViewModel.consumePreviewReadyItem()
+        viewModel.openItem(ready)
     }
 
     // Back navigation hierarchy
@@ -1068,6 +1075,12 @@ fun FolioApp(
                                 onQuickShelfHeightChange = viewModel::setQuickShelfHeightDp,
                                 onToggleQuickShelfSizeLocked = viewModel::toggleQuickShelfSizeLocked,
                                 onSelectQuickFilter = viewModel::setFilesQuickFilter,
+                                isGoogleDriveMounted = driveState.isConnected,
+                                googleDriveFreeBytes = driveState.quota.freeBytes,
+                                onOpenGoogleDriveDisk = {
+                                    networkViewModel.selectToolTab(NetworkToolTab.GOOGLE_DRIVE)
+                                    viewModel.selectTab(AppTab.NETWORK)
+                                },
                                 modifier = bodyModifier,
                             )
                             AppTab.NETWORK -> NetworkingTab(
@@ -1412,9 +1425,17 @@ fun FolioApp(
     pendingDriveSendItems?.let { itemsToSend ->
         SendToGoogleDriveDialog(
             itemsToSend = itemsToSend,
+            isDriveDiskConnected = driveState.isConnected,
+            mountedFolderName = driveState.currentFolderName,
             isBusy = driveState.isBusy,
             busyLabel = driveState.busyLabel,
             onDismiss = { pendingDriveSendItems = null },
+            onUploadDirectToDisk = {
+                driveViewModel.uploadLocalFileItemsToDisk(
+                    items = itemsToSend,
+                    onFinished = { pendingDriveSendItems = null },
+                )
+            },
             onSendAsZip = {
                 driveViewModel.sendFileItemsAsZip(
                     items = itemsToSend,

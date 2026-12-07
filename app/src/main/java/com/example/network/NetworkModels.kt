@@ -9,7 +9,6 @@ enum class NetworkToolTab(val label: String) {
     SMB("SMB"),
     GOOGLE_DRIVE("Drive"),
     WIFI_ANALYZER("Analyzer"),
-    SPEED_TEST("Speed"),
 }
 
 enum class FtpProtocolMode(val label: String, val defaultPort: Int) {
@@ -161,85 +160,3 @@ data class PingProbeResult(
     val packetsReceived: Int,
     val method: String,
 )
-
-enum class SpeedTestPhase(val label: String) {
-    IDLE("Ready"),
-    DISCOVERING("Finding Optimal Server"),
-    PING("Testing Ping & Jitter"),
-    DOWNLOAD("Testing Download"),
-    UPLOAD("Testing Upload"),
-    COMPLETE("Complete"),
-    ERROR("Failed"),
-}
-
-data class SpeedTestServer(
-    val id: String,
-    val sponsor: String,
-    val city: String,
-    val country: String,
-    val host: String,
-    val baseUrl: String,
-    val distanceKm: Double = 0.0,
-    val latencyMs: Double? = null,
-    val isOoklaNode: Boolean = true,
-) {
-    val displayTitle: String
-        get() = sponsor.ifBlank { city }
-
-    val displayLocation: String
-        get() = listOf(city, country).filter { it.isNotBlank() }.joinToString(", ")
-}
-
-data class SpeedTestClientInfo(
-    val publicIp: String = "—",
-    val ispName: String = "Detecting ISP…",
-    val location: String = "",
-)
-
-data class SpeedTestLiveProgress(
-    val phase: SpeedTestPhase = SpeedTestPhase.IDLE,
-    val phaseProgress: Float = 0f,
-    val currentMbps: Double = 0.0,
-    val pingMs: Double = 0.0,
-    val jitterMs: Double = 0.0,
-    val downloadMbps: Double = 0.0,
-    val downloadLoadedPingMs: Double = 0.0,
-    val uploadMbps: Double = 0.0,
-    val uploadLoadedPingMs: Double = 0.0,
-    val downloadSamples: List<Double> = emptyList(),
-    val uploadSamples: List<Double> = emptyList(),
-    val statusDetail: String = "",
-)
-
-data class SpeedTestResult(
-    val id: Long = System.currentTimeMillis(),
-    val timestampMs: Long = System.currentTimeMillis(),
-    val server: SpeedTestServer,
-    val clientInfo: SpeedTestClientInfo,
-    val networkLabel: String,
-    val pingMs: Double,
-    val jitterMs: Double,
-    val downloadMbps: Double,
-    val uploadMbps: Double,
-    val downloadLoadedPingMs: Double,
-    val uploadLoadedPingMs: Double,
-    val downloadSamples: List<Double>,
-    val uploadSamples: List<Double>,
-    val bytesDownloaded: Long,
-    val bytesUploaded: Long,
-)
-
-data class WifiSpeedTestUiState(
-    val isDiscoveringServers: Boolean = false,
-    val isRunning: Boolean = false,
-    val clientInfo: SpeedTestClientInfo = SpeedTestClientInfo(),
-    val servers: List<SpeedTestServer> = emptyList(),
-    val selectedServerId: String? = null,
-    val live: SpeedTestLiveProgress = SpeedTestLiveProgress(),
-    val latestResult: SpeedTestResult? = null,
-    val history: List<SpeedTestResult> = emptyList(),
-    val errorMessage: String? = null,
-) {
-    val selectedServer: SpeedTestServer?
-        get() = servers.firstOrNull { it.id == selectedServerId } ?: servers.firstOrNull()
-}

@@ -33,6 +33,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Cloud
+import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ContentCut
 import androidx.compose.material.icons.rounded.ContentPaste
@@ -88,9 +90,12 @@ fun DriveSelectorBar(
     drives: List<StorageDrive>,
     activeDriveId: String,
     onSelectDrive: (StorageDrive) -> Unit,
+    isGoogleDriveMounted: Boolean = false,
+    googleDriveFreeBytes: Long = 0L,
+    onOpenGoogleDriveDisk: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
-    if (drives.size <= 1) return
+    if (drives.isEmpty() && onOpenGoogleDriveDisk == null) return
 
     LazyRow(
         modifier = modifier
@@ -147,6 +152,58 @@ fun DriveSelectorBar(
                                 } else {
                                     MaterialTheme.colorScheme.onSurfaceVariant
                                 },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        if (onOpenGoogleDriveDisk != null) {
+            item(key = "google_drive_online_disk") {
+                val cloudAccent = MaterialTheme.colorScheme.secondary
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (isGoogleDriveMounted) {
+                        cloudAccent.copy(alpha = 0.12f)
+                    } else {
+                        MaterialTheme.colorScheme.surface
+                    },
+                    border = BorderStroke(
+                        width = 1.dp,
+                        color = if (isGoogleDriveMounted) cloudAccent.copy(alpha = 0.6f) else MaterialTheme.colorScheme.outlineVariant,
+                    ),
+                    modifier = Modifier
+                        .clickable(onClick = onOpenGoogleDriveDisk)
+                        .testTag("drive_chip_google_drive"),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Icon(
+                            imageVector = if (isGoogleDriveMounted) Icons.Rounded.CloudDone else Icons.Rounded.Cloud,
+                            contentDescription = "Google Drive online disk",
+                            tint = cloudAccent,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Column {
+                            Text(
+                                text = "Google Drive",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = when {
+                                    isGoogleDriveMounted && googleDriveFreeBytes > 0L -> "${formatFileSize(googleDriveFreeBytes)} free"
+                                    isGoogleDriveMounted -> "Mounted"
+                                    else -> "Online Disk"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (isGoogleDriveMounted) cloudAccent else MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
                     }
