@@ -30,16 +30,21 @@ GRADLE_FLAGS=(--no-daemon --stacktrace -Dorg.gradle.jvmargs="-Xmx3g -Dfile.encod
 
 ensure_debug_keystore() {
   if [ ! -f "$SCRIPT_DIR/debug.keystore" ]; then
-    echo "Generating debug.keystore..."
-    keytool -genkeypair -v \
-      -keystore "$SCRIPT_DIR/debug.keystore" \
-      -storepass android \
-      -alias androiddebugkey \
-      -keypass android \
-      -keyalg RSA \
-      -keysize 2048 \
-      -validity 10000 \
-      -dname "CN=Android Debug,O=Android,C=US"
+    if [ -f "$SCRIPT_DIR/debug.keystore.base64" ]; then
+      echo "Restoring deterministic debug.keystore from debug.keystore.base64..."
+      base64 --decode "$SCRIPT_DIR/debug.keystore.base64" > "$SCRIPT_DIR/debug.keystore"
+    else
+      echo "Generating debug.keystore..."
+      keytool -genkeypair -v \
+        -keystore "$SCRIPT_DIR/debug.keystore" \
+        -storepass android \
+        -alias androiddebugkey \
+        -keypass android \
+        -keyalg RSA \
+        -keysize 2048 \
+        -validity 10000 \
+        -dname "CN=Android Debug,O=Android,C=US"
+    fi
   fi
 }
 

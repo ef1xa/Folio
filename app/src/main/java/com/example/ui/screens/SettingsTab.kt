@@ -24,10 +24,15 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.AppSettingsAlt
 import androidx.compose.material.icons.rounded.BugReport
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DashboardCustomize
 import androidx.compose.material.icons.rounded.FileDownload
 import androidx.compose.material.icons.rounded.FileUpload
+import androidx.compose.material.icons.rounded.FolderSpecial
+import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.Restore
@@ -44,16 +49,23 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
+import com.example.data.DefaultFileManagerHelper
 import com.example.model.FilesTabConfig
 import com.example.model.SortOption
 import com.example.model.ThemeConfig
@@ -112,6 +124,7 @@ fun SettingsTab(
     onToggleShowHiddenFiles: (Boolean) -> Unit,
     onToggleShowFolderSizes: (Boolean) -> Unit,
     onToggleShowFileTimestamps: (Boolean) -> Unit,
+    onNotify: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     AnimatedContent(
@@ -185,6 +198,7 @@ fun SettingsTab(
                 onOpenAppLogs = onOpenAppLogs,
                 onToggleStorageCleaner = onToggleStorageCleaner,
                 onToggleFileInspector = onToggleFileInspector,
+                onNotify = onNotify,
             )
         }
     }
@@ -217,7 +231,16 @@ private fun SettingsMainMenu(
     onOpenAppLogs: () -> Unit,
     onToggleStorageCleaner: (Boolean) -> Unit,
     onToggleFileInspector: (Boolean) -> Unit,
+    onNotify: (String) -> Unit,
 ) {
+    val context = LocalContext.current
+    var defaultManagerStatus by remember {
+        mutableStateOf(DefaultFileManagerHelper.inspectStatus(context))
+    }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        defaultManagerStatus = DefaultFileManagerHelper.inspectStatus(context)
+    }
+
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
@@ -403,7 +426,188 @@ private fun SettingsMainMenu(
             }
         }
 
-        // 3. Save All Settings, Snapshot & JSON Backup/Restore
+        // 3. Default File Manager
+        item(key = "default_file_manager_card") {
+            val status = defaultManagerStatus
+            val badgeContainerColor = when {
+                status.isFolioDefault -> MaterialTheme.colorScheme.primaryContainer
+                status.hasOtherDefault -> MaterialTheme.colorScheme.tertiaryContainer
+                else -> MaterialTheme.colorScheme.surfaceContainerHigh
+            }
+            val badgeContentColor = when {
+                status.isFolioDefault -> MaterialTheme.colorScheme.onPrimaryContainer
+                status.hasOtherDefault -> MaterialTheme.colorScheme.onTertiaryContainer
+                else -> MaterialTheme.colorScheme.onSurfaceVariant
+            }
+            val badgeText = when {
+                status.isFolioDefault -> "Default active"
+                status.hasOtherDefault -> "Current: ${status.currentDefaultLabel ?: "Another app"}"
+                else -> "Not set as default"
+            }
+            val helperText = when {
+                status.isFolioDefault ->
+                    "External folder links, downloads, and USB Explore notifications open directly in Folio."
+                status.hasOtherDefault ->
+                    "Tap below to open ${status.currentDefaultLabel ?: "the current file manager"}'s App Info, clear its defaults, then return and select Folio → Always."
+                else ->
+                    "Make Folio handle external folder links and USB Explore prompts automatically. Choose Folio and tap Always when Android prompts."
+            }
+
+            SettingsSectionCard(
+                icon = Icons.Rounded.FolderSpecial,
+                title = "Default File Manager",
+                subtitle = "Set Folio as your preferred app for folders & USB storage",
+            ) {
+                Surface(
+                    shape = MaterialTheme.shapes.medium,
+                    color = badgeContainerColor,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("settings_default_file_manager_status"),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Icon(
+                            imageVector = if (status.isFolioDefault) {
+                                Icons.Rounded.CheckCircle
+                            } else {
+                                Icons.Rounded.Info
+                            },
+                            contentDescription = null,
+                            tint = badgeContentColor,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(
+                                text = badgeText,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = badgeContentColor,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = helperText,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = badgeContentColor.copy(alpha = 0.88f),
+                            )
+                        }
+                    }
+                }
+
+                if (status.isFolioDefault) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        FilledTonalButton(
+                            onClick = {
+                                DefaultFileManagerHelper.openFolioDefaultsSettings(context)
+                                    .onSuccess(onNotify)
+                                    .onFailure { onNotify(it.message ?: "Unable to open Folio defaults") }
+                            },
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("settings_folio_defaults_button"),
+                        ) {
+                            Icon(Icons.Rounded.AppSettingsAlt, contentDescription = null, modifier = Modifier.size(17.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Folio Defaults", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                DefaultFileManagerHelper.openSystemDefaultAppsSettings(context)
+                                    .onSuccess(onNotify)
+                                    .onFailure { onNotify(it.message ?: "Unable to open Default Apps") }
+                            },
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("settings_system_default_apps_button"),
+                        ) {
+                            Icon(Icons.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(17.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Default Apps", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                } else {
+                    Button(
+                        onClick = {
+                            DefaultFileManagerHelper.triggerSetAsDefault(context, status)
+                                .onSuccess(onNotify)
+                                .onFailure { onNotify(it.message ?: "Unable to open default file manager prompt") }
+                        },
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_set_default_file_manager_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.FolderSpecial,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = if (status.hasOtherDefault) {
+                                "Clear ${status.currentDefaultLabel ?: "Current"} Default"
+                            } else {
+                                "Set Folio as Default"
+                            },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                DefaultFileManagerHelper.openSystemDefaultAppsSettings(context)
+                                    .onSuccess(onNotify)
+                                    .onFailure { onNotify(it.message ?: "Unable to open Default Apps") }
+                            },
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("settings_system_default_apps_button"),
+                        ) {
+                            Icon(Icons.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Default Apps", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                DefaultFileManagerHelper.openFolioDefaultsSettings(context)
+                                    .onSuccess(onNotify)
+                                    .onFailure { onNotify(it.message ?: "Unable to open Folio defaults") }
+                            },
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("settings_folio_defaults_button"),
+                        ) {
+                            Icon(Icons.Rounded.AppSettingsAlt, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Folio Defaults", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+            }
+        }
+
+        // 4. Save All Settings, Snapshot & JSON Backup/Restore
         item(key = "save_all_settings_card") {
             val savedSubtitle = remember(settingsLastSavedAt) {
                 if (settingsLastSavedAt > 0L) {

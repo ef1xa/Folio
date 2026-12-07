@@ -64,16 +64,33 @@ class MainActivity : ComponentActivity() {
                 fileManagerViewModel.onExternalUsbAttachIntent()
             }
             Intent.ACTION_VIEW -> {
+                if (intent.getBooleanExtra(com.example.data.DefaultFileManagerHelper.EXTRA_DEFAULT_CHOOSER_PROBE, false)) {
+                    intent.removeExtra(com.example.data.DefaultFileManagerHelper.EXTRA_DEFAULT_CHOOSER_PROBE)
+                    fileManagerViewModel.notifyFeedback("Folio selected as default file manager")
+                    return
+                }
                 val dataUri = intent.data
                 val hintPathOrUuid = dataUri?.let { uri ->
                     when (uri.scheme) {
                         "file" -> uri.path
                         "content" -> {
-                            // Extracts volume UUID from URIs like
-                            // content://com.android.externalstorage.documents/root/1234-5678
-                            uri.lastPathSegment
-                                ?.substringBefore(':')
-                                ?.takeIf { it.isNotBlank() && !it.equals("primary", ignoreCase = true) }
+                            // Supports both root URIs (root/1234-5678) and document directory URIs
+                            // (document/primary:Download or document/1234-5678:DCIM)
+                            val segment = uri.lastPathSegment
+                            if (segment != null && segment.contains(':')) {
+                                val volume = segment.substringBefore(':')
+                                val relPath = segment.substringAfter(':').trim('/')
+                                if (volume.equals("primary", ignoreCase = true)) {
+                                    if (relPath.isEmpty()) "/storage/emulated/0" else "/storage/emulated/0/$relPath"
+                                } else if (volume.isNotBlank()) {
+                                    if (relPath.isEmpty()) volume else "/storage/$volume/$relPath"
+                                } else {
+                                    null
+                                }
+                            } else {
+                                segment
+                                    ?.takeIf { it.isNotBlank() && !it.equals("primary", ignoreCase = true) }
+                            }
                         }
                         else -> uri.path
                     }

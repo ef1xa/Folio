@@ -40,10 +40,12 @@ import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.CloudUpload
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FolderZip
+import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
@@ -72,7 +74,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -81,6 +87,7 @@ import com.example.model.formatFileSize
 import com.example.network.DriveDiskEntry
 import com.example.network.DriveSection
 import com.example.network.DriveSortOption
+import com.example.network.GoogleDriveAuthManager
 import com.example.ui.components.fileTypeAccent
 import com.example.ui.components.fileTypeIcon
 import com.example.viewmodel.DriveTransferDirection
@@ -955,6 +962,16 @@ private fun DisconnectedDriveDiskView(
             }
         }
 
+        if (state.isAuthConfigError) {
+            item(key = "gdrive_oauth_setup_guide") {
+                DriveAndroidOAuthSetupCard(
+                    packageName = state.installedPackageName,
+                    sha1Fingerprint = state.installedApkSha1,
+                    onRetry = onConnectDisk,
+                )
+            }
+        }
+
         // Quick Drive App / SAF Transfer Fallback Card
         item(key = "gdrive_app_fallback") {
             Surface(
@@ -1055,6 +1072,170 @@ private fun DisconnectedDriveDiskView(
             }
             items(state.recentTransfers.take(6), key = { it.id }) { record ->
                 DriveTransferHistoryRow(record = record)
+            }
+        }
+    }
+}
+
+@Composable
+private fun DriveAndroidOAuthSetupCard(
+    packageName: String,
+    sha1Fingerprint: String,
+    onRetry: () -> Unit,
+) {
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+    var copiedLabel by remember { mutableStateOf<String?>(null) }
+
+    fun openExternalUrl(url: String) {
+        runCatching {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+        }
+    }
+
+    Surface(
+        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f),
+        shape = RoundedCornerShape(20.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.4f)),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Key,
+                    contentDescription = "Android OAuth Setup",
+                    tint = MaterialTheme.colorScheme.secondary,
+                    modifier = Modifier.size(20.dp),
+                )
+                Text(
+                    text = "One-Time Android OAuth Registration",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+
+            Text(
+                text = "Google Play Services requires an Android OAuth 2.0 Client ID in Google Cloud Console matching this APK's package name and SHA-1 fingerprint, plus the Google Drive API enabled:",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            OAuthCopyFieldRow(
+                label = "Package Name",
+                value = packageName.ifBlank { "com.aistudio.foliofiles.kxmpzr" },
+                copied = copiedLabel == "pkg",
+                onCopy = {
+                    clipboard.setText(AnnotatedString(packageName.ifBlank { "com.aistudio.foliofiles.kxmpzr" }))
+                    copiedLabel = "pkg"
+                },
+            )
+
+            if (sha1Fingerprint.isNotBlank()) {
+                OAuthCopyFieldRow(
+                    label = "APK Signing SHA-1",
+                    value = sha1Fingerprint,
+                    copied = copiedLabel == "sha1",
+                    onCopy = {
+                        clipboard.setText(AnnotatedString(sha1Fingerprint))
+                        copiedLabel = "sha1"
+                    },
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedButton(
+                    onClick = {
+                        openExternalUrl(
+                            "https://console.cloud.google.com/apis/credentials?project=${GoogleDriveAuthManager.CLOUD_PROJECT_ID}",
+                        )
+                    },
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(44.dp),
+                ) {
+                    Text("Cloud Credentials", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                OutlinedButton(
+                    onClick = {
+                        openExternalUrl(
+                            "https://console.cloud.google.com/apis/library/drive.googleapis.com?project=${GoogleDriveAuthManager.CLOUD_PROJECT_ID}",
+                        )
+                    },
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(44.dp),
+                ) {
+                    Text("Enable Drive API", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+
+            FilledTonalButton(
+                onClick = onRetry,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(44.dp),
+            ) {
+                Icon(Icons.Rounded.Refresh, contentDescription = "Retry sign-in", modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Retry Sign-In")
+            }
+        }
+    }
+}
+
+@Composable
+private fun OAuthCopyFieldRow(
+    label: String,
+    value: String,
+    copied: Boolean,
+    onCopy: () -> Unit,
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = if (copied) "$label (Copied)" else label,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (copied) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    text = value,
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            IconButton(onClick = onCopy) {
+                Icon(
+                    imageVector = Icons.Rounded.ContentCopy,
+                    contentDescription = "Copy $label",
+                    modifier = Modifier.size(18.dp),
+                )
             }
         }
     }

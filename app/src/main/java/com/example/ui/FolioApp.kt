@@ -1172,6 +1172,7 @@ fun FolioApp(
                                 onToggleShowHiddenFiles = viewModel::setShowHiddenFiles,
                                 onToggleShowFolderSizes = viewModel::setShowFolderSizes,
                                 onToggleShowFileTimestamps = viewModel::setShowFileTimestamps,
+                                onNotify = viewModel::notifyFeedback,
                                 modifier = bodyModifier,
                             )
                         }

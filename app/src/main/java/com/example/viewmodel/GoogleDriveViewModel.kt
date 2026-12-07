@@ -77,6 +77,8 @@ data class GoogleDriveUiState(
     val recentTransfers: List<DriveTransferRecord> = emptyList(),
     val error: String? = null,
     val isAuthConfigError: Boolean = false,
+    val installedPackageName: String = "",
+    val installedApkSha1: String = "",
     val feedbackMessage: Pair<Long, String>? = null,
     val localFilesChangedNonce: Long = 0L,
 ) {
@@ -107,6 +109,8 @@ class GoogleDriveViewModel(application: Application) : AndroidViewModel(applicat
     private val _uiState = MutableStateFlow(
         GoogleDriveUiState(
             isDriveAppInstalled = GoogleDriveShareHelper.isGoogleDriveAppInstalled(appContext),
+            installedPackageName = authManager.installedPackageName(),
+            installedApkSha1 = authManager.readInstalledApkSigningSha1().orEmpty(),
         )
     )
     val uiState: StateFlow<GoogleDriveUiState> = _uiState.asStateFlow()

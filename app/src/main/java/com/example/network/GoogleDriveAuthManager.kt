@@ -2,6 +2,8 @@ package com.example.network
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import androidx.activity.result.IntentSenderRequest
 import com.google.android.gms.auth.api.identity.AuthorizationRequest
 import com.google.android.gms.auth.api.identity.Identity
@@ -9,6 +11,8 @@ import com.google.android.gms.common.api.ApiException
 import com.google.android.gms.common.api.CommonStatusCodes
 import com.google.android.gms.common.api.Scope
 import kotlinx.coroutines.suspendCancellableCoroutine
+import java.security.MessageDigest
+import java.util.Locale
 import kotlin.coroutines.resume
 
 sealed interface DriveAuthOutcome {
@@ -113,28 +117,64 @@ class GoogleDriveAuthManager(context: Context) {
     }
 
     private fun mapException(err: Exception): DriveAuthOutcome {
+        val rawMsg = err.localizedMessage.orEmpty()
+        val isUnregistered = rawMsg.contains("UNREGISTERED_ON_API_CONSOLE", ignoreCase = true)
+        if (isUnregistered) {
+            return DriveAuthOutcome.Failure(
+                message = "This APK's package name and SHA-1 signing certificate are not registered as an Android OAuth client in Google Cloud Console yet. Add them below, enable the Google Drive API, and tap Retry.",
+                isConfigError = true,
+            )
+        }
         if (err is ApiException) {
             return when (err.statusCode) {
                 CommonStatusCodes.CANCELED -> DriveAuthOutcome.Failure("Google Drive sign-in was cancelled.")
                 CommonStatusCodes.NETWORK_ERROR -> DriveAuthOutcome.Failure("Network error while contacting Google. Check your internet connection.")
                 CommonStatusCodes.DEVELOPER_ERROR -> DriveAuthOutcome.Failure(
-                    message = "OAuth client configuration mismatch for this build's package/signing certificate (code 10). Ensure your Google Cloud Android OAuth client matches this APK's SHA-1 fingerprint.",
+                    message = "OAuth client configuration mismatch for this build's package/signing certificate (code 10). Add the Android OAuth client details below in Google Cloud Console.",
                     isConfigError = true,
                 )
                 CommonStatusCodes.SIGN_IN_REQUIRED -> DriveAuthOutcome.Failure("Please sign in to a Google account on this device first.")
                 else -> DriveAuthOutcome.Failure(
-                    err.localizedMessage?.takeIf { it.isNotBlank() }
+                    rawMsg.takeIf { it.isNotBlank() }
                         ?: "Google authorization failed (code ${err.statusCode}).",
                 )
             }
         }
         return DriveAuthOutcome.Failure(
-            err.localizedMessage?.takeIf { it.isNotBlank() } ?: "Google Drive authorization failed.",
+            rawMsg.takeIf { it.isNotBlank() } ?: "Google Drive authorization failed.",
         )
     }
 
+    fun installedPackageName(): String = appContext.packageName
+
+    /**
+     * Reads the live SHA-1 signing certificate fingerprint of the currently installed APK
+     * so users can copy the exact fingerprint required for Android OAuth client registration.
+     */
+    @Suppress("DEPRECATION")
+    fun readInstalledApkSigningSha1(): String? = runCatching {
+        val pm = appContext.packageManager
+        val certBytes: ByteArray? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val pkgInfo = pm.getPackageInfo(appContext.packageName, PackageManager.GET_SIGNING_CERTIFICATES)
+            val signingInfo = pkgInfo.signingInfo
+            val signatures = if (signingInfo?.hasMultipleSigners() == true) {
+                signingInfo.apkContentsSigners
+            } else {
+                signingInfo?.signingCertificateHistory
+            }
+            signatures?.firstOrNull()?.toByteArray()
+        } else {
+            val pkgInfo = pm.getPackageInfo(appContext.packageName, PackageManager.GET_SIGNATURES)
+            pkgInfo.signatures?.firstOrNull()?.toByteArray()
+        }
+        val bytes = certBytes ?: return@runCatching null
+        val digest = MessageDigest.getInstance("SHA-1").digest(bytes)
+        digest.joinToString(":") { b -> String.format(Locale.US, "%02X", b) }
+    }.getOrNull()
+
     companion object {
         const val DRIVE_SCOPE = "https://www.googleapis.com/auth/drive"
+        const val CLOUD_PROJECT_ID = "gen-lang-client-0004265647"
         private const val PREFS_NAME = "folio_gdrive_disk_prefs"
         private const val KEY_WAS_CONNECTED = "was_connected"
     }
