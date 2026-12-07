@@ -1472,6 +1472,18 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         deferred?.complete(resolution)
     }
 
+    private suspend fun awaitConflict(conflict: TransferConflict): ConflictResolution {
+        val deferred = CompletableDeferred<ConflictResolution>()
+        conflictDeferred = deferred
+        _uiState.update { it.copy(activeConflict = conflict, isTransferBackgrounded = false) }
+        return try {
+            deferred.await()
+        } finally {
+            if (conflictDeferred === deferred) conflictDeferred = null
+            _uiState.update { it.copy(activeConflict = null) }
+        }
+    }
+
     fun cancelTransfer() {
         conflictDeferred?.cancel()
         conflictDeferred = null
@@ -1601,33 +1613,96 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun createTextFile(name: String, content: String) {
-        viewModelScope.launch {
-            val currentPath = _uiState.value.currentDirPath
-            val safTree = _uiState.value.activeDrive?.safTreeUri
-            if (currentPath.startsWith("content://") && !safTree.isNullOrBlank()) {
-                safUsb.createTextFile(Uri.parse(safTree), currentPath, name, content)
-                    .onSuccess { createdName ->
-                        appLogger.log(AppLogCategory.FILES, "Created USB file \"$createdName\"")
-                        showFeedback("Created \"$createdName\"")
+        if (transferJob?.isActive == true) {
+            showFeedback("Another operation is already in progress")
+            return
+        }
+        transferJob = viewModelScope.launch {
+            try {
+                val currentPath = _uiState.value.currentDirPath
+                val safTree = _uiState.value.activeDrive?.safTreeUri
+                val contentBytes = content.toByteArray(Charsets.UTF_8).size.toLong()
+                if (currentPath.startsWith("content://") && !safTree.isNullOrBlank()) {
+                    val treeUri = Uri.parse(safTree)
+                    val cleanName = safUsb.sanitizeName(name)
+                    if (cleanName.isBlank()) {
+                        showFeedback("File name cannot be empty")
+                        return@launch
+                    }
+                    val existing = safUsb.findExistingChild(treeUri, currentPath, cleanName)
+                    if (existing != null) {
+                        val choice = awaitConflict(
+                            TransferConflict(
+                                fileName = cleanName,
+                                sourcePath = cleanName,
+                                destPath = existing.path,
+                                sourceSizeBytes = contentBytes,
+                                destSizeBytes = existing.sizeBytes,
+                                sourceLastModified = System.currentTimeMillis(),
+                                destLastModified = existing.lastModified,
+                                isDirectory = existing.isDirectory,
+                            )
+                        )
+                        if (choice == ConflictResolution.SKIP || choice == ConflictResolution.SKIP_ALL) {
+                            showFeedback("Skipped \"$cleanName\"")
+                            return@launch
+                        }
+                    }
+                    safUsb.createTextFile(treeUri, currentPath, name, content, overwriteExistingUri = existing?.path)
+                        .onSuccess { createdName ->
+                            val verb = if (existing != null) "Replaced" else "Created"
+                            appLogger.log(AppLogCategory.FILES, "$verb USB file \"$createdName\"")
+                            showFeedback("$verb \"$createdName\"")
+                            refreshAll()
+                        }
+                        .onFailure { err ->
+                            appLogger.logError(AppLogCategory.FILES, "Create file failed", err)
+                            showFeedback(err.message ?: "Could not create file")
+                        }
+                    return@launch
+                }
+                val dir = File(currentPath)
+                val cleanName = repository.sanitizeName(name)
+                if (cleanName.isBlank()) {
+                    showFeedback("File name cannot be empty")
+                    return@launch
+                }
+                val existing = File(dir, cleanName)
+                val existed = existing.exists()
+                if (existed) {
+                    val choice = awaitConflict(
+                        TransferConflict(
+                            fileName = cleanName,
+                            sourcePath = cleanName,
+                            destPath = existing.absolutePath,
+                            sourceSizeBytes = contentBytes,
+                            destSizeBytes = if (existing.isDirectory) 0L else existing.length(),
+                            sourceLastModified = System.currentTimeMillis(),
+                            destLastModified = existing.lastModified(),
+                            isDirectory = existing.isDirectory,
+                        )
+                    )
+                    if (choice == ConflictResolution.SKIP || choice == ConflictResolution.SKIP_ALL) {
+                        showFeedback("Skipped \"$cleanName\"")
+                        return@launch
+                    }
+                }
+                repository.createTextFile(dir, name, content, overwrite = existed)
+                    .onSuccess { created ->
+                        val verb = if (existed) "Replaced" else "Created"
+                        appLogger.log(AppLogCategory.FILES, "$verb file \"${created.name}\"")
+                        showFeedback("$verb \"${created.name}\"")
                         refreshAll()
                     }
                     .onFailure { err ->
                         appLogger.logError(AppLogCategory.FILES, "Create file failed", err)
                         showFeedback(err.message ?: "Could not create file")
                     }
-                return@launch
+            } catch (_: CancellationException) {
+                // Handled by cancelTransfer()
+            } finally {
+                _uiState.update { it.copy(activeConflict = null) }
             }
-            val dir = File(currentPath)
-            repository.createTextFile(dir, name, content)
-                .onSuccess { created ->
-                    appLogger.log(AppLogCategory.FILES, "Created file \"${created.name}\"")
-                    showFeedback("Created \"${created.name}\"")
-                    refreshAll()
-                }
-                .onFailure { err ->
-                    appLogger.logError(AppLogCategory.FILES, "Create file failed", err)
-                    showFeedback(err.message ?: "Could not create file")
-                }
         }
     }
 
@@ -1768,12 +1843,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                     operationLabel = operationLabel,
                     destinationName = targetFolderName,
                     onProgress = reportProgress,
-                    onConflict = { conflict ->
-                        val deferred = CompletableDeferred<ConflictResolution>()
-                        conflictDeferred = deferred
-                        _uiState.update { it.copy(activeConflict = conflict, isTransferBackgrounded = false) }
-                        deferred.await()
-                    },
+                    onConflict = ::awaitConflict,
                 )
             } else {
                 val targetDir = File(targetFolderPath)
@@ -1784,12 +1854,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                     operationLabel = operationLabel,
                     destinationName = targetFolderName,
                     onProgress = reportProgress,
-                    onConflict = { conflict ->
-                        val deferred = CompletableDeferred<ConflictResolution>()
-                        conflictDeferred = deferred
-                        _uiState.update { it.copy(activeConflict = conflict, isTransferBackgrounded = false) }
-                        deferred.await()
-                    },
+                    onConflict = ::awaitConflict,
                 )
             }
 
@@ -1869,35 +1934,63 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
             items.first().file.parentFile ?: File(_uiState.value.currentDirPath)
         }
 
-        val outputFile = resolveUniqueArchiveFile(targetDir, cleanedBase, format.extension)
+        val outputFile = File(targetDir, "$cleanedBase.${format.extension}")
         _uiState.update { it.copy(selectedPaths = emptySet(), isTransferBackgrounded = false) }
         val appContext = getApplication<Application>()
 
         transferJob = viewModelScope.launch {
-            val result = ArchiveManager.packFiles(
-                sources = items.map { it.file },
-                outputFile = outputFile,
-                format = format,
-                compressionLevel = level,
-                onProgress = { progress ->
-                    _uiState.update { it.copy(transferProgress = progress) }
-                    if (_uiState.value.backgroundFileOpsEnabled || _uiState.value.isTransferBackgrounded) {
-                        FolioTransferService.startOrUpdate(appContext, progress, ::cancelTransfer)
+            try {
+                if (outputFile.exists()) {
+                    val estimatedSourceSize = items.sumOf { it.sizeBytes.coerceAtLeast(0L) }
+                    val choice = awaitConflict(
+                        TransferConflict(
+                            fileName = outputFile.name,
+                            sourcePath = "${items.size} item(s)",
+                            destPath = outputFile.absolutePath,
+                            sourceSizeBytes = estimatedSourceSize,
+                            destSizeBytes = if (outputFile.isDirectory) 0L else outputFile.length(),
+                            sourceLastModified = System.currentTimeMillis(),
+                            destLastModified = outputFile.lastModified(),
+                            isDirectory = outputFile.isDirectory,
+                        )
+                    )
+                    if (choice == ConflictResolution.SKIP || choice == ConflictResolution.SKIP_ALL) {
+                        showFeedback("Skipped \"${outputFile.name}\"")
+                        return@launch
                     }
-                },
-            )
+                    if (outputFile.isDirectory) {
+                        withContext(Dispatchers.IO) { outputFile.deleteRecursively() }
+                    }
+                }
 
-            FolioTransferService.stop(appContext)
-            _uiState.update { it.copy(transferProgress = null, isTransferBackgrounded = false, activeConflict = null) }
+                val result = ArchiveManager.packFiles(
+                    sources = items.map { it.file },
+                    outputFile = outputFile,
+                    format = format,
+                    compressionLevel = level,
+                    onProgress = { progress ->
+                        _uiState.update { it.copy(transferProgress = progress) }
+                        if (_uiState.value.backgroundFileOpsEnabled || _uiState.value.isTransferBackgrounded) {
+                            FolioTransferService.startOrUpdate(appContext, progress, ::cancelTransfer)
+                        }
+                    },
+                )
 
-            result.onSuccess { created ->
-                appLogger.log(AppLogCategory.ARCHIVE, "Packed ${items.size} item(s) into \"${created.name}\" (${formatFileSize(created.length())})")
-                showFeedback("Packed \"${created.name}\" (${formatFileSize(created.length())})")
-                refreshAll()
-            }.onFailure { err ->
-                appLogger.logError(AppLogCategory.ARCHIVE, "Archive packing failed", err)
-                showFeedback(err.message ?: "Could not create archive")
-                refreshAll()
+                FolioTransferService.stop(appContext)
+                _uiState.update { it.copy(transferProgress = null, isTransferBackgrounded = false, activeConflict = null) }
+
+                result.onSuccess { created ->
+                    appLogger.log(AppLogCategory.ARCHIVE, "Packed ${items.size} item(s) into \"${created.name}\" (${formatFileSize(created.length())})")
+                    showFeedback("Packed \"${created.name}\" (${formatFileSize(created.length())})")
+                    refreshAll()
+                }.onFailure { err ->
+                    appLogger.logError(AppLogCategory.ARCHIVE, "Archive packing failed", err)
+                    showFeedback(err.message ?: "Could not create archive")
+                    refreshAll()
+                }
+            } catch (_: CancellationException) {
+                FolioTransferService.stop(appContext)
+                _uiState.update { it.copy(transferProgress = null, isTransferBackgrounded = false, activeConflict = null) }
             }
         }
     }
@@ -1930,12 +2023,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                         FolioTransferService.startOrUpdate(appContext, progress, ::cancelTransfer)
                     }
                 },
-                onConflict = { conflict ->
-                    val deferred = CompletableDeferred<ConflictResolution>()
-                    conflictDeferred = deferred
-                    _uiState.update { it.copy(activeConflict = conflict, isTransferBackgrounded = false) }
-                    deferred.await()
-                },
+                onConflict = ::awaitConflict,
             )
 
             FolioTransferService.stop(appContext)
@@ -1976,16 +2064,6 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                 refreshAll()
             }
         }
-    }
-
-    private fun resolveUniqueArchiveFile(parentDir: File, baseName: String, extension: String): File {
-        var candidate = File(parentDir, "$baseName.$extension")
-        var counter = 1
-        while (candidate.exists()) {
-            candidate = File(parentDir, "$baseName ($counter).$extension")
-            counter++
-        }
-        return candidate
     }
 
     fun moveItemsToParent(items: List<FileItem>) {
@@ -2108,27 +2186,76 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun performUndo(action: UndoAction) {
-        viewModelScope.launch {
-            when (action) {
-                is UndoAction.RestoreFromTrash -> {
-                    action.entries.forEach { repository.restoreFromTrash(it) }
-                    showFeedback("Restored ${action.entries.size} item(s)")
-                    refreshAll()
+        when (action) {
+            is UndoAction.RestoreFromTrash -> {
+                restoreTrashEntriesInternal(action.entries)
+            }
+            is UndoAction.ReverseMove -> {
+                if (transferJob?.isActive == true) {
+                    showFeedback("Another operation is already in progress")
+                    return
                 }
-                is UndoAction.ReverseMove -> {
-                    val reversedPairs = mutableListOf<Pair<String, String>>()
+                val appContext = getApplication<Application>()
+                transferJob = viewModelScope.launch {
+                    val grouped = LinkedHashMap<File, MutableList<File>>()
                     for ((oldAbs, newAbs) in action.movedAbsolutePairs) {
                         val currentFile = File(newAbs)
                         val origParent = File(oldAbs).parentFile ?: continue
                         if (currentFile.exists() && origParent.exists()) {
-                            repository.moveFiles(listOf(currentFile), origParent).getOrNull()?.let {
-                                reversedPairs.addAll(it)
-                            }
+                            grouped.getOrPut(origParent) { mutableListOf() }.add(currentFile)
                         }
                     }
+                    val reversedPairs = mutableListOf<Pair<String, String>>()
+                    var totalSkipped = 0
+                    var totalReplaced = 0
+                    var wasCancelled = false
+                    var lastError: Throwable? = null
+
+                    for ((origParent, files) in grouped) {
+                        val res = repository.transferFiles(
+                            files = files,
+                            targetDir = origParent,
+                            isMove = true,
+                            operationLabel = "Undoing move",
+                            destinationName = origParent.name,
+                            onProgress = { progress ->
+                                _uiState.update { it.copy(transferProgress = progress) }
+                                if (_uiState.value.backgroundFileOpsEnabled || _uiState.value.isTransferBackgrounded) {
+                                    FolioTransferService.startOrUpdate(appContext, progress, ::cancelTransfer)
+                                }
+                            },
+                            onConflict = ::awaitConflict,
+                        )
+                        res.onSuccess { summary ->
+                            reversedPairs.addAll(summary.movedAbsolutePairs)
+                            totalSkipped += summary.skippedCount
+                            totalReplaced += summary.replacedCount
+                            if (summary.cancelled) wasCancelled = true
+                        }.onFailure { err ->
+                            lastError = err
+                        }
+                        if (wasCancelled) break
+                    }
+
+                    FolioTransferService.stop(appContext)
+                    _uiState.update { it.copy(transferProgress = null, isTransferBackgrounded = false, activeConflict = null) }
+                    conflictDeferred = null
+
                     if (reversedPairs.isNotEmpty()) {
                         preferences.remapPaths(reversedPairs)
-                        showFeedback("Move undone")
+                    }
+                    when {
+                        wasCancelled -> showFeedback("Undo cancelled")
+                        reversedPairs.isNotEmpty() -> {
+                            val msg = buildString {
+                                append("Move undone")
+                                if (totalReplaced > 0) append(" ($totalReplaced replaced)")
+                                if (totalSkipped > 0) append(", $totalSkipped skipped")
+                            }
+                            showFeedback(msg)
+                        }
+                        totalSkipped > 0 -> showFeedback("Skipped $totalSkipped conflicting item(s)")
+                        lastError != null -> showFeedback(lastError?.message ?: "Could not undo move")
                     }
                     refreshAll()
                 }
@@ -2137,13 +2264,44 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun restoreTrashEntry(entry: TrashEntry) {
-        viewModelScope.launch {
-            repository.restoreFromTrash(entry)
-                .onSuccess {
-                    showFeedback("Restored \"${entry.displayName}\"")
-                    refreshAll()
+        restoreTrashEntriesInternal(listOf(entry))
+    }
+
+    private fun restoreTrashEntriesInternal(entries: List<TrashEntry>) {
+        if (entries.isEmpty()) return
+        if (transferJob?.isActive == true) {
+            showFeedback("Another operation is already in progress")
+            return
+        }
+        transferJob = viewModelScope.launch {
+            val result = repository.restoreFromTrashEntries(
+                entries = entries,
+                onConflict = ::awaitConflict,
+            )
+            _uiState.update { it.copy(activeConflict = null) }
+            conflictDeferred = null
+
+            result.onSuccess { summary ->
+                val message = when {
+                    summary.cancelled -> "Restore cancelled"
+                    summary.completedCount > 0 && entries.size == 1 && summary.skippedCount == 0 -> {
+                        val suffix = if (summary.replacedCount > 0) " (replaced existing)" else ""
+                        "Restored \"${entries.first().displayName}\"$suffix"
+                    }
+                    summary.completedCount > 0 -> buildString {
+                        append("Restored ${summary.completedCount} item(s)")
+                        if (summary.replacedCount > 0) append(" (${summary.replacedCount} replaced)")
+                        if (summary.skippedCount > 0) append(", ${summary.skippedCount} skipped")
+                    }
+                    summary.skippedCount > 0 -> "Skipped ${summary.skippedCount} conflicting item(s)"
+                    else -> "Nothing to restore"
                 }
-                .onFailure { err -> showFeedback(err.message ?: "Restore failed") }
+                showFeedback(message)
+                refreshAll()
+            }.onFailure { err ->
+                showFeedback(err.message ?: "Restore failed")
+                refreshAll()
+            }
         }
     }
 
@@ -2169,58 +2327,78 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
 
     fun importUris(uris: List<Uri>) {
         if (uris.isEmpty()) return
-        viewModelScope.launch {
-            val currentPath = _uiState.value.currentDirPath
-            if (currentPath.startsWith("content://")) {
-                val app = getApplication<Application>()
-                val res = withContext(Dispatchers.IO) {
-                    runCatching {
-                        val resolver = app.contentResolver
-                        val parentUri = Uri.parse(currentPath)
-                        var imported = 0
-                        for (uri in uris) {
-                            val displayName = resolver.query(
-                                uri,
-                                arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
-                                null,
-                                null,
-                                null,
-                            )?.use { c ->
-                                if (c.moveToFirst()) c.getString(0) else null
-                            }?.takeIf { it.isNotBlank() } ?: "imported_${System.currentTimeMillis()}"
-                            val mime = resolver.getType(uri)
-                                ?: com.example.model.inferMimeTypeFromName(displayName)
-                            val created = android.provider.DocumentsContract.createDocument(
-                                resolver,
-                                parentUri,
-                                mime,
-                                displayName,
-                            ) ?: continue
-                            resolver.openInputStream(uri)?.use { input ->
-                                resolver.openOutputStream(created, "w")?.use { output ->
-                                    input.copyTo(output, bufferSize = 64 * 1024)
-                                }
-                            }
-                            imported++
-                        }
-                        imported
+        if (transferJob?.isActive == true) {
+            showFeedback("Another operation is already in progress")
+            return
+        }
+        val currentPath = _uiState.value.currentDirPath
+        val destName = _uiState.value.breadcrumbs.lastOrNull()?.name ?: _uiState.value.activeRootLabel
+        val safTree = _uiState.value.activeDrive?.safTreeUri
+        val appContext = getApplication<Application>()
+        _uiState.update { it.copy(isTransferBackgrounded = false) }
+
+        transferJob = viewModelScope.launch {
+            val reportProgress: (TransferProgressState) -> Unit = { progress ->
+                _uiState.update { it.copy(transferProgress = progress) }
+                if (_uiState.value.backgroundFileOpsEnabled || _uiState.value.isTransferBackgrounded) {
+                    FolioTransferService.startOrUpdate(
+                        context = appContext,
+                        progress = progress,
+                        onCancelRequested = ::cancelTransfer,
+                    )
+                }
+            }
+
+            val isSafDest = currentPath.startsWith("content://") && !safTree.isNullOrBlank()
+            val result = if (isSafDest) {
+                safUsb.importFromUris(
+                    treeUri = Uri.parse(safTree!!),
+                    parentDocUriString = currentPath,
+                    uris = uris,
+                    destinationName = destName,
+                    onProgress = reportProgress,
+                    onConflict = ::awaitConflict,
+                )
+            } else {
+                repository.importFromUris(
+                    uris = uris,
+                    targetDir = File(currentPath),
+                    destinationName = destName,
+                    onProgress = reportProgress,
+                    onConflict = ::awaitConflict,
+                )
+            }
+
+            FolioTransferService.stop(appContext)
+            _uiState.update { it.copy(transferProgress = null, isTransferBackgrounded = false, activeConflict = null) }
+            conflictDeferred = null
+
+            result.onSuccess { summary ->
+                if (summary.cancelled) {
+                    showFeedback("Import cancelled")
+                    refreshAll()
+                    return@onSuccess
+                }
+                val suffixDest = if (isSafDest) " to USB drive" else ""
+                val message = buildString {
+                    if (summary.completedCount > 0) {
+                        append("Imported ${summary.completedCount} file(s)$suffixDest")
+                        if (summary.replacedCount > 0) append(" (${summary.replacedCount} replaced)")
+                        if (summary.skippedCount > 0) append(", ${summary.skippedCount} skipped")
+                    } else if (summary.skippedCount > 0) {
+                        append("Skipped ${summary.skippedCount} conflicting file(s)")
+                    } else {
+                        append("No files imported")
                     }
                 }
-                res.onSuccess { count ->
-                    showFeedback("Imported $count file(s) to USB drive")
-                    refreshAll()
-                }.onFailure { err ->
-                    showFeedback(err.message ?: "USB import failed")
-                }
-                return@launch
+                appLogger.log(AppLogCategory.FILES, message)
+                showFeedback(message)
+                refreshAll()
+            }.onFailure { err ->
+                appLogger.logError(AppLogCategory.FILES, "Import failed", err)
+                showFeedback(err.message ?: "Import failed")
+                refreshAll()
             }
-            val dir = File(currentPath)
-            repository.importFromUris(uris, dir)
-                .onSuccess { count ->
-                    showFeedback("Imported $count file(s)")
-                    refreshAll()
-                }
-                .onFailure { err -> showFeedback(err.message ?: "Import failed") }
         }
     }
 

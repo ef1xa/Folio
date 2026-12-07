@@ -3,6 +3,7 @@ package com.example.data
 import android.content.Context
 import android.net.Uri
 import android.provider.DocumentsContract
+import android.provider.OpenableColumns
 import android.system.Os
 import com.example.model.BreadcrumbSegment
 import com.example.model.ConflictResolution
@@ -214,15 +215,32 @@ class SafUsbRepository(private val context: Context) {
         }
     }
 
+    suspend fun findExistingChild(
+        treeUri: Uri,
+        parentDocUriString: String,
+        desiredName: String,
+    ): FileItem? = withContext(Dispatchers.IO) {
+        val clean = sanitizeName(desiredName)
+        if (clean.isBlank()) return@withContext null
+        val parentDocId = extractDocId(parentDocUriString, treeUri)
+        queryChildren(treeUri, parentDocId)
+            .firstOrNull { it.name.equals(clean, ignoreCase = true) }
+            ?.toFileItem(treeUri)
+    }
+
     suspend fun createTextFile(
         treeUri: Uri,
         parentDocUriString: String,
         rawName: String,
         content: String,
+        overwriteExistingUri: String? = null,
     ): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
             val clean = sanitizeName(rawName)
             require(clean.isNotBlank()) { "File name cannot be empty." }
+            if (!overwriteExistingUri.isNullOrBlank()) {
+                runCatching { DocumentsContract.deleteDocument(resolver, Uri.parse(overwriteExistingUri)) }
+            }
             val parentUri = Uri.parse(parentDocUriString)
             val mime = inferMimeTypeFromName(clean)
             val created = DocumentsContract.createDocument(resolver, parentUri, mime, clean)
@@ -232,6 +250,221 @@ class SafUsbRepository(private val context: Context) {
                 out.flush()
             } ?: error("Could not write file on USB drive.")
             clean
+        }
+    }
+
+    suspend fun importFromUris(
+        treeUri: Uri,
+        parentDocUriString: String,
+        uris: List<Uri>,
+        destinationName: String,
+        onProgress: (TransferProgressState) -> Unit,
+        onConflict: suspend (TransferConflict) -> ConflictResolution,
+    ): Result<TransferResultSummary> = withContext(Dispatchers.IO) {
+        try {
+            onProgress(
+                TransferProgressState(
+                    operationLabel = "Importing",
+                    destinationName = destinationName,
+                    currentFileName = "Preparing files…",
+                    completedFiles = 0,
+                    totalFiles = uris.size.coerceAtLeast(1),
+                    bytesTransferred = 0L,
+                    totalBytes = 0L,
+                    speedBytesPerSec = 0L,
+                    isPreparing = true,
+                )
+            )
+
+            data class UriSpec(val uri: Uri, val name: String, val sizeBytes: Long, val lastModified: Long, val mime: String)
+
+            val specs = uris.map { uri ->
+                ensureActive()
+                var name: String? = null
+                var size = 0L
+                var lastMod = 0L
+                runCatching {
+                    resolver.query(
+                        uri,
+                        arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
+                        null,
+                        null,
+                        null,
+                    )?.use { c ->
+                        if (c.moveToFirst()) {
+                            val nameIdx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                            val sizeIdx = c.getColumnIndex(OpenableColumns.SIZE)
+                            if (nameIdx >= 0 && !c.isNull(nameIdx)) name = c.getString(nameIdx)
+                            if (sizeIdx >= 0 && !c.isNull(sizeIdx)) size = c.getLong(sizeIdx).coerceAtLeast(0L)
+                        }
+                    }
+                }
+                runCatching {
+                    resolver.query(
+                        uri,
+                        arrayOf(DocumentsContract.Document.COLUMN_LAST_MODIFIED),
+                        null,
+                        null,
+                        null,
+                    )?.use { c ->
+                        if (c.moveToFirst() && !c.isNull(0)) lastMod = c.getLong(0).coerceAtLeast(0L)
+                    }
+                }
+                val clean = sanitizeName(name?.takeIf { it.isNotBlank() } ?: "imported_${System.currentTimeMillis()}")
+                    .ifBlank { "imported_${System.currentTimeMillis()}" }
+                val mime = resolver.getType(uri) ?: inferMimeTypeFromName(clean)
+                UriSpec(uri, clean, size, lastMod, mime)
+            }
+
+            val totalFiles = specs.size.coerceAtLeast(1)
+            val totalBytes = specs.sumOf { it.sizeBytes }
+            val parentUri = Uri.parse(parentDocUriString)
+            val parentDocId = extractDocId(parentDocUriString, treeUri)
+
+            var completedFiles = 0
+            var skippedCount = 0
+            var replacedCount = 0
+            var bytesTransferred = 0L
+            var stickyResolution: ConflictResolution? = null
+            var activeElapsedMs = 0L
+            var segmentStartMs = System.currentTimeMillis()
+            var windowStartMs = segmentStartMs
+            var windowBytes = 0L
+            var smoothedSpeed = 0L
+            var lastEmitMs = 0L
+            val buffer = ByteArray(128 * 1024)
+
+            fun currentSpeed(nowMs: Long): Long {
+                val win = nowMs - windowStartMs
+                if (win >= 250L) {
+                    val instant = (windowBytes * 1000L) / win.coerceAtLeast(1L)
+                    smoothedSpeed = if (smoothedSpeed == 0L) instant else ((smoothedSpeed * 6 + instant * 4) / 10)
+                    windowStartMs = nowMs
+                    windowBytes = 0L
+                }
+                if (smoothedSpeed > 0L) return smoothedSpeed
+                val elapsed = activeElapsedMs + (nowMs - segmentStartMs)
+                return if (elapsed > 0L) (bytesTransferred * 1000L) / elapsed else 0L
+            }
+
+            fun emitProgress(fileName: String, force: Boolean = false) {
+                val now = System.currentTimeMillis()
+                if (!force && now - lastEmitMs < 65L) return
+                lastEmitMs = now
+                onProgress(
+                    TransferProgressState(
+                        operationLabel = "Importing",
+                        destinationName = destinationName,
+                        currentFileName = fileName,
+                        completedFiles = completedFiles,
+                        totalFiles = totalFiles,
+                        bytesTransferred = bytesTransferred,
+                        totalBytes = totalBytes,
+                        speedBytesPerSec = currentSpeed(now),
+                        isPreparing = false,
+                    )
+                )
+            }
+
+            for (spec in specs) {
+                ensureActive()
+                val existing = queryChildren(treeUri, parentDocId)
+                    .firstOrNull { it.name.equals(spec.name, ignoreCase = true) }
+                if (existing != null) {
+                    val shouldReplace = when (stickyResolution) {
+                        ConflictResolution.SKIP_ALL -> false
+                        ConflictResolution.REPLACE_ALL -> true
+                        else -> {
+                            val pauseAt = System.currentTimeMillis()
+                            activeElapsedMs += (pauseAt - segmentStartMs).coerceAtLeast(0L)
+                            val choice = onConflict(
+                                TransferConflict(
+                                    fileName = spec.name,
+                                    sourcePath = spec.uri.toString(),
+                                    destPath = existing.uri.toString(),
+                                    sourceSizeBytes = spec.sizeBytes,
+                                    destSizeBytes = existing.sizeBytes,
+                                    sourceLastModified = spec.lastModified,
+                                    destLastModified = existing.lastModified,
+                                    isDirectory = existing.isDirectory,
+                                )
+                            )
+                            segmentStartMs = System.currentTimeMillis()
+                            windowStartMs = segmentStartMs
+                            windowBytes = 0L
+                            when (choice) {
+                                ConflictResolution.SKIP -> false
+                                ConflictResolution.SKIP_ALL -> {
+                                    stickyResolution = ConflictResolution.SKIP_ALL
+                                    false
+                                }
+                                ConflictResolution.REPLACE -> true
+                                ConflictResolution.REPLACE_ALL -> {
+                                    stickyResolution = ConflictResolution.REPLACE_ALL
+                                    true
+                                }
+                            }
+                        }
+                    }
+                    if (!shouldReplace) {
+                        skippedCount++
+                        completedFiles++
+                        bytesTransferred += spec.sizeBytes
+                        emitProgress(spec.name, force = true)
+                        continue
+                    }
+                    DocumentsContract.deleteDocument(resolver, existing.uri)
+                    replacedCount++
+                }
+
+                emitProgress(spec.name, force = true)
+                val created = DocumentsContract.createDocument(resolver, parentUri, spec.mime, spec.name)
+                    ?: error("Could not create \"${spec.name}\" on USB drive.")
+                val input = resolver.openInputStream(spec.uri)
+                    ?: error("Could not read \"${spec.name}\".")
+                val output = resolver.openOutputStream(created, "w")
+                    ?: error("Could not write \"${spec.name}\" to USB drive.")
+                input.use { ins ->
+                    output.use { outs ->
+                        while (true) {
+                            ensureActive()
+                            val read = ins.read(buffer)
+                            if (read == -1) break
+                            outs.write(buffer, 0, read)
+                            bytesTransferred += read
+                            windowBytes += read
+                            emitProgress(spec.name)
+                        }
+                        outs.flush()
+                    }
+                }
+                completedFiles++
+                emitProgress(spec.name, force = true)
+            }
+
+            Result.success(
+                TransferResultSummary(
+                    completedCount = (completedFiles - skippedCount).coerceAtLeast(0),
+                    skippedCount = skippedCount,
+                    replacedCount = replacedCount,
+                    movedAbsolutePairs = emptyList(),
+                    totalBytesTransferred = bytesTransferred,
+                    cancelled = false,
+                )
+            )
+        } catch (ce: CancellationException) {
+            Result.success(
+                TransferResultSummary(
+                    completedCount = 0,
+                    skippedCount = 0,
+                    replacedCount = 0,
+                    movedAbsolutePairs = emptyList(),
+                    totalBytesTransferred = 0L,
+                    cancelled = true,
+                )
+            )
+        } catch (t: Throwable) {
+            Result.failure(t)
         }
     }
 
@@ -494,7 +727,7 @@ class SafUsbRepository(private val context: Context) {
             suspend fun copyLocalToSaf(src: File, destTree: Uri, destParentUri: Uri, destParentDocId: String): Boolean {
                 ensureActive()
                 val existing = queryChildren(destTree, destParentDocId)
-                    .firstOrNull { it.name.equals(src.name, ignoreCase = false) }
+                    .firstOrNull { it.name.equals(src.name, ignoreCase = true) }
                 if (src.isDirectory) {
                     val targetDirUri = if (existing != null && existing.isDirectory) {
                         existing.uri
@@ -617,8 +850,15 @@ class SafUsbRepository(private val context: Context) {
                     throw IllegalArgumentException("Cannot transfer \"${srcDoc.name}\" into itself.")
                 }
                 val existing = queryChildren(destTree, destParentDocId)
-                    .firstOrNull { it.name.equals(srcDoc.name, ignoreCase = false) }
+                    .firstOrNull { it.name.equals(srcDoc.name, ignoreCase = true) }
                 if (srcDoc.isDirectory) {
+                    if (existing != null && existing.docId == srcDoc.docId) {
+                        val replace = askConflict(srcDoc.name, srcDoc.uri.toString(), existing.uri.toString(), 0L, existing.sizeBytes, srcDoc.lastModified, existing.lastModified, true)
+                        if (!replace) skippedCount++ else replacedCount++
+                        completedFiles++
+                        emitProgress(srcDoc.name, force = true)
+                        return false
+                    }
                     val targetDirUri = if (existing != null && existing.isDirectory) {
                         existing.uri
                     } else {
@@ -653,6 +893,14 @@ class SafUsbRepository(private val context: Context) {
                         val replace = askConflict(srcDoc.name, srcDoc.uri.toString(), existing.uri.toString(), srcDoc.sizeBytes, existing.sizeBytes, srcDoc.lastModified, existing.lastModified, false)
                         if (!replace) {
                             skippedCount++
+                            bytesTransferred += srcDoc.sizeBytes.coerceAtLeast(0L)
+                            completedFiles++
+                            emitProgress(srcDoc.name, force = true)
+                            return false
+                        }
+                        // Guard against destroying the source file when pasting onto itself in the same SAF folder
+                        if (existing.docId == srcDoc.docId) {
+                            replacedCount++
                             bytesTransferred += srcDoc.sizeBytes.coerceAtLeast(0L)
                             completedFiles++
                             emitProgress(srcDoc.name, force = true)
@@ -837,7 +1085,7 @@ class SafUsbRepository(private val context: Context) {
         }
     }
 
-    private fun sanitizeName(raw: String): String {
+    fun sanitizeName(raw: String): String {
         return raw.trim()
             .replace("/", "")
             .replace("\\", "")

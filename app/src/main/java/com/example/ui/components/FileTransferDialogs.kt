@@ -799,8 +799,9 @@ fun FileConflictDialog(
     onCancelTransfer: () -> Unit,
 ) {
     val accent = MaterialTheme.colorScheme.tertiary
-    val sourceIsNewer = conflict.sourceLastModified > conflict.destLastModified
-    val destIsNewer = conflict.destLastModified > conflict.sourceLastModified
+    val hasBothTimestamps = conflict.sourceLastModified > 0L && conflict.destLastModified > 0L
+    val sourceIsNewer = hasBothTimestamps && conflict.sourceLastModified > conflict.destLastModified
+    val destIsNewer = hasBothTimestamps && conflict.destLastModified > conflict.sourceLastModified
 
     FolioOperationDialog(
         onDismissRequest = {},

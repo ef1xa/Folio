@@ -209,16 +209,26 @@ class GoogleDriveDiskClient {
         parentId: String,
         file: File,
         mimeType: String,
+        existingFileId: String? = null,
         onBytesProgress: (Long) -> Unit = {},
     ): DriveDiskEntry = withContext(Dispatchers.IO) {
         val totalBytes = file.length().coerceAtLeast(0L)
         if (totalBytes == 0L) {
-            return@withContext createEmptyFile(
-                accessToken = accessToken,
-                parentId = parentId,
-                fileName = file.name,
-                mimeType = mimeType,
-            )
+            return@withContext if (!existingFileId.isNullOrBlank()) {
+                replaceWithEmptyFile(
+                    accessToken = accessToken,
+                    existingFileId = existingFileId,
+                    fileName = file.name,
+                    mimeType = mimeType,
+                )
+            } else {
+                createEmptyFile(
+                    accessToken = accessToken,
+                    parentId = parentId,
+                    fileName = file.name,
+                    mimeType = mimeType,
+                )
+            }
         }
 
         val resolvedMime = mimeType.ifBlank { "application/octet-stream" }
@@ -232,6 +242,7 @@ class GoogleDriveDiskClient {
                 fileName = file.name,
                 mimeType = resolvedMime,
                 sizeBytes = totalBytes,
+                existingFileId = existingFileId,
             )
 
             var offset = 0L
@@ -367,15 +378,25 @@ class GoogleDriveDiskClient {
         mimeType: String,
         sizeBytes: Long,
         inputStream: InputStream,
+        existingFileId: String? = null,
         onBytesProgress: (Long) -> Unit = {},
     ): DriveDiskEntry = withContext(Dispatchers.IO) {
         if (sizeBytes == 0L) {
-            return@withContext createEmptyFile(
-                accessToken = accessToken,
-                parentId = parentId,
-                fileName = fileName,
-                mimeType = mimeType,
-            )
+            return@withContext if (!existingFileId.isNullOrBlank()) {
+                replaceWithEmptyFile(
+                    accessToken = accessToken,
+                    existingFileId = existingFileId,
+                    fileName = fileName,
+                    mimeType = mimeType,
+                )
+            } else {
+                createEmptyFile(
+                    accessToken = accessToken,
+                    parentId = parentId,
+                    fileName = fileName,
+                    mimeType = mimeType,
+                )
+            }
         }
 
         val resolvedMime = mimeType.ifBlank { "application/octet-stream" }
@@ -385,6 +406,7 @@ class GoogleDriveDiskClient {
             fileName = fileName,
             mimeType = resolvedMime,
             sizeBytes = sizeBytes,
+            existingFileId = existingFileId,
         )
 
         val chunkBuffer = ByteArray(UPLOAD_CHUNK_BYTES)
@@ -402,7 +424,11 @@ class GoogleDriveDiskClient {
 
             if (filled == 0) {
                 if (offset == 0L) {
-                    return@withContext createEmptyFile(accessToken, parentId, fileName, resolvedMime)
+                    return@withContext if (!existingFileId.isNullOrBlank()) {
+                        replaceWithEmptyFile(accessToken, existingFileId, fileName, resolvedMime)
+                    } else {
+                        createEmptyFile(accessToken, parentId, fileName, resolvedMime)
+                    }
                 }
                 error("Google Drive upload stream ended before final server acknowledgment.")
             }
@@ -559,25 +585,68 @@ class GoogleDriveDiskClient {
         return parseEntry(json) ?: error("Google Drive did not return created file metadata.")
     }
 
+    private fun replaceWithEmptyFile(
+        accessToken: String,
+        existingFileId: String,
+        fileName: String,
+        mimeType: String,
+    ): DriveDiskEntry {
+        val safeId = requireValidDriveId(existingFileId)
+        val fields = encode("id,name,mimeType,size,modifiedTime,starred,trashed,parents,webViewLink")
+        val conn = openConnection(
+            url = "$DRIVE_UPLOAD_BASE/files/$safeId?uploadType=media&fields=$fields",
+            method = "POST",
+            accessToken = accessToken,
+        )
+        return try {
+            conn.setRequestProperty("X-HTTP-Method-Override", "PATCH")
+            conn.doOutput = true
+            conn.setRequestProperty("Content-Type", mimeType.ifBlank { "application/octet-stream" })
+            conn.setFixedLengthStreamingMode(0)
+            conn.outputStream.use { }
+            val code = conn.responseCode
+            checkResponseCode(conn, code)
+            val text = conn.inputStream?.bufferedReader()?.use { it.readText() }.orEmpty()
+            parseEntry(JSONObject(text)) ?: error("Google Drive did not return updated file metadata for \"$fileName\".")
+        } finally {
+            conn.disconnect()
+        }
+    }
+
     private fun initiateResumableUploadSession(
         accessToken: String,
         parentId: String,
         fileName: String,
         mimeType: String,
         sizeBytes: Long,
+        existingFileId: String? = null,
     ): String {
-        val safeParent = if (parentId == "root") "root" else requireValidDriveId(parentId)
+        val isUpdate = !existingFileId.isNullOrBlank()
         val metadata = JSONObject().apply {
             put("name", fileName.trim().ifBlank { "upload_${System.currentTimeMillis()}" })
-            put("parents", JSONArray().put(safeParent))
+            if (!isUpdate) {
+                val safeParent = if (parentId == "root") "root" else requireValidDriveId(parentId)
+                put("parents", JSONArray().put(safeParent))
+            }
         }.toString().toByteArray(Charsets.UTF_8)
 
+        val fieldsParam = encode("id,name,mimeType,size,modifiedTime,starred,trashed,parents,webViewLink")
+        val targetUrl = if (isUpdate) {
+            val safeId = requireValidDriveId(existingFileId!!)
+            "$DRIVE_UPLOAD_BASE/files/$safeId?uploadType=resumable&fields=$fieldsParam"
+        } else {
+            "$DRIVE_UPLOAD_BASE/files?uploadType=resumable&fields=$fieldsParam"
+        }
+
         val initConn = openConnection(
-            url = "$DRIVE_UPLOAD_BASE/files?uploadType=resumable&fields=${encode("id,name,mimeType,size,modifiedTime,starred,trashed,parents,webViewLink")}",
+            url = targetUrl,
             method = "POST",
             accessToken = accessToken,
         )
         return try {
+            if (isUpdate) {
+                initConn.setRequestProperty("X-HTTP-Method-Override", "PATCH")
+            }
             initConn.doOutput = true
             initConn.setRequestProperty("Content-Type", "application/json; charset=UTF-8")
             initConn.setRequestProperty("X-Upload-Content-Type", mimeType)
@@ -679,10 +748,22 @@ class GoogleDriveDiskClient {
 
     private fun retryDelayMs(attempt: Int): Long = (1_000L * (1L shl (attempt - 1).coerceAtMost(3))).coerceAtMost(8_000L)
 
+    fun resolveDownloadFileName(entry: DriveDiskEntry): String {
+        val exportSpec = workspaceExportSpec(entry.mimeType)
+        return if (exportSpec != null) {
+            val base = sanitizeDriveFileName(entry.name)
+            if (base.lowercase(Locale.US).endsWith(exportSpec.extension)) base else "$base${exportSpec.extension}"
+        } else {
+            sanitizeDriveFileName(entry.name)
+        }
+    }
+
     /**
      * Downloads a binary file (via alt=media with automatic HTTP Range resume on socket drops)
      * or exports a Google Workspace document (Docs -> PDF, Sheets -> XLSX, Slides -> PPTX,
      * Drawings -> PNG) into [destDir] with strict filename sanitization and canonical-path confinement.
+     * When [overwrite] is true, streams into a temporary staging file first and swaps atomically
+     * so cancelling or failing mid-transfer never destroys the existing destination file.
      */
     suspend fun downloadFileToDir(
         accessToken: String,
@@ -695,14 +776,15 @@ class GoogleDriveDiskClient {
         if (!destDir.exists()) destDir.mkdirs()
 
         val exportSpec = workspaceExportSpec(entry.mimeType)
-        val rawName = if (exportSpec != null) {
-            val base = sanitizeDriveFileName(entry.name)
-            if (base.lowercase(Locale.US).endsWith(exportSpec.extension)) base else "$base${exportSpec.extension}"
-        } else {
-            sanitizeDriveFileName(entry.name)
-        }
+        val rawName = resolveDownloadFileName(entry)
 
         val target = resolveConfinedFile(destDir, rawName, overwrite)
+        val useStagingTemp = overwrite && target.exists()
+        val activeFile = if (useStagingTemp) {
+            File(destDir, ".folio_dl_tmp_${java.util.UUID.randomUUID().toString().take(8)}_$rawName")
+        } else {
+            target
+        }
         val downloadUrl = if (exportSpec != null) {
             "$DRIVE_API_BASE/files/$safeId/export?mimeType=${encode(exportSpec.exportMimeType)}"
         } else {
@@ -722,14 +804,23 @@ class GoogleDriveDiskClient {
                     readTimeoutMs = 90_000,
                 )
                 try {
-                    val canResume = exportSpec == null && downloaded > 0L && target.exists() && target.length() == downloaded
+                    val canResume = exportSpec == null && downloaded > 0L && activeFile.exists() && activeFile.length() == downloaded
                     if (canResume) {
                         conn.setRequestProperty("Range", "bytes=$downloaded-")
                     }
 
                     val code = conn.responseCode
                     if (code == 416 && canResume) {
-                        // Already downloaded all bytes
+                        if (useStagingTemp) {
+                            if (target.exists()) {
+                                if (target.isDirectory) target.deleteRecursively() else target.delete()
+                            }
+                            if (!activeFile.renameTo(target)) {
+                                activeFile.copyTo(target, overwrite = true)
+                                activeFile.delete()
+                            }
+                        }
+                        if (entry.modifiedTimeMs > 0L) runCatching { target.setLastModified(entry.modifiedTimeMs) }
                         onBytesProgress(downloaded)
                         return@withContext target
                     }
@@ -747,7 +838,7 @@ class GoogleDriveDiskClient {
                     var lastReportedAt = 0L
                     val bytesBeforeConn = downloaded
                     BufferedInputStream(conn.inputStream, IO_BUFFER_SIZE).use { input ->
-                        BufferedOutputStream(FileOutputStream(target, appendMode), IO_BUFFER_SIZE).use { output ->
+                        BufferedOutputStream(FileOutputStream(activeFile, appendMode), IO_BUFFER_SIZE).use { output ->
                             while (true) {
                                 kotlinx.coroutines.currentCoroutineContext().ensureActive()
                                 val read = input.read(buffer)
@@ -766,6 +857,16 @@ class GoogleDriveDiskClient {
                             output.flush()
                         }
                     }
+                    if (useStagingTemp) {
+                        if (target.exists()) {
+                            if (target.isDirectory) target.deleteRecursively() else target.delete()
+                        }
+                        if (!activeFile.renameTo(target)) {
+                            activeFile.copyTo(target, overwrite = true)
+                            activeFile.delete()
+                        }
+                    }
+                    if (entry.modifiedTimeMs > 0L) runCatching { target.setLastModified(entry.modifiedTimeMs) }
                     onBytesProgress(downloaded)
                     return@withContext target
                 } catch (ce: kotlinx.coroutines.CancellationException) {
@@ -785,7 +886,7 @@ class GoogleDriveDiskClient {
             @Suppress("UNREACHABLE_CODE")
             target
         } catch (e: Exception) {
-            runCatching { if (target.exists()) target.delete() }
+            runCatching { if (activeFile.exists()) activeFile.delete() }
             throw e
         }
     }
@@ -793,7 +894,7 @@ class GoogleDriveDiskClient {
     /**
      * Streams a Google Drive file (or exports a Workspace document) directly into an Android
      * Storage Access Framework (SAF) directory such as an exFAT/NTFS USB OTG drive, with
-     * automatic retry on transient socket resets.
+     * automatic retry on transient socket resets. When [existingDocUri] is provided, replaces it cleanly.
      */
     suspend fun downloadFileToSafDir(
         context: android.content.Context,
@@ -801,20 +902,20 @@ class GoogleDriveDiskClient {
         entry: DriveDiskEntry,
         treeUri: android.net.Uri,
         parentDocId: String,
+        existingDocUri: android.net.Uri? = null,
         onBytesProgress: (Long) -> Unit = {},
     ): String = withContext(Dispatchers.IO) {
         val safeId = requireValidDriveId(entry.id)
         val resolver = context.contentResolver
         val exportSpec = workspaceExportSpec(entry.mimeType)
-        val rawName = if (exportSpec != null) {
-            val base = sanitizeDriveFileName(entry.name)
-            if (base.lowercase(Locale.US).endsWith(exportSpec.extension)) base else "$base${exportSpec.extension}"
-        } else {
-            sanitizeDriveFileName(entry.name)
-        }
+        val rawName = resolveDownloadFileName(entry)
         val targetMime = exportSpec?.exportMimeType
             ?: entry.mimeType.takeIf { it.isNotBlank() && !it.startsWith("application/vnd.google-apps.") }
             ?: "application/octet-stream"
+
+        if (existingDocUri != null) {
+            runCatching { android.provider.DocumentsContract.deleteDocument(resolver, existingDocUri) }
+        }
 
         val parentUri = android.provider.DocumentsContract.buildDocumentUriUsingTree(treeUri, parentDocId)
         val createdUri = android.provider.DocumentsContract.createDocument(

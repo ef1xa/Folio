@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import androidx.core.content.FileProvider
 import com.example.model.BreadcrumbSegment
@@ -258,13 +259,22 @@ class FileRepository(private val context: Context) {
         parentDir: File,
         rawName: String,
         initialContent: String,
+        overwrite: Boolean = false,
     ): Result<File> = withContext(Dispatchers.IO) {
         runCatching {
             require(hasAllFilesAccess()) { "Storage access is required." }
             val cleanName = sanitizeName(rawName)
             require(cleanName.isNotBlank()) { "File name cannot be empty." }
             require(isInsideAllowedStorage(parentDir)) { "Invalid destination." }
-            val target = resolveUniqueTarget(parentDir, cleanName)
+            val target = if (overwrite) {
+                File(parentDir, cleanName).also { existing ->
+                    if (existing.exists() && existing.isDirectory) {
+                        existing.deleteRecursively()
+                    }
+                }
+            } else {
+                resolveUniqueTarget(parentDir, cleanName)
+            }
             target.writeText(initialContent)
             target
         }
@@ -810,27 +820,157 @@ class FileRepository(private val context: Context) {
         loaded
     }
 
-    suspend fun restoreFromTrash(entry: TrashEntry): Result<File> = withContext(Dispatchers.IO) {
-        runCatching {
-            val trashedFile = File(entry.trashPath)
-            require(trashedFile.exists()) { "Item no longer exists in Trash." }
-            val originalTarget = File(entry.originalPath)
-            val parent = originalTarget.parentFile?.takeIf { it.exists() || it.mkdirs() } ?: internalStorageRoot
-            val finalTarget = resolveUniqueTarget(parent, originalTarget.name)
+    suspend fun restoreFromTrashEntries(
+        entries: List<TrashEntry>,
+        onConflict: suspend (TransferConflict) -> ConflictResolution,
+    ): Result<TransferResultSummary> = withContext(Dispatchers.IO) {
+        val restoredIds = mutableSetOf<String>()
+        var completedCount = 0
+        var skippedCount = 0
+        var replacedCount = 0
+        var bytesTransferred = 0L
+        var stickyResolution: ConflictResolution? = null
 
-            val moved = trashedFile.renameTo(finalTarget)
-            if (!moved) {
-                if (trashedFile.isDirectory) {
-                    trashedFile.copyRecursively(finalTarget, overwrite = false)
-                    trashedFile.deleteRecursively()
-                } else {
-                    trashedFile.copyTo(finalTarget, overwrite = false)
-                    trashedFile.delete()
+        suspend fun resolveConflict(source: File, dest: File): Boolean {
+            when (stickyResolution) {
+                ConflictResolution.SKIP_ALL -> return false
+                ConflictResolution.REPLACE_ALL -> return true
+                else -> Unit
+            }
+            val choice = onConflict(
+                TransferConflict(
+                    fileName = dest.name,
+                    sourcePath = source.absolutePath,
+                    destPath = dest.absolutePath,
+                    sourceSizeBytes = if (source.isDirectory) directorySizeBytes(source) else source.length(),
+                    destSizeBytes = if (dest.isDirectory) directorySizeBytes(dest) else dest.length(),
+                    sourceLastModified = source.lastModified(),
+                    destLastModified = dest.lastModified(),
+                    isDirectory = source.isDirectory || dest.isDirectory,
+                )
+            )
+            return when (choice) {
+                ConflictResolution.SKIP -> false
+                ConflictResolution.SKIP_ALL -> {
+                    stickyResolution = ConflictResolution.SKIP_ALL
+                    false
+                }
+                ConflictResolution.REPLACE -> true
+                ConflictResolution.REPLACE_ALL -> {
+                    stickyResolution = ConflictResolution.REPLACE_ALL
+                    true
                 }
             }
-            val remaining = loadTrashIndex().filterNot { it.id == entry.id }
-            saveTrashIndex(remaining)
-            finalTarget
+        }
+
+        suspend fun restoreNode(source: File, dest: File): Boolean {
+            ensureActive()
+            if (source.isDirectory) {
+                if (dest.exists() && !dest.isDirectory) {
+                    val shouldReplace = resolveConflict(source, dest)
+                    if (!shouldReplace) {
+                        skippedCount += countLeafNodes(source)
+                        return false
+                    }
+                    dest.delete()
+                    replacedCount++
+                }
+                if (!dest.exists()) {
+                    if (source.renameTo(dest)) {
+                        completedCount += countLeafNodes(dest)
+                        bytesTransferred += directorySizeBytes(dest)
+                        return true
+                    }
+                    dest.mkdirs()
+                }
+                val children = source.listFiles().orEmpty()
+                if (children.isEmpty()) {
+                    source.delete()
+                    completedCount++
+                    return true
+                }
+                var allMoved = true
+                for (child in children) {
+                    if (!restoreNode(child, File(dest, child.name))) {
+                        allMoved = false
+                    }
+                }
+                if (allMoved && source.exists() && source.listFiles().isNullOrEmpty()) {
+                    source.delete()
+                }
+                return allMoved
+            } else {
+                var wasReplaced = false
+                if (dest.exists()) {
+                    val shouldReplace = resolveConflict(source, dest)
+                    if (!shouldReplace) {
+                        skippedCount++
+                        return false
+                    }
+                    if (dest.isDirectory) dest.deleteRecursively() else dest.delete()
+                    wasReplaced = true
+                }
+                val size = source.length().coerceAtLeast(0L)
+                val moved = source.renameTo(dest)
+                if (!moved) {
+                    source.copyTo(dest, overwrite = true)
+                    source.delete()
+                }
+                bytesTransferred += size
+                completedCount++
+                if (wasReplaced) replacedCount++
+                return true
+            }
+        }
+
+        try {
+            for (entry in entries) {
+                ensureActive()
+                val trashedFile = File(entry.trashPath)
+                if (!trashedFile.exists()) continue
+                val originalTarget = File(entry.originalPath)
+                val parent = originalTarget.parentFile?.takeIf { it.exists() || it.mkdirs() } ?: internalStorageRoot
+                val exactDest = File(parent, originalTarget.name)
+                val fullyRestored = restoreNode(trashedFile, exactDest)
+                if (fullyRestored) {
+                    restoredIds.add(entry.id)
+                }
+            }
+            if (restoredIds.isNotEmpty()) {
+                val remaining = loadTrashIndex().filterNot { it.id in restoredIds }
+                saveTrashIndex(remaining)
+            }
+            Result.success(
+                TransferResultSummary(
+                    completedCount = completedCount,
+                    skippedCount = skippedCount,
+                    replacedCount = replacedCount,
+                    movedAbsolutePairs = emptyList(),
+                    totalBytesTransferred = bytesTransferred,
+                    cancelled = false,
+                )
+            )
+        } catch (ce: CancellationException) {
+            if (restoredIds.isNotEmpty()) {
+                val remaining = loadTrashIndex().filterNot { it.id in restoredIds }
+                saveTrashIndex(remaining)
+            }
+            Result.success(
+                TransferResultSummary(
+                    completedCount = completedCount,
+                    skippedCount = skippedCount,
+                    replacedCount = replacedCount,
+                    movedAbsolutePairs = emptyList(),
+                    totalBytesTransferred = bytesTransferred,
+                    cancelled = true,
+                )
+            )
+        } catch (t: Throwable) {
+            if (restoredIds.isNotEmpty()) {
+                val remaining = loadTrashIndex().filterNot { it.id in restoredIds }
+                saveTrashIndex(remaining)
+            }
+            Result.failure(t)
         }
     }
 
@@ -854,22 +994,201 @@ class FileRepository(private val context: Context) {
         }
     }
 
-    suspend fun importFromUris(uris: List<Uri>, targetDir: File): Result<Int> = withContext(Dispatchers.IO) {
-        runCatching {
+    suspend fun importFromUris(
+        uris: List<Uri>,
+        targetDir: File,
+        destinationName: String = targetDir.name,
+        onProgress: (TransferProgressState) -> Unit = {},
+        onConflict: suspend (TransferConflict) -> ConflictResolution = { ConflictResolution.REPLACE },
+    ): Result<TransferResultSummary> = withContext(Dispatchers.IO) {
+        try {
             require(hasAllFilesAccess()) { "Storage access is required." }
             require(isInsideAllowedStorage(targetDir) && targetDir.exists()) { "Invalid target directory." }
-            var importedCount = 0
-            for (uri in uris) {
-                val displayName = queryDisplayName(uri) ?: "Imported_${System.currentTimeMillis()}.bin"
-                val dest = resolveUniqueTarget(targetDir, sanitizeName(displayName))
-                context.contentResolver.openInputStream(uri)?.use { input ->
-                    FileOutputStream(dest).use { output ->
-                        input.copyTo(output)
-                    }
-                    importedCount++
-                }
+
+            onProgress(
+                TransferProgressState(
+                    operationLabel = "Importing",
+                    destinationName = destinationName,
+                    currentFileName = "Preparing files…",
+                    completedFiles = 0,
+                    totalFiles = uris.size.coerceAtLeast(1),
+                    bytesTransferred = 0L,
+                    totalBytes = 0L,
+                    speedBytesPerSec = 0L,
+                    isPreparing = true,
+                )
+            )
+
+            data class UriSpec(val uri: Uri, val name: String, val sizeBytes: Long, val lastModified: Long)
+
+            val specs = uris.map { uri ->
+                ensureActive()
+                val rawName = queryDisplayName(uri) ?: "Imported_${System.currentTimeMillis()}.bin"
+                val clean = sanitizeName(rawName).ifBlank { "Imported_${System.currentTimeMillis()}.bin" }
+                UriSpec(
+                    uri = uri,
+                    name = clean,
+                    sizeBytes = queryUriSize(uri),
+                    lastModified = queryUriLastModified(uri),
+                )
             }
-            importedCount
+
+            val totalFiles = specs.size.coerceAtLeast(1)
+            val totalBytes = specs.sumOf { it.sizeBytes }
+            var completedFiles = 0
+            var skippedCount = 0
+            var replacedCount = 0
+            var bytesTransferred = 0L
+            var stickyResolution: ConflictResolution? = null
+            var activeElapsedMs = 0L
+            var segmentStartMs = System.currentTimeMillis()
+            var windowStartMs = segmentStartMs
+            var windowBytes = 0L
+            var smoothedSpeed = 0L
+            var lastEmitMs = 0L
+            val buffer = ByteArray(128 * 1024)
+
+            fun currentSpeed(nowMs: Long): Long {
+                val win = nowMs - windowStartMs
+                if (win >= 250L) {
+                    val instant = (windowBytes * 1000L) / win.coerceAtLeast(1L)
+                    smoothedSpeed = if (smoothedSpeed == 0L) instant else ((smoothedSpeed * 6 + instant * 4) / 10)
+                    windowStartMs = nowMs
+                    windowBytes = 0L
+                }
+                if (smoothedSpeed > 0L) return smoothedSpeed
+                val elapsed = activeElapsedMs + (nowMs - segmentStartMs)
+                return if (elapsed > 0L) (bytesTransferred * 1000L) / elapsed else 0L
+            }
+
+            fun emitProgress(fileName: String, force: Boolean = false) {
+                val now = System.currentTimeMillis()
+                if (!force && now - lastEmitMs < 65L) return
+                lastEmitMs = now
+                onProgress(
+                    TransferProgressState(
+                        operationLabel = "Importing",
+                        destinationName = destinationName,
+                        currentFileName = fileName,
+                        completedFiles = completedFiles,
+                        totalFiles = totalFiles,
+                        bytesTransferred = bytesTransferred,
+                        totalBytes = totalBytes,
+                        speedBytesPerSec = currentSpeed(now),
+                        isPreparing = false,
+                    )
+                )
+            }
+
+            for (spec in specs) {
+                ensureActive()
+                val dest = File(targetDir, spec.name)
+                var wasReplaced = false
+                if (dest.exists()) {
+                    val shouldReplace = when (stickyResolution) {
+                        ConflictResolution.SKIP_ALL -> false
+                        ConflictResolution.REPLACE_ALL -> true
+                        else -> {
+                            val pauseAt = System.currentTimeMillis()
+                            activeElapsedMs += (pauseAt - segmentStartMs).coerceAtLeast(0L)
+                            val choice = onConflict(
+                                TransferConflict(
+                                    fileName = spec.name,
+                                    sourcePath = spec.uri.toString(),
+                                    destPath = dest.canonicalPath,
+                                    sourceSizeBytes = spec.sizeBytes,
+                                    destSizeBytes = if (dest.isDirectory) directorySizeBytes(dest) else dest.length(),
+                                    sourceLastModified = spec.lastModified,
+                                    destLastModified = dest.lastModified(),
+                                    isDirectory = dest.isDirectory,
+                                )
+                            )
+                            segmentStartMs = System.currentTimeMillis()
+                            windowStartMs = segmentStartMs
+                            windowBytes = 0L
+                            when (choice) {
+                                ConflictResolution.SKIP -> false
+                                ConflictResolution.SKIP_ALL -> {
+                                    stickyResolution = ConflictResolution.SKIP_ALL
+                                    false
+                                }
+                                ConflictResolution.REPLACE -> true
+                                ConflictResolution.REPLACE_ALL -> {
+                                    stickyResolution = ConflictResolution.REPLACE_ALL
+                                    true
+                                }
+                            }
+                        }
+                    }
+                    if (!shouldReplace) {
+                        skippedCount++
+                        completedFiles++
+                        bytesTransferred += spec.sizeBytes
+                        emitProgress(spec.name, force = true)
+                        continue
+                    }
+                    wasReplaced = true
+                }
+
+                emitProgress(spec.name, force = true)
+                val tempDest = File(targetDir, ".folio_imp_${UUID.randomUUID().toString().take(8)}_${spec.name}")
+                try {
+                    val input = context.contentResolver.openInputStream(spec.uri)
+                        ?: error("Could not read \"${spec.name}\".")
+                    input.use { ins ->
+                        FileOutputStream(tempDest).use { outs ->
+                            while (true) {
+                                ensureActive()
+                                val read = ins.read(buffer)
+                                if (read == -1) break
+                                outs.write(buffer, 0, read)
+                                bytesTransferred += read
+                                windowBytes += read
+                                emitProgress(spec.name)
+                            }
+                            outs.fd.sync()
+                        }
+                    }
+                    if (dest.exists()) {
+                        if (dest.isDirectory) dest.deleteRecursively() else dest.delete()
+                    }
+                    if (!tempDest.renameTo(dest)) {
+                        tempDest.copyTo(dest, overwrite = true)
+                        tempDest.delete()
+                    }
+                    if (spec.lastModified > 0L) runCatching { dest.setLastModified(spec.lastModified) }
+                } catch (t: Throwable) {
+                    runCatching { tempDest.delete() }
+                    throw t
+                }
+                if (wasReplaced) replacedCount++
+                completedFiles++
+                emitProgress(spec.name, force = true)
+            }
+
+            Result.success(
+                TransferResultSummary(
+                    completedCount = (completedFiles - skippedCount).coerceAtLeast(0),
+                    skippedCount = skippedCount,
+                    replacedCount = replacedCount,
+                    movedAbsolutePairs = emptyList(),
+                    totalBytesTransferred = bytesTransferred,
+                    cancelled = false,
+                )
+            )
+        } catch (ce: CancellationException) {
+            Result.success(
+                TransferResultSummary(
+                    completedCount = 0,
+                    skippedCount = 0,
+                    replacedCount = 0,
+                    movedAbsolutePairs = emptyList(),
+                    totalBytesTransferred = 0L,
+                    cancelled = true,
+                )
+            )
+        } catch (t: Throwable) {
+            Result.failure(t)
         }
     }
 
@@ -1040,7 +1359,7 @@ class FileRepository(private val context: Context) {
         return items.sortedWith(comparator)
     }
 
-    private fun sanitizeName(raw: String): String {
+    fun sanitizeName(raw: String): String {
         return raw.trim()
             .replace("/", "_")
             .replace("\\", "_")
@@ -1069,6 +1388,29 @@ class FileRepository(private val context: Context) {
                 if (idx >= 0 && cursor.moveToFirst()) cursor.getString(idx) else null
             }
         }.getOrNull()
+    }
+
+    private fun queryUriSize(uri: Uri): Long {
+        return runCatching {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { cursor ->
+                val idx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                if (idx >= 0 && cursor.moveToFirst() && !cursor.isNull(idx)) cursor.getLong(idx).coerceAtLeast(0L) else 0L
+            }
+        }.getOrNull() ?: 0L
+    }
+
+    private fun queryUriLastModified(uri: Uri): Long {
+        return runCatching {
+            context.contentResolver.query(
+                uri,
+                arrayOf(DocumentsContract.Document.COLUMN_LAST_MODIFIED),
+                null,
+                null,
+                null,
+            )?.use { cursor ->
+                if (cursor.moveToFirst() && !cursor.isNull(0)) cursor.getLong(0).coerceAtLeast(0L) else 0L
+            }
+        }.getOrNull() ?: 0L
     }
 
     private fun loadTrashIndex(): List<TrashEntry> {

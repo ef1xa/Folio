@@ -2126,6 +2126,18 @@ fun FolioApp(
             onResolve = viewModel::resolveConflict,
             onCancelTransfer = viewModel::cancelTransfer,
         )
+    } ?: driveState.activeConflict?.let { conflict ->
+        FileConflictDialog(
+            conflict = conflict,
+            onResolve = driveViewModel::resolveConflict,
+            onCancelTransfer = driveViewModel::cancelActiveTransfer,
+        )
+    } ?: networkState.activeConflict?.let { conflict ->
+        FileConflictDialog(
+            conflict = conflict,
+            onResolve = networkViewModel::resolveConflict,
+            onCancelTransfer = networkViewModel::cancelConflictTransfer,
+        )
     } ?: state.transferProgress?.takeUnless { state.isTransferBackgrounded }?.let { progress ->
         TransferProgressDialog(
             progress = progress,

@@ -3,12 +3,15 @@ package com.example.viewmodel
 import android.app.Application
 import android.net.Uri
 import android.os.Environment
+import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.AppLogCategory
 import com.example.data.AppLogger
 import com.example.data.NetworkProfileStore
+import com.example.model.ConflictResolution
+import com.example.model.TransferConflict
 import com.example.network.DiscoveredLanHost
 import com.example.network.FtpClientManager
 import com.example.network.FtpServerProfile
@@ -27,6 +30,8 @@ import com.example.network.WifiConnectionSnapshot
 import com.example.network.WifiTransferConfig
 import com.example.network.WifiTransferEvent
 import com.example.network.WifiTransferState
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -39,6 +44,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
+import java.util.UUID
 
 data class NetworkUiState(
     val activeToolTab: NetworkToolTab = NetworkToolTab.WIFI_TRANSFER,
@@ -78,6 +84,7 @@ data class NetworkUiState(
     val pingResult: PingProbeResult? = null,
     val isPinging: Boolean = false,
     // Cross-tab signals
+    val activeConflict: TransferConflict? = null,
     val feedbackMessage: Pair<Long, String>? = null,
     val localFilesChangedNonce: Long = 0L,
 )
@@ -135,6 +142,8 @@ class NetworkViewModel(application: Application) : AndroidViewModel(application)
 
     private var liveWifiJob: Job? = null
     private var lanScanJob: Job? = null
+    private var activeTransferJob: Job? = null
+    private var conflictDeferred: CompletableDeferred<ConflictResolution>? = null
 
     init {
         viewModelScope.launch {
@@ -181,6 +190,83 @@ class NetworkViewModel(application: Application) : AndroidViewModel(application)
 
     fun clearFeedback() {
         _uiState.update { it.copy(feedbackMessage = null) }
+    }
+
+    fun resolveConflict(resolution: ConflictResolution) {
+        val deferred = conflictDeferred
+        conflictDeferred = null
+        _uiState.update { it.copy(activeConflict = null) }
+        deferred?.complete(resolution)
+    }
+
+    fun cancelConflictTransfer() {
+        conflictDeferred?.cancel()
+        conflictDeferred = null
+        activeTransferJob?.cancel()
+        activeTransferJob = null
+        _uiState.update {
+            it.copy(
+                activeConflict = null,
+                isFtpBusy = false,
+                isSmbBusy = false,
+            )
+        }
+        emitFeedback("Transfer cancelled")
+    }
+
+    private inner class NetworkConflictSession {
+        private var sticky: ConflictResolution? = null
+
+        suspend fun shouldReplace(
+            fileName: String,
+            sourcePath: String,
+            destPath: String,
+            sourceSizeBytes: Long,
+            destSizeBytes: Long,
+            sourceLastModified: Long,
+            destLastModified: Long,
+            isDirectory: Boolean = false,
+        ): Boolean {
+            when (sticky) {
+                ConflictResolution.SKIP_ALL -> return false
+                ConflictResolution.REPLACE_ALL -> return true
+                else -> Unit
+            }
+            val deferred = CompletableDeferred<ConflictResolution>()
+            conflictDeferred = deferred
+            _uiState.update {
+                it.copy(
+                    activeConflict = TransferConflict(
+                        fileName = fileName,
+                        sourcePath = sourcePath,
+                        destPath = destPath,
+                        sourceSizeBytes = sourceSizeBytes,
+                        destSizeBytes = destSizeBytes,
+                        sourceLastModified = sourceLastModified,
+                        destLastModified = destLastModified,
+                        isDirectory = isDirectory,
+                    )
+                )
+            }
+            val choice = try {
+                deferred.await()
+            } finally {
+                if (conflictDeferred === deferred) conflictDeferred = null
+                _uiState.update { it.copy(activeConflict = null) }
+            }
+            return when (choice) {
+                ConflictResolution.SKIP -> false
+                ConflictResolution.SKIP_ALL -> {
+                    sticky = ConflictResolution.SKIP_ALL
+                    false
+                }
+                ConflictResolution.REPLACE -> true
+                ConflictResolution.REPLACE_ALL -> {
+                    sticky = ConflictResolution.REPLACE_ALL
+                    true
+                }
+            }
+        }
     }
 
     private fun emitFeedback(message: String) {
@@ -362,6 +448,10 @@ class NetworkViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun disconnectFtp() {
+        conflictDeferred?.cancel()
+        conflictDeferred = null
+        activeTransferJob?.cancel()
+        activeTransferJob = null
         viewModelScope.launch {
             ftpManager.disconnect()
             _uiState.update {
@@ -371,6 +461,7 @@ class NetworkViewModel(application: Application) : AndroidViewModel(application)
                     ftpEntries = emptyList(),
                     isFtpBusy = false,
                     ftpError = null,
+                    activeConflict = null,
                 )
             }
             emitFeedback("Disconnected from FTP")
@@ -410,50 +501,135 @@ class NetworkViewModel(application: Application) : AndroidViewModel(application)
 
     fun downloadFtpFile(entry: RemoteFileEntry) {
         if (entry.isDirectory) return
-        viewModelScope.launch {
+        if (activeTransferJob?.isActive == true) {
+            emitFeedback("Another network transfer is already in progress")
+            return
+        }
+        activeTransferJob = viewModelScope.launch {
             _uiState.update { it.copy(isFtpBusy = true, ftpError = null) }
-            val destFile = resolveDownloadDestination(entry.name)
-            ftpManager.downloadFile(entry.fullPath, destFile).onSuccess { saved ->
-                _uiState.update {
-                    it.copy(
-                        isFtpBusy = false,
-                        localFilesChangedNonce = System.nanoTime(),
+            val session = NetworkConflictSession()
+            val baseDir = resolveDownloadsDir()
+            val targetFile = File(baseDir, entry.name)
+            var wasReplaced = false
+            try {
+                if (targetFile.exists()) {
+                    val replace = session.shouldReplace(
+                        fileName = entry.name,
+                        sourcePath = entry.fullPath,
+                        destPath = targetFile.absolutePath,
+                        sourceSizeBytes = entry.sizeBytes,
+                        destSizeBytes = if (targetFile.isDirectory) 0L else targetFile.length(),
+                        sourceLastModified = entry.lastModified,
+                        destLastModified = targetFile.lastModified(),
+                        isDirectory = targetFile.isDirectory,
                     )
+                    if (!replace) {
+                        _uiState.update { it.copy(isFtpBusy = false) }
+                        emitFeedback("Skipped \"${entry.name}\"")
+                        return@launch
+                    }
+                    wasReplaced = true
                 }
-                emitFeedback("Downloaded \"${saved.name}\" to Folio Downloads")
-            }.onFailure { err ->
-                val msg = err.message ?: "Download failed"
-                _uiState.update { it.copy(isFtpBusy = false, ftpError = msg) }
-                emitFeedback(msg)
+                val tempFile = File(baseDir, ".folio_ftp_${UUID.randomUUID().toString().take(8)}_${entry.name}")
+                ftpManager.downloadFile(entry.fullPath, tempFile).onSuccess { downloaded ->
+                    withContext(Dispatchers.IO) {
+                        if (targetFile.exists()) {
+                            if (targetFile.isDirectory) targetFile.deleteRecursively() else targetFile.delete()
+                        }
+                        if (!downloaded.renameTo(targetFile)) {
+                            downloaded.copyTo(targetFile, overwrite = true)
+                            downloaded.delete()
+                        }
+                        if (entry.lastModified > 0L) runCatching { targetFile.setLastModified(entry.lastModified) }
+                    }
+                    _uiState.update {
+                        it.copy(
+                            isFtpBusy = false,
+                            localFilesChangedNonce = System.nanoTime(),
+                        )
+                    }
+                    val suffix = if (wasReplaced) " (replaced existing)" else ""
+                    emitFeedback("Downloaded \"${targetFile.name}\" to Folio Downloads$suffix")
+                }.onFailure { err ->
+                    withContext(Dispatchers.IO) { runCatching { tempFile.delete() } }
+                    val msg = err.message ?: "Download failed"
+                    _uiState.update { it.copy(isFtpBusy = false, ftpError = msg) }
+                    emitFeedback(msg)
+                }
+            } catch (_: CancellationException) {
+                _uiState.update { it.copy(isFtpBusy = false, activeConflict = null) }
             }
         }
     }
 
     fun uploadFtpUris(uris: List<Uri>) {
         if (uris.isEmpty() || _uiState.value.connectedFtpProfile == null) return
+        if (activeTransferJob?.isActive == true) {
+            emitFeedback("Another network transfer is already in progress")
+            return
+        }
         val remoteDir = _uiState.value.ftpCurrentPath
-        viewModelScope.launch {
+        activeTransferJob = viewModelScope.launch {
             _uiState.update { it.copy(isFtpBusy = true, ftpError = null) }
+            val session = NetworkConflictSession()
+            val remoteEntries = ftpManager.listDirectory(remoteDir).getOrNull()?.second
+                ?: _uiState.value.ftpEntries
+            val existingByName = remoteEntries.associateBy { it.name }
             var uploaded = 0
+            var replaced = 0
+            var skipped = 0
             var lastError: String? = null
-            for (uri in uris) {
-                val fileName = resolveDisplayName(uri)
-                val stream = withContext(Dispatchers.IO) {
-                    runCatching { appContext.contentResolver.openInputStream(uri) }.getOrNull()
+            try {
+                for (uri in uris) {
+                    val fileName = resolveDisplayName(uri)
+                    val existing = existingByName[fileName]
+                    var isReplace = false
+                    if (existing != null) {
+                        val replace = session.shouldReplace(
+                            fileName = fileName,
+                            sourcePath = uri.toString(),
+                            destPath = existing.fullPath,
+                            sourceSizeBytes = resolveUriSize(uri),
+                            destSizeBytes = existing.sizeBytes,
+                            sourceLastModified = resolveUriLastModified(uri),
+                            destLastModified = existing.lastModified,
+                            isDirectory = existing.isDirectory,
+                        )
+                        if (!replace) {
+                            skipped++
+                            continue
+                        }
+                        isReplace = true
+                    }
+                    val stream = withContext(Dispatchers.IO) {
+                        runCatching { appContext.contentResolver.openInputStream(uri) }.getOrNull()
+                    }
+                    if (stream == null) {
+                        lastError = "Could not read $fileName"
+                        continue
+                    }
+                    val res = ftpManager.uploadStream(remoteDir, fileName, stream)
+                    res.onSuccess {
+                        uploaded++
+                        if (isReplace) replaced++
+                    }.onFailure { lastError = it.message }
                 }
-                if (stream == null) {
-                    lastError = "Could not read $fileName"
-                    continue
+                val msg = when {
+                    uploaded > 0 -> buildString {
+                        append("Uploaded $uploaded file${if (uploaded == 1) "" else "s"} to FTP")
+                        if (replaced > 0) append(" ($replaced replaced)")
+                        if (skipped > 0) append(", $skipped skipped")
+                    }
+                    skipped > 0 -> "Skipped $skipped conflicting file(s)"
+                    lastError != null -> lastError
+                    else -> null
                 }
-                val res = ftpManager.uploadStream(remoteDir, fileName, stream)
-                res.onSuccess { uploaded++ }.onFailure { lastError = it.message }
+                if (msg != null) emitFeedback(msg)
+                refreshFtp()
+            } catch (_: CancellationException) {
+                _uiState.update { it.copy(isFtpBusy = false, activeConflict = null) }
+                refreshFtp()
             }
-            if (uploaded > 0) {
-                emitFeedback("Uploaded $uploaded file${if (uploaded == 1) "" else "s"} to FTP")
-            } else if (lastError != null) {
-                emitFeedback(lastError)
-            }
-            refreshFtp()
         }
     }
 
@@ -620,6 +796,10 @@ class NetworkViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun disconnectSmb() {
+        conflictDeferred?.cancel()
+        conflictDeferred = null
+        activeTransferJob?.cancel()
+        activeTransferJob = null
         viewModelScope.launch {
             smbManager.disconnect()
             _uiState.update {
@@ -629,6 +809,7 @@ class NetworkViewModel(application: Application) : AndroidViewModel(application)
                     smbEntries = emptyList(),
                     isSmbBusy = false,
                     smbError = null,
+                    activeConflict = null,
                 )
             }
             emitFeedback("Disconnected from SMB share")
@@ -668,50 +849,135 @@ class NetworkViewModel(application: Application) : AndroidViewModel(application)
 
     fun downloadSmbFile(entry: RemoteFileEntry) {
         if (entry.isDirectory) return
-        viewModelScope.launch {
+        if (activeTransferJob?.isActive == true) {
+            emitFeedback("Another network transfer is already in progress")
+            return
+        }
+        activeTransferJob = viewModelScope.launch {
             _uiState.update { it.copy(isSmbBusy = true, smbError = null) }
-            val destFile = resolveDownloadDestination(entry.name)
-            smbManager.downloadFile(entry.fullPath, destFile).onSuccess { saved ->
-                _uiState.update {
-                    it.copy(
-                        isSmbBusy = false,
-                        localFilesChangedNonce = System.nanoTime(),
+            val session = NetworkConflictSession()
+            val baseDir = resolveDownloadsDir()
+            val targetFile = File(baseDir, entry.name)
+            var wasReplaced = false
+            try {
+                if (targetFile.exists()) {
+                    val replace = session.shouldReplace(
+                        fileName = entry.name,
+                        sourcePath = entry.fullPath,
+                        destPath = targetFile.absolutePath,
+                        sourceSizeBytes = entry.sizeBytes,
+                        destSizeBytes = if (targetFile.isDirectory) 0L else targetFile.length(),
+                        sourceLastModified = entry.lastModified,
+                        destLastModified = targetFile.lastModified(),
+                        isDirectory = targetFile.isDirectory,
                     )
+                    if (!replace) {
+                        _uiState.update { it.copy(isSmbBusy = false) }
+                        emitFeedback("Skipped \"${entry.name}\"")
+                        return@launch
+                    }
+                    wasReplaced = true
                 }
-                emitFeedback("Downloaded \"${saved.name}\" to Folio Downloads")
-            }.onFailure { err ->
-                val msg = err.message ?: "SMB download failed"
-                _uiState.update { it.copy(isSmbBusy = false, smbError = msg) }
-                emitFeedback(msg)
+                val tempFile = File(baseDir, ".folio_smb_${UUID.randomUUID().toString().take(8)}_${entry.name}")
+                smbManager.downloadFile(entry.fullPath, tempFile).onSuccess { downloaded ->
+                    withContext(Dispatchers.IO) {
+                        if (targetFile.exists()) {
+                            if (targetFile.isDirectory) targetFile.deleteRecursively() else targetFile.delete()
+                        }
+                        if (!downloaded.renameTo(targetFile)) {
+                            downloaded.copyTo(targetFile, overwrite = true)
+                            downloaded.delete()
+                        }
+                        if (entry.lastModified > 0L) runCatching { targetFile.setLastModified(entry.lastModified) }
+                    }
+                    _uiState.update {
+                        it.copy(
+                            isSmbBusy = false,
+                            localFilesChangedNonce = System.nanoTime(),
+                        )
+                    }
+                    val suffix = if (wasReplaced) " (replaced existing)" else ""
+                    emitFeedback("Downloaded \"${targetFile.name}\" to Folio Downloads$suffix")
+                }.onFailure { err ->
+                    withContext(Dispatchers.IO) { runCatching { tempFile.delete() } }
+                    val msg = err.message ?: "SMB download failed"
+                    _uiState.update { it.copy(isSmbBusy = false, smbError = msg) }
+                    emitFeedback(msg)
+                }
+            } catch (_: CancellationException) {
+                _uiState.update { it.copy(isSmbBusy = false, activeConflict = null) }
             }
         }
     }
 
     fun uploadSmbUris(uris: List<Uri>) {
         if (uris.isEmpty() || _uiState.value.connectedSmbProfile == null) return
+        if (activeTransferJob?.isActive == true) {
+            emitFeedback("Another network transfer is already in progress")
+            return
+        }
         val remoteDir = _uiState.value.smbCurrentPath
-        viewModelScope.launch {
+        activeTransferJob = viewModelScope.launch {
             _uiState.update { it.copy(isSmbBusy = true, smbError = null) }
+            val session = NetworkConflictSession()
+            val remoteEntries = smbManager.listDirectory(remoteDir).getOrNull()?.second
+                ?: _uiState.value.smbEntries
+            val existingByName = remoteEntries.associateBy { it.name.lowercase(Locale.ROOT) }
             var uploaded = 0
+            var replaced = 0
+            var skipped = 0
             var lastError: String? = null
-            for (uri in uris) {
-                val fileName = resolveDisplayName(uri)
-                val stream = withContext(Dispatchers.IO) {
-                    runCatching { appContext.contentResolver.openInputStream(uri) }.getOrNull()
+            try {
+                for (uri in uris) {
+                    val fileName = resolveDisplayName(uri)
+                    val existing = existingByName[fileName.lowercase(Locale.ROOT)]
+                    var isReplace = false
+                    if (existing != null) {
+                        val replace = session.shouldReplace(
+                            fileName = fileName,
+                            sourcePath = uri.toString(),
+                            destPath = existing.fullPath,
+                            sourceSizeBytes = resolveUriSize(uri),
+                            destSizeBytes = existing.sizeBytes,
+                            sourceLastModified = resolveUriLastModified(uri),
+                            destLastModified = existing.lastModified,
+                            isDirectory = existing.isDirectory,
+                        )
+                        if (!replace) {
+                            skipped++
+                            continue
+                        }
+                        isReplace = true
+                    }
+                    val stream = withContext(Dispatchers.IO) {
+                        runCatching { appContext.contentResolver.openInputStream(uri) }.getOrNull()
+                    }
+                    if (stream == null) {
+                        lastError = "Could not read $fileName"
+                        continue
+                    }
+                    val res = smbManager.uploadStream(remoteDir, fileName, stream)
+                    res.onSuccess {
+                        uploaded++
+                        if (isReplace) replaced++
+                    }.onFailure { lastError = it.message }
                 }
-                if (stream == null) {
-                    lastError = "Could not read $fileName"
-                    continue
+                val msg = when {
+                    uploaded > 0 -> buildString {
+                        append("Uploaded $uploaded file${if (uploaded == 1) "" else "s"} to SMB share")
+                        if (replaced > 0) append(" ($replaced replaced)")
+                        if (skipped > 0) append(", $skipped skipped")
+                    }
+                    skipped > 0 -> "Skipped $skipped conflicting file(s)"
+                    lastError != null -> lastError
+                    else -> null
                 }
-                val res = smbManager.uploadStream(remoteDir, fileName, stream)
-                res.onSuccess { uploaded++ }.onFailure { lastError = it.message }
+                if (msg != null) emitFeedback(msg)
+                refreshSmb()
+            } catch (_: CancellationException) {
+                _uiState.update { it.copy(isSmbBusy = false, activeConflict = null) }
+                refreshSmb()
             }
-            if (uploaded > 0) {
-                emitFeedback("Uploaded $uploaded file${if (uploaded == 1) "" else "s"} to SMB share")
-            } else if (lastError != null) {
-                emitFeedback(lastError)
-            }
-            refreshSmb()
         }
     }
 
@@ -885,23 +1151,13 @@ class NetworkViewModel(application: Application) : AndroidViewModel(application)
     // HELPERS
     // -------------------------------------------------------------------------
 
-    private fun resolveDownloadDestination(fileName: String): File {
+    private fun resolveDownloadsDir(): File {
         val baseDir = File(
             Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
             "Folio Downloads",
         )
         baseDir.mkdirs()
-        var candidate = File(baseDir, fileName)
-        if (!candidate.exists()) return candidate
-        val dot = fileName.lastIndexOf('.')
-        val stem = if (dot > 0) fileName.substring(0, dot) else fileName
-        val ext = if (dot > 0) fileName.substring(dot) else ""
-        var index = 1
-        while (candidate.exists()) {
-            candidate = File(baseDir, "$stem ($index)$ext")
-            index++
-        }
-        return candidate
+        return baseDir
     }
 
     private fun resolveDisplayName(uri: Uri): String {
@@ -917,8 +1173,33 @@ class NetworkViewModel(application: Application) : AndroidViewModel(application)
             ?: "upload_${System.currentTimeMillis()}"
     }
 
+    private fun resolveUriSize(uri: Uri): Long {
+        return runCatching {
+            appContext.contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst() && !cursor.isNull(0)) cursor.getLong(0).coerceAtLeast(0L) else 0L
+            }
+        }.getOrNull() ?: 0L
+    }
+
+    private fun resolveUriLastModified(uri: Uri): Long {
+        return runCatching {
+            appContext.contentResolver.query(
+                uri,
+                arrayOf(DocumentsContract.Document.COLUMN_LAST_MODIFIED),
+                null,
+                null,
+                null,
+            )?.use { cursor ->
+                if (cursor.moveToFirst() && !cursor.isNull(0)) cursor.getLong(0).coerceAtLeast(0L) else 0L
+            }
+        }.getOrNull() ?: 0L
+    }
+
     override fun onCleared() {
         super.onCleared()
+        conflictDeferred?.cancel()
+        conflictDeferred = null
+        activeTransferJob?.cancel()
         stopLiveWifiTicker()
         lanScanJob?.cancel()
         localHttpServer.stop()
