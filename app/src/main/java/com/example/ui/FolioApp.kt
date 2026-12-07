@@ -1,11 +1,13 @@
 package com.example.ui
 
+import android.Manifest
 import android.app.Activity
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
 import android.net.Uri
@@ -122,7 +124,9 @@ import com.example.model.SortOption
 import com.example.model.StorageDrive
 import com.example.model.ViewMode
 import com.example.model.inferMimeTypeFromName
+import com.example.network.DriveDiskEntry
 import com.example.network.DriveSection
+import com.example.ui.components.BackgroundTransferPill
 import com.example.ui.components.ClipboardActionBar
 import com.example.ui.components.CompressArchiveDialog
 import com.example.ui.components.CreateActionSheet
@@ -185,6 +189,35 @@ private data class PendingFolderDrop(
     val folderName: String,
 )
 
+private data class PendingDriveUploadDrop(
+    val items: List<FileItem>,
+    val driveFolderName: String,
+)
+
+private data class PendingDriveFolderDrop(
+    val entries: List<DriveDiskEntry>,
+    val targetFolderId: String,
+    val targetFolderName: String,
+)
+
+private data class PendingDriveDownloadDrop(
+    val entries: List<DriveDiskEntry>,
+    val destPath: String,
+    val destSafTreeUri: String?,
+    val destLabel: String,
+    val driveId: String,
+)
+
+private fun DriveDiskEntry.toSummaryFileItem(): FileItem = FileItem(
+    name = name,
+    path = id,
+    relativePath = "",
+    isDirectory = isFolder,
+    sizeBytes = sizeBytes,
+    lastModified = modifiedTimeMs,
+    type = fileType,
+)
+
 private data class PendingTransferRequest(
     val items: List<FileItem>,
     val operation: FileTransferOperation,
@@ -221,6 +254,9 @@ fun FolioApp(
     var renameDialogItem by remember { mutableStateOf<FileItem?>(null) }
     var transferRequest by remember { mutableStateOf<PendingTransferRequest?>(null) }
     var pendingFolderDrop by remember { mutableStateOf<PendingFolderDrop?>(null) }
+    var pendingDriveUploadDrop by remember { mutableStateOf<PendingDriveUploadDrop?>(null) }
+    var pendingDriveFolderDrop by remember { mutableStateOf<PendingDriveFolderDrop?>(null) }
+    var pendingDriveDownloadDrop by remember { mutableStateOf<PendingDriveDownloadDrop?>(null) }
     var formatDriveDialogTarget by remember { mutableStateOf<StorageDrive?>(null) }
     var pendingExportItem by remember { mutableStateOf<FileItem?>(null) }
     var pendingInstallApkItem by remember { mutableStateOf<FileItem?>(null) }
@@ -235,6 +271,36 @@ fun FolioApp(
 
     val currentLocalBrowsedPath = state.currentDirPath.takeUnless { it.startsWith("content://") }
         ?: viewModel.activeRootPath()
+    val activeLocalDestPath = state.currentDirPath
+    val activeLocalSafTreeUri = if (state.currentDirPath.startsWith("content://")) {
+        state.activeDrive?.safTreeUri
+    } else {
+        null
+    }
+    val activeLocalDestLabel = state.breadcrumbs.lastOrNull()?.name ?: state.activeRootLabel
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+        onResult = { /* Service still runs cleanly even if user denies notification display */ },
+    )
+
+    fun requestNotificationPermissionIfNeeded() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS,
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                runCatching {
+                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(state.backgroundFileOpsEnabled) {
+        driveViewModel.setBackgroundFileOpsEnabled(state.backgroundFileOpsEnabled)
+    }
 
     val usbHostPermissionAction = remember(context.packageName) {
         "${context.packageName}.ACTION_USB_HOST_PERMISSION"
@@ -404,7 +470,11 @@ fun FolioApp(
     fun shareFile(item: FileItem) {
         if (item.isDirectory) return
         runCatching {
-            val uri = viewModel.repository.getShareUri(item.file)
+            val uri = if (item.isSafUri) {
+                Uri.parse(item.path)
+            } else {
+                viewModel.repository.getShareUri(item.file)
+            }
             val intent = Intent(Intent.ACTION_SEND).apply {
                 type = inferMimeTypeFromName(item.name)
                 putExtra(Intent.EXTRA_STREAM, uri)
@@ -532,6 +602,35 @@ fun FolioApp(
                     folderName = target.folderName,
                 )
             }
+            is DropTarget.DriveChipTarget -> {
+                val destPath = if (target.driveId == state.activeDriveId) {
+                    state.currentDirPath
+                } else {
+                    target.rootPath
+                }
+                val destLabel = if (target.driveId == state.activeDriveId) {
+                    activeLocalDestLabel
+                } else {
+                    target.driveLabel
+                }
+                pendingFolderDrop = PendingFolderDrop(
+                    items = items,
+                    folderPath = destPath,
+                    folderName = destLabel,
+                )
+            }
+            is DropTarget.GoogleDriveChipTarget -> {
+                if (!driveState.isConnected) {
+                    isViewingGoogleDrive = true
+                    viewModel.notifyFeedback("Connect Google Drive first to drop files there")
+                } else {
+                    pendingDriveUploadDrop = PendingDriveUploadDrop(
+                        items = items,
+                        driveFolderName = target.folderName,
+                    )
+                }
+            }
+            is DropTarget.DriveFolderTarget -> Unit
             DropTarget.MoveUpDock -> viewModel.moveItemsToParent(items)
             DropTarget.CutDock -> {
                 driveViewModel.clearDriveClipboard()
@@ -542,6 +641,45 @@ fun FolioApp(
                 viewModel.stageClipboard(items, ClipboardMode.COPY)
             }
             DropTarget.TrashDock -> pendingDeleteRequest = PendingDeleteRequest(items)
+        }
+    }
+
+    fun handleDriveDrop(entries: List<DriveDiskEntry>, target: DropTarget) {
+        if (entries.isEmpty()) return
+        when (target) {
+            is DropTarget.DriveFolderTarget -> {
+                pendingDriveFolderDrop = PendingDriveFolderDrop(
+                    entries = entries,
+                    targetFolderId = target.folderId,
+                    targetFolderName = target.folderName,
+                )
+            }
+            is DropTarget.DriveChipTarget -> {
+                val useActiveFolder = target.driveId == state.activeDriveId
+                val destPath = if (useActiveFolder) state.currentDirPath else target.rootPath
+                val destSafTree = if (useActiveFolder) activeLocalSafTreeUri else target.safTreeUri
+                val destLabel = if (useActiveFolder) activeLocalDestLabel else target.driveLabel
+                pendingDriveDownloadDrop = PendingDriveDownloadDrop(
+                    entries = entries,
+                    destPath = destPath,
+                    destSafTreeUri = destSafTree,
+                    destLabel = destLabel,
+                    driveId = target.driveId,
+                )
+            }
+            DropTarget.MoveUpDock -> driveViewModel.moveDriveEntriesToParent(entries)
+            DropTarget.CutDock -> {
+                viewModel.clearClipboard()
+                driveViewModel.stageDriveClipboard(entries, ClipboardMode.CUT)
+            }
+            DropTarget.CopyDock -> {
+                viewModel.clearClipboard()
+                driveViewModel.stageDriveClipboard(entries, ClipboardMode.COPY)
+            }
+            DropTarget.TrashDock -> driveViewModel.trashEntries(entries)
+            is DropTarget.FolderTarget,
+            is DropTarget.GoogleDriveChipTarget,
+            -> Unit
         }
     }
 
@@ -758,8 +896,10 @@ fun FolioApp(
                                             onClick = {
                                                 driveViewModel.downloadEntriesToLocal(
                                                     entries = selectedDriveEntries,
-                                                    destinationDirPath = currentLocalBrowsedPath,
+                                                    destinationDirPath = activeLocalDestPath,
                                                     moveFromDrive = false,
+                                                    destinationSafTreeUri = activeLocalSafTreeUri,
+                                                    destinationLabelOverride = activeLocalDestLabel,
                                                 )
                                             },
                                             modifier = Modifier.testTag("drive_multiselect_download_button"),
@@ -825,11 +965,10 @@ fun FolioApp(
                                         ) {
                                             Icon(Icons.Rounded.FolderZip, contentDescription = "Compress selected")
                                         }
-                                        val sendableItems = selectedItems.filterNot { it.isSafUri }
-                                        if (sendableItems.isNotEmpty()) {
+                                        if (selectedItems.isNotEmpty()) {
                                             IconButton(
                                                 onClick = {
-                                                    pendingDriveSendItems = sendableItems
+                                                    pendingDriveSendItems = selectedItems
                                                     viewModel.clearSelection()
                                                 },
                                                 modifier = Modifier.testTag("multiselect_send_drive_button"),
@@ -1127,6 +1266,26 @@ fun FolioApp(
                         bottomBar = {
                             if (!dragController.isDragging) {
                                 Column(modifier = Modifier.fillMaxWidth()) {
+                                    // Backgrounded Local/USB Transfer Pill
+                                    val bgLocalProgress = state.transferProgress?.takeIf { state.isTransferBackgrounded }
+                                    if (bgLocalProgress != null) {
+                                        BackgroundTransferPill(
+                                            progress = bgLocalProgress,
+                                            onExpand = viewModel::expandBackgroundTransfer,
+                                            onCancel = viewModel::cancelTransfer,
+                                            modifier = if (useNavRail) Modifier.navigationBarsPadding() else Modifier,
+                                        )
+                                    }
+                                    // Backgrounded Google Drive Transfer Pill
+                                    val bgDriveProgress = driveState.activeTransfer?.takeIf { driveState.isTransferBackgrounded }
+                                    if (bgDriveProgress != null) {
+                                        BackgroundTransferPill(
+                                            progress = bgDriveProgress,
+                                            onExpand = driveViewModel::expandBackgroundTransfer,
+                                            onCancel = driveViewModel::cancelActiveTransfer,
+                                            modifier = if (useNavRail) Modifier.navigationBarsPadding() else Modifier,
+                                        )
+                                    }
                                     // Persistent cross-storage clipboard bar (Local/USB <-> Local/USB or Local/USB -> Google Drive)
                                     state.clipboard?.let { clip ->
                                         val destName = state.breadcrumbs.lastOrNull()?.name ?: state.activeRootLabel
@@ -1157,7 +1316,7 @@ fun FolioApp(
                                     }
                                     // Persistent Google Drive clipboard bar (Google Drive <-> Local/USB or Google Drive -> Google Drive)
                                     driveState.clipboard?.let { driveClip ->
-                                        val localDestName = state.breadcrumbs.lastOrNull()?.name ?: state.activeRootLabel
+                                        val localDestName = activeLocalDestLabel
                                         DriveClipboardActionBar(
                                             clipboard = driveClip,
                                             localDestinationName = localDestName,
@@ -1172,7 +1331,11 @@ fun FolioApp(
                                                 } else if (isViewingGoogleDrive) {
                                                     driveViewModel.pasteDriveClipboardInDrive()
                                                 } else {
-                                                    driveViewModel.pasteDriveClipboardToLocal(currentLocalBrowsedPath)
+                                                    driveViewModel.pasteDriveClipboardToLocal(
+                                                        destinationDirPath = activeLocalDestPath,
+                                                        destinationSafTreeUri = activeLocalSafTreeUri,
+                                                        destinationLabelOverride = activeLocalDestLabel,
+                                                    )
                                                 }
                                             },
                                             onClear = driveViewModel::clearDriveClipboard,
@@ -1259,6 +1422,7 @@ fun FolioApp(
                                 isViewingGoogleDrive = isViewingGoogleDrive,
                                 isGoogleDriveMounted = driveState.isConnected,
                                 googleDriveFreeBytes = driveState.quota.freeBytes,
+                                googleDriveFolderName = driveState.currentFolderName,
                                 onOpenGoogleDriveDisk = {
                                     viewModel.clearSelection()
                                     viewModel.setSearchActive(false)
@@ -1268,6 +1432,9 @@ fun FolioApp(
                                     GoogleDrivePanel(
                                         state = driveState,
                                         currentBrowsedPath = currentLocalBrowsedPath,
+                                        destinationFolderLabel = activeLocalDestLabel,
+                                        dragAndDropEnabled = state.dragAndDropEnabled,
+                                        onDropDriveEntries = ::handleDriveDrop,
                                         onRefreshStatus = driveViewModel::refreshDriveAppStatus,
                                         onConnectDisk = driveViewModel::connectDriveDisk,
                                         onConsumePendingConsent = driveViewModel::consumePendingConsent,
@@ -1294,15 +1461,19 @@ fun FolioApp(
                                         onDownloadEntry = { entry ->
                                             driveViewModel.downloadEntryToLocal(
                                                 entry = entry,
-                                                destinationDirPath = currentLocalBrowsedPath,
+                                                destinationDirPath = activeLocalDestPath,
                                                 moveFromDrive = false,
+                                                destinationSafTreeUri = activeLocalSafTreeUri,
+                                                destinationLabelOverride = activeLocalDestLabel,
                                             )
                                         },
                                         onMoveEntryToLocal = { entry ->
                                             driveViewModel.downloadEntryToLocal(
                                                 entry = entry,
-                                                destinationDirPath = currentLocalBrowsedPath,
+                                                destinationDirPath = activeLocalDestPath,
                                                 moveFromDrive = true,
+                                                destinationSafTreeUri = activeLocalSafTreeUri,
+                                                destinationLabelOverride = activeLocalDestLabel,
                                             )
                                         },
                                         onOpenEntryInViewer = driveViewModel::openEntryInFolioViewer,
@@ -1379,6 +1550,7 @@ fun FolioApp(
                                 dragAndDropEnabled = state.dragAndDropEnabled,
                                 showQuickShelf = state.showQuickShelf,
                                 recycleBinEnabled = state.recycleBinEnabled,
+                                backgroundFileOpsEnabled = state.backgroundFileOpsEnabled,
                                 appLoggingEnabled = state.appLoggingEnabled,
                                 appLogCount = state.appLogEntries.size,
                                 pinnedFoldersEnabled = state.pinnedFoldersEnabled,
@@ -1407,6 +1579,10 @@ fun FolioApp(
                                 onToggleDragAndDrop = viewModel::setDragAndDropEnabled,
                                 onToggleQuickShelf = viewModel::toggleQuickShelf,
                                 onToggleRecycleBin = viewModel::setRecycleBinEnabled,
+                                onToggleBackgroundFileOps = { enabled ->
+                                    if (enabled) requestNotificationPermissionIfNeeded()
+                                    viewModel.setBackgroundFileOpsEnabled(enabled)
+                                },
                                 onToggleAppLogging = viewModel::setAppLoggingEnabled,
                                 onOpenAppLogs = viewModel::openAppLogs,
                                 onTogglePinnedFolders = viewModel::setPinnedFoldersEnabled,
@@ -1427,7 +1603,11 @@ fun FolioApp(
             if (state.dragAndDropEnabled) {
                 DragDropOverlay(
                     controller = dragController,
-                    canMoveUp = state.currentTab == AppTab.FILES && state.canNavigateUp,
+                    canMoveUp = state.currentTab == AppTab.FILES && if (isViewingGoogleDrive) {
+                        driveState.isConnected && driveState.canNavigateUp
+                    } else {
+                        state.canNavigateUp
+                    },
                 )
             }
 
@@ -1779,6 +1959,93 @@ fun FolioApp(
         )
     }
 
+    pendingDriveUploadDrop?.let { drop ->
+        DropActionDialog(
+            items = drop.items,
+            targetFolderName = "Google Drive (${drop.driveFolderName})",
+            onMoveHere = {
+                driveViewModel.uploadLocalFileItemsToDisk(
+                    items = drop.items,
+                    deleteLocalAfterUpload = true,
+                )
+            },
+            onCopyHere = {
+                driveViewModel.uploadLocalFileItemsToDisk(
+                    items = drop.items,
+                    deleteLocalAfterUpload = false,
+                )
+            },
+            onCutHere = {
+                driveViewModel.clearDriveClipboard()
+                viewModel.stageClipboard(drop.items, ClipboardMode.CUT)
+                isViewingGoogleDrive = true
+            },
+            onDismiss = { pendingDriveUploadDrop = null },
+        )
+    }
+
+    pendingDriveFolderDrop?.let { drop ->
+        DropActionDialog(
+            items = drop.entries.map { it.toSummaryFileItem() },
+            targetFolderName = drop.targetFolderName,
+            onMoveHere = {
+                driveViewModel.moveOrCopyDriveEntriesToFolder(
+                    entries = drop.entries,
+                    targetFolderId = drop.targetFolderId,
+                    targetFolderName = drop.targetFolderName,
+                    isMove = true,
+                )
+            },
+            onCopyHere = {
+                driveViewModel.moveOrCopyDriveEntriesToFolder(
+                    entries = drop.entries,
+                    targetFolderId = drop.targetFolderId,
+                    targetFolderName = drop.targetFolderName,
+                    isMove = false,
+                )
+            },
+            onCutHere = {
+                viewModel.clearClipboard()
+                driveViewModel.stageDriveClipboard(drop.entries, ClipboardMode.CUT)
+            },
+            onDismiss = { pendingDriveFolderDrop = null },
+        )
+    }
+
+    pendingDriveDownloadDrop?.let { drop ->
+        DropActionDialog(
+            items = drop.entries.map { it.toSummaryFileItem() },
+            targetFolderName = drop.destLabel,
+            onMoveHere = {
+                driveViewModel.downloadEntriesToLocal(
+                    entries = drop.entries,
+                    destinationDirPath = drop.destPath,
+                    moveFromDrive = true,
+                    destinationSafTreeUri = drop.destSafTreeUri,
+                    destinationLabelOverride = drop.destLabel,
+                )
+            },
+            onCopyHere = {
+                driveViewModel.downloadEntriesToLocal(
+                    entries = drop.entries,
+                    destinationDirPath = drop.destPath,
+                    moveFromDrive = false,
+                    destinationSafTreeUri = drop.destSafTreeUri,
+                    destinationLabelOverride = drop.destLabel,
+                )
+            },
+            onCutHere = {
+                viewModel.clearClipboard()
+                driveViewModel.stageDriveClipboard(drop.entries, ClipboardMode.CUT)
+                state.drives.firstOrNull { it.id == drop.driveId }?.let { targetDrive ->
+                    isViewingGoogleDrive = false
+                    viewModel.selectDrive(targetDrive)
+                }
+            },
+            onDismiss = { pendingDriveDownloadDrop = null },
+        )
+    }
+
     transferRequest?.let { req ->
         TransferToFolderDialog(
             itemsToTransfer = req.items,
@@ -1852,22 +2119,32 @@ fun FolioApp(
         )
     }
 
-    // Live Transfer Progress (size + speed) & Duplicate Filename Conflict Resolution
+    // Live Transfer Progress (size + speed + background option) & Duplicate Filename Conflict Resolution
     state.activeConflict?.let { conflict ->
         FileConflictDialog(
             conflict = conflict,
             onResolve = viewModel::resolveConflict,
             onCancelTransfer = viewModel::cancelTransfer,
         )
-    } ?: state.transferProgress?.let { progress ->
+    } ?: state.transferProgress?.takeUnless { state.isTransferBackgrounded }?.let { progress ->
         TransferProgressDialog(
             progress = progress,
             onCancel = viewModel::cancelTransfer,
+            canRunInBackground = state.backgroundFileOpsEnabled,
+            onRunInBackground = {
+                requestNotificationPermissionIfNeeded()
+                viewModel.moveTransferToBackground()
+            },
         )
-    } ?: driveState.activeTransfer?.let { driveProgress ->
+    } ?: driveState.activeTransfer?.takeUnless { driveState.isTransferBackgrounded }?.let { driveProgress ->
         TransferProgressDialog(
             progress = driveProgress,
             onCancel = driveViewModel::cancelActiveTransfer,
+            canRunInBackground = state.backgroundFileOpsEnabled,
+            onRunInBackground = {
+                requestNotificationPermissionIfNeeded()
+                driveViewModel.moveTransferToBackground()
+            },
         )
     }
 }

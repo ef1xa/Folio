@@ -95,6 +95,7 @@ fun SettingsTab(
     dragAndDropEnabled: Boolean,
     showQuickShelf: Boolean,
     recycleBinEnabled: Boolean,
+    backgroundFileOpsEnabled: Boolean,
     appLoggingEnabled: Boolean,
     appLogCount: Int,
     pinnedFoldersEnabled: Boolean,
@@ -116,6 +117,7 @@ fun SettingsTab(
     onToggleDragAndDrop: (Boolean) -> Unit,
     onToggleQuickShelf: () -> Unit,
     onToggleRecycleBin: (Boolean) -> Unit,
+    onToggleBackgroundFileOps: (Boolean) -> Unit,
     onToggleAppLogging: (Boolean) -> Unit,
     onOpenAppLogs: () -> Unit,
     onTogglePinnedFolders: (Boolean) -> Unit,
@@ -187,6 +189,7 @@ fun SettingsTab(
                 dragAndDropEnabled = dragAndDropEnabled,
                 showQuickShelf = showQuickShelf,
                 recycleBinEnabled = recycleBinEnabled,
+                backgroundFileOpsEnabled = backgroundFileOpsEnabled,
                 appLoggingEnabled = appLoggingEnabled,
                 appLogCount = appLogCount,
                 storageCleanerEnabled = storageCleanerEnabled,
@@ -194,6 +197,7 @@ fun SettingsTab(
                 onToggleDragAndDrop = onToggleDragAndDrop,
                 onToggleQuickShelf = onToggleQuickShelf,
                 onToggleRecycleBin = onToggleRecycleBin,
+                onToggleBackgroundFileOps = onToggleBackgroundFileOps,
                 onToggleAppLogging = onToggleAppLogging,
                 onOpenAppLogs = onOpenAppLogs,
                 onToggleStorageCleaner = onToggleStorageCleaner,
@@ -220,6 +224,7 @@ private fun SettingsMainMenu(
     dragAndDropEnabled: Boolean,
     showQuickShelf: Boolean,
     recycleBinEnabled: Boolean,
+    backgroundFileOpsEnabled: Boolean,
     appLoggingEnabled: Boolean,
     appLogCount: Int,
     storageCleanerEnabled: Boolean,
@@ -227,6 +232,7 @@ private fun SettingsMainMenu(
     onToggleDragAndDrop: (Boolean) -> Unit,
     onToggleQuickShelf: () -> Unit,
     onToggleRecycleBin: (Boolean) -> Unit,
+    onToggleBackgroundFileOps: (Boolean) -> Unit,
     onToggleAppLogging: (Boolean) -> Unit,
     onOpenAppLogs: () -> Unit,
     onToggleStorageCleaner: (Boolean) -> Unit,
@@ -689,9 +695,9 @@ private fun SettingsMainMenu(
                 SettingsSwitchRow(
                     title = "Drag and Drop Files",
                     subtitle = if (dragAndDropEnabled) {
-                        "Drag handles and long-press dragging are active for moving, copying, cutting, or trashing files"
+                        "Long-press and drag files across folders, USB storage, and Google Drive"
                     } else {
-                        "Disabled. Drag handles, long-press drag gestures, and the Quick Drop Shelf are turned off."
+                        "Disabled. Long-press drag gestures and the Quick Drop Shelf are turned off."
                     },
                     checked = dragAndDropEnabled,
                     onCheckedChange = onToggleDragAndDrop,
@@ -720,8 +726,22 @@ private fun SettingsMainMenu(
             SettingsSectionCard(
                 icon = Icons.Rounded.Storage,
                 title = "Storage, Safety & Tools",
-                subtitle = "Manage Recycle Bin protection, cleaner & file properties",
+                subtitle = "Manage background transfers, Recycle Bin, cleaner & file properties",
             ) {
+                SettingsSwitchRow(
+                    title = "Background File Operations",
+                    subtitle = if (backgroundFileOpsEnabled) {
+                        "Minimize copies, moves, uploads & downloads to run in the background with a live status notification"
+                    } else {
+                        "Transfers stay in the foreground dialog until completed or cancelled"
+                    },
+                    checked = backgroundFileOpsEnabled,
+                    onCheckedChange = onToggleBackgroundFileOps,
+                    testTagName = "settings_background_file_ops_switch",
+                )
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
                 SettingsSwitchRow(
                     title = "Recycle Bin (30-Day Auto-Delete)",
                     subtitle = if (recycleBinEnabled) {

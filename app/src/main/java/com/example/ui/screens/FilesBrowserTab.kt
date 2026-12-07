@@ -87,6 +87,7 @@ fun FilesBrowserTab(
     isViewingGoogleDrive: Boolean = false,
     isGoogleDriveMounted: Boolean = false,
     googleDriveFreeBytes: Long = 0L,
+    googleDriveFolderName: String = "My Drive",
     onOpenGoogleDriveDisk: (() -> Unit)? = null,
     googleDriveContent: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier,
@@ -106,6 +107,8 @@ fun FilesBrowserTab(
                 isGoogleDriveSelected = true,
                 isGoogleDriveMounted = isGoogleDriveMounted,
                 googleDriveFreeBytes = googleDriveFreeBytes,
+                googleDriveFolderName = googleDriveFolderName,
+                dragAndDropEnabled = state.dragAndDropEnabled,
                 onOpenGoogleDriveDisk = onOpenGoogleDriveDisk,
             )
             Box(
@@ -186,6 +189,8 @@ fun FilesBrowserTab(
                             isGoogleDriveSelected = false,
                             isGoogleDriveMounted = isGoogleDriveMounted,
                             googleDriveFreeBytes = googleDriveFreeBytes,
+                            googleDriveFolderName = googleDriveFolderName,
+                            dragAndDropEnabled = state.dragAndDropEnabled,
                             onOpenGoogleDriveDisk = onOpenGoogleDriveDisk,
                         )
                     }

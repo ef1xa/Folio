@@ -5,10 +5,16 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -45,6 +51,7 @@ import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.FolderZip
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.MoreVert
@@ -56,7 +63,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -71,10 +77,18 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -91,6 +105,10 @@ import com.example.network.DriveSortOption
 import com.example.network.GoogleDriveAuthManager
 import com.example.ui.components.fileTypeAccent
 import com.example.ui.components.fileTypeIcon
+import com.example.ui.dragdrop.DropTarget
+import com.example.ui.dragdrop.LocalDragDropController
+import com.example.ui.dragdrop.RegisterDropTargetEffect
+import com.example.ui.dragdrop.dropTargetBounds
 import com.example.viewmodel.DriveTransferDirection
 import com.example.viewmodel.DriveTransferRecord
 import com.example.viewmodel.GoogleDriveUiState
@@ -103,6 +121,9 @@ import java.util.Locale
 fun GoogleDrivePanel(
     state: GoogleDriveUiState,
     currentBrowsedPath: String,
+    destinationFolderLabel: String? = null,
+    dragAndDropEnabled: Boolean = true,
+    onDropDriveEntries: (List<DriveDiskEntry>, DropTarget) -> Unit = { _, _ -> },
     onRefreshStatus: () -> Unit,
     onConnectDisk: () -> Unit,
     onConsumePendingConsent: () -> Unit,
@@ -158,16 +179,10 @@ fun GoogleDrivePanel(
         val normalized = currentBrowsedPath.trimEnd('/')
         normalized == "/storage/emulated/0" || normalized == "/sdcard" || normalized == "/storage"
     }
-    val localFolderLabel = remember(currentBrowsedPath, isStorageRoot) {
-        if (isStorageRoot) "Internal Storage" else currentFolder.name.ifBlank { "Internal Storage" }
+    val localFolderLabel = remember(currentBrowsedPath, isStorageRoot, destinationFolderLabel) {
+        destinationFolderLabel?.takeIf { it.isNotBlank() }
+            ?: if (isStorageRoot) "Internal Storage" else currentFolder.name.ifBlank { "Internal Storage" }
     }
-
-    val uploadToDiskLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenMultipleDocuments(),
-        onResult = { uris ->
-            if (uris.isNotEmpty()) onUploadPickedUrisToDisk(uris)
-        },
-    )
 
     val sendViaAppLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments(),
@@ -188,6 +203,9 @@ fun GoogleDrivePanel(
     var deleteConfirmEntry by remember { mutableStateOf<DriveDiskEntry?>(null) }
     var showCreateFolderDialog by remember { mutableStateOf(false) }
     var showSortMenu by remember { mutableStateOf(false) }
+    var isSearchExpanded by remember { mutableStateOf(false) }
+
+    val controller = LocalDragDropController.current
 
     Column(
         modifier = modifier
@@ -195,7 +213,11 @@ fun GoogleDrivePanel(
             .widthIn(max = 780.dp),
     ) {
         if (state.isConnecting || state.isLoadingList) {
-            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            LinearProgressIndicator(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(2.dp),
+            )
         }
 
         if (!state.isConnected) {
@@ -212,45 +234,240 @@ fun GoogleDrivePanel(
                 onClearRecent = onClearRecent,
             )
         } else {
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+            // Compact Pinned Top Bar: Account + Free Space + Search/Sort/Refresh/Disconnect + Sections + Breadcrumbs
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp),
             ) {
-                // 1. Mounted Cloud Disk Header & Quota Card
-                item(key = "gdrive_mounted_header") {
-                    MountedDriveHeaderCard(
-                        state = state,
-                        onRefresh = onRefreshFolder,
-                        onDisconnect = onDisconnectDisk,
+                CompactDriveStatusBar(
+                    state = state,
+                    isSearchExpanded = isSearchExpanded || state.searchQuery.isNotEmpty(),
+                    showSortMenu = showSortMenu,
+                    onToggleSearch = {
+                        if (isSearchExpanded || state.searchQuery.isNotEmpty()) {
+                            isSearchExpanded = false
+                            if (state.searchQuery.isNotEmpty()) onSearchQueryChange("")
+                        } else {
+                            isSearchExpanded = true
+                        }
+                    },
+                    onToggleSortMenu = { showSortMenu = it },
+                    onSelectSortOption = {
+                        showSortMenu = false
+                        onSelectSortOption(it)
+                    },
+                    onRefresh = onRefreshFolder,
+                    onDisconnect = onDisconnectDisk,
+                )
+
+                // On-demand compact search input
+                AnimatedVisibility(visible = isSearchExpanded || state.searchQuery.isNotEmpty()) {
+                    OutlinedTextField(
+                        value = state.searchQuery,
+                        onValueChange = onSearchQueryChange,
+                        placeholder = {
+                            Text(
+                                text = "Search Google Drive…",
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Rounded.Search,
+                                contentDescription = "Search Google Drive",
+                                modifier = Modifier.size(18.dp),
+                            )
+                        },
+                        trailingIcon = {
+                            IconButton(
+                                onClick = {
+                                    onSearchQueryChange("")
+                                    isSearchExpanded = false
+                                },
+                                modifier = Modifier.size(32.dp),
+                            ) {
+                                Icon(
+                                    Icons.Rounded.Close,
+                                    contentDescription = "Close Drive search",
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                        },
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodyMedium,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("gdrive_search_input"),
                     )
                 }
 
-                // 2. Active Metadata Operation Banner (data transfers use the full TransferProgressDialog)
+                // Slim Section Pill Row
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    items(DriveSection.entries, key = { it.name }) { section ->
+                        val selected = state.activeSection == section
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (selected) {
+                                MaterialTheme.colorScheme.secondaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.surfaceContainerLow
+                            },
+                            border = BorderStroke(
+                                width = 1.dp,
+                                color = if (selected) {
+                                    MaterialTheme.colorScheme.secondary.copy(alpha = 0.7f)
+                                } else {
+                                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+                                },
+                            ),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { onSelectSection(section) }
+                                .testTag("gdrive_section_${section.name.lowercase()}"),
+                        ) {
+                            Text(
+                                text = section.label,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                color = if (selected) {
+                                    MaterialTheme.colorScheme.onSecondaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            )
+                        }
+                    }
+                }
+
+                // Compact Breadcrumbs (shown when inside a subfolder; parent crumbs are drop targets)
+                if (state.breadcrumbs.size > 1 && state.searchQuery.isBlank()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                            .padding(horizontal = 4.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (state.canNavigateUp) {
+                            IconButton(
+                                onClick = onNavigateUp,
+                                modifier = Modifier
+                                    .size(30.dp)
+                                    .testTag("gdrive_up_button"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                    contentDescription = "Parent folder",
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                        }
+                        LazyRow(
+                            modifier = Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            contentPadding = PaddingValues(horizontal = 4.dp),
+                        ) {
+                            itemsIndexed(state.breadcrumbs, key = { idx, c -> "${idx}_${c.id}" }) { idx, crumb ->
+                                val isLast = idx == state.breadcrumbs.lastIndex
+                                if (idx > 0) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                }
+                                val crumbDropTarget = remember(crumb.id, crumb.name) {
+                                    DropTarget.DriveFolderTarget(
+                                        key = "gdrive_crumb_${crumb.id}",
+                                        folderId = crumb.id,
+                                        folderName = crumb.name,
+                                        priority = 2,
+                                    )
+                                }
+                                val canDropCrumb = dragAndDropEnabled && !isLast && state.activeSection != DriveSection.TRASH
+                                RegisterDropTargetEffect(target = crumbDropTarget, enabled = canDropCrumb)
+                                val isCrumbHovered = canDropCrumb && controller.isTargetHovered(crumbDropTarget.key)
+
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = when {
+                                        isCrumbHovered -> MaterialTheme.colorScheme.primary
+                                        isLast -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                                        else -> MaterialTheme.colorScheme.surface.copy(alpha = 0f)
+                                    },
+                                    modifier = Modifier
+                                        .then(
+                                            if (canDropCrumb) {
+                                                Modifier.dropTargetBounds(controller, crumbDropTarget, enabled = true)
+                                            } else {
+                                                Modifier
+                                            }
+                                        )
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable(enabled = !isLast) { onNavigateBreadcrumb(idx) },
+                                ) {
+                                    Text(
+                                        text = if (isCrumbHovered) "${crumb.name} · Drop" else crumb.name,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = if (isLast || isCrumbHovered) FontWeight.Bold else FontWeight.Medium,
+                                        color = when {
+                                            isCrumbHovered -> MaterialTheme.colorScheme.onPrimary
+                                            isLast -> MaterialTheme.colorScheme.primary
+                                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                // Active Metadata Operation Banner (data transfers use TransferProgressDialog)
                 if (state.isBusy && state.activeTransfer == null) {
                     item(key = "gdrive_busy_banner") {
                         Surface(
                             color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
-                            shape = RoundedCornerShape(16.dp),
+                            shape = RoundedCornerShape(14.dp),
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
                                     CircularProgressIndicator(
-                                        strokeWidth = 2.2.dp,
-                                        modifier = Modifier.size(18.dp),
+                                        strokeWidth = 2.dp,
+                                        modifier = Modifier.size(16.dp),
                                     )
                                     Text(
                                         text = state.busyLabel ?: "Syncing with Google Drive…",
-                                        style = MaterialTheme.typography.bodyMedium,
+                                        style = MaterialTheme.typography.bodySmall,
                                         fontWeight = FontWeight.Medium,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
@@ -270,14 +487,14 @@ fun GoogleDrivePanel(
                                         progress = { progress.coerceIn(0f, 1f) },
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .height(5.dp)
+                                            .height(4.dp)
                                             .clip(CircleShape),
                                     )
                                 } else {
                                     LinearProgressIndicator(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .height(5.dp)
+                                            .height(4.dp)
                                             .clip(CircleShape),
                                     )
                                 }
@@ -286,224 +503,25 @@ fun GoogleDrivePanel(
                     }
                 }
 
-                // 3. Error Banner
+                // Error Banner
                 if (!state.error.isNullOrBlank()) {
                     item(key = "gdrive_error_banner") {
                         DriveErrorCard(message = state.error)
                     }
                 }
 
-                // 4. Drive Sections Strip (My Drive / Shared / Starred / Recent / Trash)
-                item(key = "gdrive_sections") {
-                    LazyRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        items(DriveSection.entries, key = { it.name }) { section ->
-                            FilterChip(
-                                selected = state.activeSection == section,
-                                onClick = { onSelectSection(section) },
-                                label = { Text(section.label) },
-                                modifier = Modifier.testTag("gdrive_section_${section.name.lowercase()}"),
-                            )
-                        }
-                    }
-                }
-
-                // 5. Search Bar + Sort Menu
-                item(key = "gdrive_search_sort") {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        OutlinedTextField(
-                            value = state.searchQuery,
-                            onValueChange = onSearchQueryChange,
-                            placeholder = { Text("Search Google Drive…") },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = Icons.Rounded.Search,
-                                    contentDescription = "Search Google Drive",
-                                    modifier = Modifier.size(20.dp),
-                                )
-                            },
-                            trailingIcon = if (state.searchQuery.isNotEmpty()) {
-                                {
-                                    IconButton(onClick = { onSearchQueryChange("") }) {
-                                        Icon(Icons.Rounded.Close, contentDescription = "Clear search")
-                                    }
-                                }
-                            } else {
-                                null
-                            },
-                            singleLine = true,
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("gdrive_search_input"),
-                        )
-
-                        Box {
-                            Surface(
-                                onClick = { showSortMenu = true },
-                                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                                shape = RoundedCornerShape(14.dp),
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                                modifier = Modifier
-                                    .size(52.dp)
-                                    .testTag("gdrive_sort_button"),
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = Icons.AutoMirrored.Rounded.Sort,
-                                        contentDescription = "Sort Drive files",
-                                    )
-                                }
-                            }
-                            DropdownMenu(
-                                expanded = showSortMenu,
-                                onDismissRequest = { showSortMenu = false },
-                            ) {
-                                DriveSortOption.entries.forEach { option ->
-                                    DropdownMenuItem(
-                                        text = {
-                                            Text(
-                                                text = option.label,
-                                                fontWeight = if (state.sortOption == option) FontWeight.Bold else FontWeight.Normal,
-                                            )
-                                        },
-                                        onClick = {
-                                            showSortMenu = false
-                                            onSelectSortOption(option)
-                                        },
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // 6. Breadcrumb Path + Quick Disk Actions
-                item(key = "gdrive_path_actions") {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (state.breadcrumbs.isNotEmpty() && state.searchQuery.isBlank()) {
-                            Surface(
-                                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 6.dp, vertical = 4.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    if (state.canNavigateUp) {
-                                        IconButton(
-                                            onClick = onNavigateUp,
-                                            modifier = Modifier
-                                                .size(36.dp)
-                                                .testTag("gdrive_up_button"),
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                                                contentDescription = "Parent folder",
-                                                modifier = Modifier.size(18.dp),
-                                            )
-                                        }
-                                    }
-                                    LazyRow(
-                                        modifier = Modifier.weight(1f),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        contentPadding = PaddingValues(horizontal = 6.dp),
-                                    ) {
-                                        itemsIndexed(state.breadcrumbs) { idx, crumb ->
-                                            val isLast = idx == state.breadcrumbs.lastIndex
-                                            if (idx > 0) {
-                                                Icon(
-                                                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                                                    contentDescription = null,
-                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    modifier = Modifier.size(16.dp),
-                                                )
-                                            }
-                                            TextButton(
-                                                onClick = { onNavigateBreadcrumb(idx) },
-                                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                                            ) {
-                                                Text(
-                                                    text = crumb.name,
-                                                    style = MaterialTheme.typography.labelLarge,
-                                                    fontWeight = if (isLast) FontWeight.Bold else FontWeight.Medium,
-                                                    color = if (isLast) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        if (state.activeSection != DriveSection.TRASH) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Button(
-                                    onClick = { uploadToDiskLauncher.launch(arrayOf("*/*")) },
-                                    enabled = !state.isBusy,
-                                    shape = RoundedCornerShape(14.dp),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(48.dp)
-                                        .testTag("gdrive_upload_files_button"),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.CloudUpload,
-                                        contentDescription = "Upload files to Drive",
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("Upload Files", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                }
-
-                                FilledTonalButton(
-                                    onClick = { showCreateFolderDialog = true },
-                                    enabled = !state.isBusy,
-                                    shape = RoundedCornerShape(14.dp),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(48.dp)
-                                        .testTag("gdrive_new_folder_button"),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.CreateNewFolder,
-                                        contentDescription = "Create Drive folder",
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("New Folder", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // 7. Entries List / Empty State
+                // Entries List / Empty State
                 if (state.entries.isEmpty() && !state.isLoadingList) {
                     item(key = "gdrive_empty") {
                         Surface(
                             color = MaterialTheme.colorScheme.surfaceContainerLow,
-                            shape = RoundedCornerShape(20.dp),
+                            shape = RoundedCornerShape(18.dp),
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 24.dp, vertical = 32.dp),
+                                    .padding(horizontal = 24.dp, vertical = 28.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
@@ -511,7 +529,7 @@ fun GoogleDrivePanel(
                                     imageVector = Icons.Rounded.Cloud,
                                     contentDescription = "Empty cloud folder",
                                     tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-                                    modifier = Modifier.size(36.dp),
+                                    modifier = Modifier.size(34.dp),
                                 )
                                 Text(
                                     text = if (state.searchQuery.isNotBlank()) {
@@ -523,7 +541,7 @@ fun GoogleDrivePanel(
                                     fontWeight = FontWeight.SemiBold,
                                 )
                                 Text(
-                                    text = "Upload files or create a folder to store content directly on your online cloud disk.",
+                                    text = "Tap + Add below to create a folder, create a file, or upload directly to Google Drive.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -531,12 +549,22 @@ fun GoogleDrivePanel(
                         }
                     }
                 } else {
+                    val dragBatchFor: (DriveDiskEntry) -> List<DriveDiskEntry> = { entry ->
+                        if (entry.id in state.selectedEntryIds && state.selectedEntryIds.size > 1) {
+                            state.entries.filter { it.id in state.selectedEntryIds }
+                        } else {
+                            listOf(entry)
+                        }
+                    }
+
                     items(state.entries, key = { it.id }) { entry ->
                         val isSelected = entry.id in state.selectedEntryIds
                         DriveDiskEntryRow(
                             entry = entry,
                             isSelected = isSelected,
                             isMultiSelectMode = state.isMultiSelectMode,
+                            dragEnabled = dragAndDropEnabled && !entry.trashed,
+                            dragBatchProvider = { dragBatchFor(entry) },
                             onClick = {
                                 if (state.isMultiSelectMode) {
                                     onToggleEntrySelect(entry.id)
@@ -548,19 +576,20 @@ fun GoogleDrivePanel(
                                     optionsEntry = entry
                                 }
                             },
-                            onLongClick = {
+                            onToggleSelect = {
                                 if (!entry.trashed) {
                                     onToggleEntrySelect(entry.id)
                                 } else {
                                     optionsEntry = entry
                                 }
                             },
+                            onDropComplete = onDropDriveEntries,
                             onOpenOptions = { optionsEntry = entry },
                         )
                     }
                 }
 
-                // 8. Recent Cloud Transfers
+                // Recent Cloud Transfers
                 if (state.recentTransfers.isNotEmpty()) {
                     item(key = "gdrive_recent_header") {
                         Row(
@@ -648,120 +677,138 @@ fun GoogleDrivePanel(
 }
 
 @Composable
-private fun MountedDriveHeaderCard(
+private fun CompactDriveStatusBar(
     state: GoogleDriveUiState,
+    isSearchExpanded: Boolean,
+    showSortMenu: Boolean,
+    onToggleSearch: () -> Unit,
+    onToggleSortMenu: (Boolean) -> Unit,
+    onSelectSortOption: (DriveSortOption) -> Unit,
     onRefresh: () -> Unit,
     onDisconnect: () -> Unit,
 ) {
     val quota = state.quota
+    val accountLabel = state.account.emailAddress.ifBlank { state.account.displayName }.ifBlank { "Google Drive" }
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerLow,
-        shape = RoundedCornerShape(22.dp),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)),
-        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("gdrive_compact_header"),
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Surface(
-                    color = MaterialTheme.colorScheme.primaryContainer,
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.size(44.dp),
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Rounded.CloudDone,
-                            contentDescription = "Google Drive Mounted",
-                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                            modifier = Modifier.size(24.dp),
-                        )
-                    }
-                }
-
+                Icon(
+                    imageVector = Icons.Rounded.CloudDone,
+                    contentDescription = "Google Drive Mounted",
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(18.dp),
+                )
                 Column(modifier = Modifier.weight(1f)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Text(
-                            text = "Google Drive Disk",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Surface(
-                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
-                            shape = CircleShape,
-                        ) {
-                            Text(
-                                text = "Mounted",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.primary,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                            )
-                        }
-                    }
                     Text(
-                        text = state.account.emailAddress.ifBlank { state.account.displayName },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        text = accountLabel,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                }
-
-                IconButton(
-                    onClick = onRefresh,
-                    modifier = Modifier.testTag("gdrive_refresh_button"),
-                ) {
-                    Icon(Icons.Rounded.Refresh, contentDescription = "Refresh Google Drive")
-                }
-                IconButton(
-                    onClick = onDisconnect,
-                    modifier = Modifier.testTag("gdrive_disconnect_button"),
-                ) {
-                    Icon(Icons.Rounded.CloudOff, contentDescription = "Disconnect Google Drive")
-                }
-            }
-
-            if (quota.limitBytes > 0L) {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    LinearProgressIndicator(
-                        progress = { quota.usedFraction },
-                        color = MaterialTheme.colorScheme.primary,
-                        trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(7.dp)
-                            .clip(CircleShape),
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
+                    if (quota.limitBytes > 0L) {
                         Text(
-                            text = "${formatFileSize(quota.usageBytes)} used of ${formatFileSize(quota.limitBytes)}",
+                            text = "${formatFileSize(quota.freeBytes)} free · ${formatFileSize(quota.usageBytes)} / ${formatFileSize(quota.limitBytes)}",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Text(
-                            text = "${formatFileSize(quota.freeBytes)} free",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
+                IconButton(
+                    onClick = onToggleSearch,
+                    modifier = Modifier
+                        .size(34.dp)
+                        .testTag("gdrive_toggle_search_button"),
+                ) {
+                    Icon(
+                        imageVector = if (isSearchExpanded) Icons.Rounded.Close else Icons.Rounded.Search,
+                        contentDescription = "Search Google Drive",
+                        tint = if (isSearchExpanded) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+                Box {
+                    IconButton(
+                        onClick = { onToggleSortMenu(true) },
+                        modifier = Modifier
+                            .size(34.dp)
+                            .testTag("gdrive_sort_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.Sort,
+                            contentDescription = "Sort Drive files",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = showSortMenu,
+                        onDismissRequest = { onToggleSortMenu(false) },
+                    ) {
+                        DriveSortOption.entries.forEach { option ->
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = option.label,
+                                        fontWeight = if (state.sortOption == option) FontWeight.Bold else FontWeight.Normal,
+                                    )
+                                },
+                                onClick = { onSelectSortOption(option) },
+                            )
+                        }
+                    }
+                }
+                IconButton(
+                    onClick = onRefresh,
+                    modifier = Modifier
+                        .size(34.dp)
+                        .testTag("gdrive_refresh_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Refresh,
+                        contentDescription = "Refresh Google Drive",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+                IconButton(
+                    onClick = onDisconnect,
+                    modifier = Modifier
+                        .size(34.dp)
+                        .testTag("gdrive_disconnect_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.CloudOff,
+                        contentDescription = "Disconnect Google Drive",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+            if (quota.limitBytes > 0L) {
+                LinearProgressIndicator(
+                    progress = { quota.usedFraction },
+                    color = MaterialTheme.colorScheme.primary,
+                    trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(2.5.dp),
+                )
             }
         }
     }
@@ -773,10 +820,50 @@ private fun DriveDiskEntryRow(
     entry: DriveDiskEntry,
     isSelected: Boolean,
     isMultiSelectMode: Boolean,
+    dragEnabled: Boolean,
+    dragBatchProvider: () -> List<DriveDiskEntry>,
     onClick: () -> Unit,
-    onLongClick: () -> Unit,
+    onToggleSelect: () -> Unit,
+    onDropComplete: (List<DriveDiskEntry>, DropTarget) -> Unit,
     onOpenOptions: () -> Unit,
 ) {
+    val controller = LocalDragDropController.current
+    val currentBatchProvider by rememberUpdatedState(dragBatchProvider)
+    val currentOnDrop by rememberUpdatedState(onDropComplete)
+    var rowCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+
+    val folderDropTarget = remember(entry.id, entry.name) {
+        if (entry.isFolder && !entry.trashed) {
+            DropTarget.DriveFolderTarget(
+                key = "gdrive_folder_${entry.id}",
+                folderId = entry.id,
+                folderName = entry.name,
+                priority = 1,
+            )
+        } else {
+            null
+        }
+    }
+    if (folderDropTarget != null) {
+        RegisterDropTargetEffect(target = folderDropTarget, enabled = dragEnabled)
+    }
+
+    val isBeingDragged = dragEnabled && controller.isDriveEntryBeingDragged(entry.id)
+    val isHoveredDropTarget = dragEnabled && folderDropTarget != null && controller.isTargetHovered(folderDropTarget.key)
+    val scale by animateFloatAsState(
+        targetValue = if (isHoveredDropTarget) 1.02f else 1f,
+        animationSpec = spring(stiffness = Spring.StiffnessMedium),
+        label = "gdrive_row_drop_scale",
+    )
+    val containerColor by animateColorAsState(
+        targetValue = when {
+            isHoveredDropTarget -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f)
+            isSelected -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+            else -> MaterialTheme.colorScheme.surfaceContainerLow
+        },
+        label = "gdrive_row_bg",
+    )
+
     val dateLabel = remember(entry.modifiedTimeMs) {
         if (entry.modifiedTimeMs > 0L) {
             SimpleDateFormat("MMM d, yyyy", Locale.getDefault()).format(Date(entry.modifiedTimeMs))
@@ -790,57 +877,90 @@ private fun DriveDiskEntryRow(
         fileTypeAccent(entry.fileType)
     }
 
+    val interactionModifier = if (dragEnabled) {
+        Modifier
+            .clickable(onClick = onClick)
+            .pointerInput(entry.id, dragEnabled) {
+                detectDragGesturesAfterLongPress(
+                    onDragStart = { localOffset ->
+                        val coords = rowCoords
+                        val rootPos = if (coords != null && coords.isAttached) {
+                            coords.positionInRoot() + localOffset
+                        } else {
+                            localOffset
+                        }
+                        controller.startDriveDrag(currentBatchProvider(), rootPos)
+                    },
+                    onDrag = { change, dragAmount ->
+                        change.consume()
+                        controller.updateDrag(dragAmount)
+                    },
+                    onDragEnd = {
+                        controller.endDriveDrag { entries, target ->
+                            currentOnDrop(entries, target)
+                        }
+                    },
+                    onDragCancel = { controller.cancelDrag() },
+                )
+            }
+    } else {
+        Modifier.combinedClickable(
+            onClick = onClick,
+            onLongClick = onToggleSelect,
+        )
+    }
+
     Surface(
-        color = if (isSelected) {
-            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
-        } else {
-            MaterialTheme.colorScheme.surfaceContainerLow
-        },
-        shape = RoundedCornerShape(16.dp),
+        color = containerColor,
+        shape = RoundedCornerShape(14.dp),
         border = BorderStroke(
-            width = if (isSelected) 1.5.dp else 1.dp,
-            color = if (isSelected) {
-                MaterialTheme.colorScheme.primary
-            } else {
-                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+            width = if (isHoveredDropTarget) 2.dp else if (isSelected) 1.5.dp else 1.dp,
+            color = when {
+                isHoveredDropTarget || isSelected -> MaterialTheme.colorScheme.primary
+                else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
             },
         ),
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .combinedClickable(
-                onClick = onClick,
-                onLongClick = onLongClick,
-            )
+            .scale(scale)
+            .alpha(if (isBeingDragged) 0.35f else 1f)
+            .onGloballyPositioned { coords ->
+                rowCoords = coords
+                if (dragEnabled && folderDropTarget != null && coords.isAttached) {
+                    controller.registerTarget(folderDropTarget, coords.boundsInRoot())
+                }
+            }
+            .clip(RoundedCornerShape(14.dp))
+            .then(interactionModifier)
             .testTag("gdrive_entry_${entry.id}"),
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 12.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
+                .padding(start = 12.dp, end = 4.dp, top = 9.dp, bottom = 9.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Box(
                 modifier = Modifier
-                    .size(42.dp)
-                    .clip(RoundedCornerShape(12.dp))
+                    .size(40.dp)
+                    .clip(RoundedCornerShape(11.dp))
                     .background(
                         if (isSelected) MaterialTheme.colorScheme.primary else tint.copy(alpha = 0.14f),
-                    ),
+                    )
+                    .clickable(enabled = !entry.trashed, onClick = onToggleSelect),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
-                    imageVector = if (isSelected) {
-                        Icons.Rounded.CheckCircle
-                    } else if (entry.isFolder) {
-                        Icons.Rounded.Folder
-                    } else {
-                        fileTypeIcon(entry.fileType)
+                    imageVector = when {
+                        isSelected -> Icons.Rounded.CheckCircle
+                        isHoveredDropTarget && entry.isFolder -> Icons.Rounded.FolderOpen
+                        entry.isFolder -> Icons.Rounded.Folder
+                        else -> fileTypeIcon(entry.fileType)
                     },
                     contentDescription = if (isSelected) "Selected" else entry.fileType.label,
                     tint = if (isSelected) MaterialTheme.colorScheme.onPrimary else tint,
-                    modifier = Modifier.size(22.dp),
+                    modifier = Modifier.size(21.dp),
                 )
             }
 
@@ -868,23 +988,31 @@ private fun DriveDiskEntryRow(
                 }
                 Spacer(Modifier.height(2.dp))
                 Text(
-                    text = buildString {
-                        if (entry.isFolder) {
-                            append("Folder")
-                        } else if (entry.isGoogleWorkspaceDoc) {
-                            append("Google Workspace")
-                        } else if (entry.sizeBytes > 0L) {
-                            append(formatFileSize(entry.sizeBytes))
-                        } else {
-                            append(entry.fileType.label)
-                        }
-                        if (dateLabel.isNotBlank()) {
-                            append(" · ")
-                            append(dateLabel)
+                    text = if (isHoveredDropTarget) {
+                        "Drop to move or copy into ${entry.name}"
+                    } else {
+                        buildString {
+                            if (entry.isFolder) {
+                                append("Folder")
+                            } else if (entry.isGoogleWorkspaceDoc) {
+                                append("Google Workspace")
+                            } else if (entry.sizeBytes > 0L) {
+                                append(formatFileSize(entry.sizeBytes))
+                            } else {
+                                append(entry.fileType.label)
+                            }
+                            if (dateLabel.isNotBlank()) {
+                                append(" · ")
+                                append(dateLabel)
+                            }
                         }
                     },
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = if (isHoveredDropTarget) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )

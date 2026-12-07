@@ -38,6 +38,7 @@ data class UserPrefsState(
     val recentTabsHeightDp: Float = 56f,
     val recentTabsSizeLocked: Boolean = false,
     val dragAndDropEnabled: Boolean = true,
+    val backgroundFileOpsEnabled: Boolean = true,
     val appLoggingEnabled: Boolean = false,
     val recycleBinEnabled: Boolean = true,
     val pinnedFoldersEnabled: Boolean = true,
@@ -65,6 +66,7 @@ class WorkspacePreferences(private val context: Context) {
         val RECENT_TABS_HEIGHT_DP = floatPreferencesKey("recent_tabs_height_dp")
         val RECENT_TABS_SIZE_LOCKED = booleanPreferencesKey("recent_tabs_size_locked")
         val DRAG_AND_DROP_ENABLED = booleanPreferencesKey("drag_and_drop_enabled")
+        val BACKGROUND_FILE_OPS_ENABLED = booleanPreferencesKey("background_file_ops_enabled")
         val APP_LOGGING_ENABLED = booleanPreferencesKey("app_logging_enabled")
         val RECYCLE_BIN_ENABLED = booleanPreferencesKey("recycle_bin_enabled")
         val PINNED_FOLDERS_ENABLED = booleanPreferencesKey("pinned_folders_enabled")
@@ -212,6 +214,7 @@ class WorkspacePreferences(private val context: Context) {
             recentTabsHeightDp = (prefs[Keys.RECENT_TABS_HEIGHT_DP] ?: 56f).coerceIn(48f, 240f),
             recentTabsSizeLocked = prefs[Keys.RECENT_TABS_SIZE_LOCKED] ?: false,
             dragAndDropEnabled = prefs[Keys.DRAG_AND_DROP_ENABLED] ?: true,
+            backgroundFileOpsEnabled = prefs[Keys.BACKGROUND_FILE_OPS_ENABLED] ?: true,
             appLoggingEnabled = prefs[Keys.APP_LOGGING_ENABLED] ?: false,
             recycleBinEnabled = prefs[Keys.RECYCLE_BIN_ENABLED] ?: true,
             pinnedFoldersEnabled = prefs[Keys.PINNED_FOLDERS_ENABLED] ?: true,
@@ -297,6 +300,10 @@ class WorkspacePreferences(private val context: Context) {
 
     suspend fun setDragAndDropEnabled(enabled: Boolean) {
         context.folioDataStore.edit { it[Keys.DRAG_AND_DROP_ENABLED] = enabled }
+    }
+
+    suspend fun setBackgroundFileOpsEnabled(enabled: Boolean) {
+        context.folioDataStore.edit { it[Keys.BACKGROUND_FILE_OPS_ENABLED] = enabled }
     }
 
     suspend fun setAppLoggingEnabled(enabled: Boolean) {
@@ -411,6 +418,7 @@ class WorkspacePreferences(private val context: Context) {
             prefs[Keys.RECENT_TABS_HEIGHT_DP] = state.recentTabsHeightDp.coerceIn(48f, 240f)
             prefs[Keys.RECENT_TABS_SIZE_LOCKED] = state.recentTabsSizeLocked
             prefs[Keys.DRAG_AND_DROP_ENABLED] = state.dragAndDropEnabled
+            prefs[Keys.BACKGROUND_FILE_OPS_ENABLED] = state.backgroundFileOpsEnabled
             prefs[Keys.APP_LOGGING_ENABLED] = state.appLoggingEnabled
             prefs[Keys.RECYCLE_BIN_ENABLED] = state.recycleBinEnabled
             prefs[Keys.PINNED_FOLDERS_ENABLED] = state.pinnedFoldersEnabled

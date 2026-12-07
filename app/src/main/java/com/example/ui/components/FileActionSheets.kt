@@ -538,7 +538,7 @@ fun FileOptionsSheet(
             }
 
             // Section: Share & Export
-            val hasDrive = !item.isSafUri
+            val hasDrive = true
             val hasFileExports = !item.isDirectory
             if (hasDrive || hasFileExports) {
                 SheetActionGroup(title = "Share & Export") {

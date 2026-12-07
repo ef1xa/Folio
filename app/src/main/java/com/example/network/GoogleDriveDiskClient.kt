@@ -790,6 +790,141 @@ class GoogleDriveDiskClient {
         }
     }
 
+    /**
+     * Streams a Google Drive file (or exports a Workspace document) directly into an Android
+     * Storage Access Framework (SAF) directory such as an exFAT/NTFS USB OTG drive, with
+     * automatic retry on transient socket resets.
+     */
+    suspend fun downloadFileToSafDir(
+        context: android.content.Context,
+        accessToken: String,
+        entry: DriveDiskEntry,
+        treeUri: android.net.Uri,
+        parentDocId: String,
+        onBytesProgress: (Long) -> Unit = {},
+    ): String = withContext(Dispatchers.IO) {
+        val safeId = requireValidDriveId(entry.id)
+        val resolver = context.contentResolver
+        val exportSpec = workspaceExportSpec(entry.mimeType)
+        val rawName = if (exportSpec != null) {
+            val base = sanitizeDriveFileName(entry.name)
+            if (base.lowercase(Locale.US).endsWith(exportSpec.extension)) base else "$base${exportSpec.extension}"
+        } else {
+            sanitizeDriveFileName(entry.name)
+        }
+        val targetMime = exportSpec?.exportMimeType
+            ?: entry.mimeType.takeIf { it.isNotBlank() && !it.startsWith("application/vnd.google-apps.") }
+            ?: "application/octet-stream"
+
+        val parentUri = android.provider.DocumentsContract.buildDocumentUriUsingTree(treeUri, parentDocId)
+        val createdUri = android.provider.DocumentsContract.createDocument(
+            resolver,
+            parentUri,
+            targetMime,
+            rawName,
+        ) ?: error("Unable to create \"$rawName\" on USB storage.")
+
+        val downloadUrl = if (exportSpec != null) {
+            "$DRIVE_API_BASE/files/$safeId/export?mimeType=${encode(exportSpec.exportMimeType)}"
+        } else {
+            "$DRIVE_API_BASE/files/$safeId?alt=media"
+        }
+
+        var downloaded = 0L
+        var attempt = 0
+
+        try {
+            while (true) {
+                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                val conn = openConnection(
+                    url = downloadUrl,
+                    method = "GET",
+                    accessToken = accessToken,
+                    readTimeoutMs = 90_000,
+                )
+                try {
+                    val canResume = exportSpec == null && downloaded > 0L
+                    if (canResume) {
+                        conn.setRequestProperty("Range", "bytes=$downloaded-")
+                    }
+
+                    val code = conn.responseCode
+                    if (code == 416 && canResume) {
+                        onBytesProgress(downloaded)
+                        return@withContext rawName
+                    }
+                    if (code in setOf(429, 500, 502, 503, 504)) {
+                        throw java.io.IOException("Transient Google Drive HTTP $code")
+                    }
+                    checkResponseCode(conn, code)
+
+                    val appendRequested = canResume && code == 206
+                    val outStream = if (appendRequested) {
+                        runCatching { resolver.openOutputStream(createdUri, "wa") }.getOrNull()
+                    } else {
+                        null
+                    }
+                    val activeOut = if (outStream != null) {
+                        outStream
+                    } else {
+                        if (appendRequested) {
+                            // Provider does not support append mode — restart full stream cleanly
+                            downloaded = 0L
+                            conn.disconnect()
+                            continue
+                        }
+                        downloaded = 0L
+                        resolver.openOutputStream(createdUri, "w")
+                            ?: error("Unable to open USB output stream for \"$rawName\".")
+                    }
+
+                    val buffer = ByteArray(IO_BUFFER_SIZE)
+                    var lastReportedAt = 0L
+                    val bytesBeforeConn = downloaded
+                    BufferedInputStream(conn.inputStream, IO_BUFFER_SIZE).use { input ->
+                        BufferedOutputStream(activeOut, IO_BUFFER_SIZE).use { output ->
+                            while (true) {
+                                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                                val read = input.read(buffer)
+                                if (read <= 0) break
+                                output.write(buffer, 0, read)
+                                downloaded += read
+                                if (downloaded > bytesBeforeConn + IO_BUFFER_SIZE) {
+                                    attempt = 0
+                                }
+                                val now = android.os.SystemClock.elapsedRealtime()
+                                if (now - lastReportedAt >= 80L) {
+                                    lastReportedAt = now
+                                    onBytesProgress(downloaded)
+                                }
+                            }
+                            output.flush()
+                        }
+                    }
+                    onBytesProgress(downloaded)
+                    return@withContext rawName
+                } catch (ce: kotlinx.coroutines.CancellationException) {
+                    throw ce
+                } catch (authErr: DriveUnauthorizedException) {
+                    throw authErr
+                } catch (err: Exception) {
+                    if (!isRetryableNetworkError(err) || attempt >= MAX_CHUNK_RETRIES) {
+                        throw err
+                    }
+                    attempt++
+                    kotlinx.coroutines.delay(retryDelayMs(attempt))
+                } finally {
+                    conn.disconnect()
+                }
+            }
+            @Suppress("UNREACHABLE_CODE")
+            rawName
+        } catch (e: Exception) {
+            runCatching { android.provider.DocumentsContract.deleteDocument(resolver, createdUri) }
+            throw e
+        }
+    }
+
     suspend fun renameFile(
         accessToken: String,
         fileId: String,

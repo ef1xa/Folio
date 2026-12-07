@@ -94,53 +94,115 @@ fun DriveSelectorBar(
     isGoogleDriveSelected: Boolean = false,
     isGoogleDriveMounted: Boolean = false,
     googleDriveFreeBytes: Long = 0L,
+    googleDriveFolderName: String = "My Drive",
+    dragAndDropEnabled: Boolean = true,
     onOpenGoogleDriveDisk: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     if (drives.isEmpty() && onOpenGoogleDriveDisk == null) return
+    val controller = LocalDragDropController.current
 
     LazyRow(
         modifier = modifier
             .fillMaxWidth()
             .testTag("drive_selector_bar"),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 3.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         items(drives, key = { it.id }) { drive ->
             val selected = !isGoogleDriveSelected && drive.id == activeDriveId
             val accent = if (drive.isRemovable) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary
+            val resolvedRootPath = remember(drive.rootPath, drive.safTreeUri) {
+                drive.rootPath ?: drive.safTreeUri?.let { tree ->
+                    runCatching {
+                        val uri = android.net.Uri.parse(tree)
+                        android.provider.DocumentsContract.buildDocumentUriUsingTree(
+                            uri,
+                            android.provider.DocumentsContract.getTreeDocumentId(uri),
+                        ).toString()
+                    }.getOrNull()
+                }
+            }
+            val dropTarget = remember(drive.id, drive.label, resolvedRootPath, drive.safTreeUri) {
+                resolvedRootPath?.let { root ->
+                    DropTarget.DriveChipTarget(
+                        key = "drive_chip_target_${drive.id}",
+                        driveId = drive.id,
+                        driveLabel = drive.label,
+                        rootPath = root,
+                        safTreeUri = drive.safTreeUri,
+                    )
+                }
+            }
+            val canAcceptDrop = dragAndDropEnabled && !selected && drive.isDirectlyAccessible && dropTarget != null
+            if (dropTarget != null) {
+                RegisterDropTargetEffect(target = dropTarget, enabled = canAcceptDrop)
+            }
+            val isHovered = canAcceptDrop && dropTarget != null && controller.isTargetHovered(dropTarget.key)
+            val isDragHint = canAcceptDrop && controller.isDragging && !isHovered
+            val chipScale by animateFloatAsState(
+                targetValue = if (isHovered) 1.07f else 1f,
+                animationSpec = spring(stiffness = Spring.StiffnessMedium),
+                label = "drive_chip_scale",
+            )
+            val chipBg by animateColorAsState(
+                targetValue = when {
+                    isHovered -> accent
+                    selected -> accent
+                    isDragHint -> accent.copy(alpha = 0.14f)
+                    else -> MaterialTheme.colorScheme.surface
+                },
+                label = "drive_chip_bg",
+            )
+            val chipBorder = when {
+                isHovered -> accent
+                selected -> accent
+                isDragHint -> accent.copy(alpha = 0.7f)
+                else -> MaterialTheme.colorScheme.outlineVariant
+            }
+            val highlighted = selected || isHovered
+
             Surface(
                 shape = RoundedCornerShape(12.dp),
-                color = if (selected) accent else MaterialTheme.colorScheme.surface,
+                color = chipBg,
                 border = BorderStroke(
-                    width = 1.dp,
-                    color = if (selected) accent else MaterialTheme.colorScheme.outlineVariant,
+                    width = if (isHovered || isDragHint) 1.75.dp else 1.dp,
+                    color = chipBorder,
                 ),
                 modifier = Modifier
+                    .scale(chipScale)
+                    .then(
+                        if (canAcceptDrop && dropTarget != null) {
+                            Modifier.dropTargetBounds(controller, dropTarget, enabled = true)
+                        } else {
+                            Modifier
+                        }
+                    )
                     .clickable { onSelectDrive(drive) }
                     .testTag("drive_chip_${drive.id}"),
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Icon(
                         imageVector = if (drive.isRemovable) Icons.Rounded.Usb else Icons.Rounded.Storage,
                         contentDescription = null,
-                        tint = if (selected) MaterialTheme.colorScheme.onPrimary else accent,
+                        tint = if (highlighted) MaterialTheme.colorScheme.onPrimary else accent,
                         modifier = Modifier.size(16.dp),
                     )
                     Column {
                         Text(
-                            text = drive.label,
+                            text = if (isHovered) "${drive.label} · Drop" else drive.label,
                             style = MaterialTheme.typography.labelLarge,
-                            color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                            color = if (highlighted) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
                         val subtext = when {
+                            isHovered -> "Release to transfer"
                             drive.totalBytes > 0L -> "${formatFileSize(drive.freeBytes)} free"
                             drive.needsSafGrant || !drive.isMounted -> drive.stateLabel
                             else -> null
@@ -149,7 +211,7 @@ fun DriveSelectorBar(
                             Text(
                                 text = subtext,
                                 style = MaterialTheme.typography.labelSmall,
-                                color = if (selected) {
+                                color = if (highlighted) {
                                     MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.85f)
                                 } else {
                                     MaterialTheme.colorScheme.onSurfaceVariant
@@ -164,48 +226,74 @@ fun DriveSelectorBar(
         if (onOpenGoogleDriveDisk != null) {
             item(key = "google_drive_online_disk") {
                 val cloudAccent = MaterialTheme.colorScheme.secondary
-                val chipBg = when {
-                    isGoogleDriveSelected -> cloudAccent
-                    isGoogleDriveMounted -> cloudAccent.copy(alpha = 0.12f)
-                    else -> MaterialTheme.colorScheme.surface
+                val gdriveTarget = remember(googleDriveFolderName, isGoogleDriveMounted) {
+                    DropTarget.GoogleDriveChipTarget(
+                        folderName = googleDriveFolderName,
+                        isConnected = isGoogleDriveMounted,
+                    )
                 }
+                val canDropToDrive = dragAndDropEnabled && !isGoogleDriveSelected
+                RegisterDropTargetEffect(target = gdriveTarget, enabled = canDropToDrive)
+                val isHovered = canDropToDrive && controller.isTargetHovered(gdriveTarget.key)
+                val isDragHint = canDropToDrive && controller.isDragging && !controller.isDraggingDriveEntries && !isHovered
+                val chipScale by animateFloatAsState(
+                    targetValue = if (isHovered) 1.07f else 1f,
+                    animationSpec = spring(stiffness = Spring.StiffnessMedium),
+                    label = "gdrive_chip_scale",
+                )
+                val highlighted = isGoogleDriveSelected || isHovered
+                val chipBg by animateColorAsState(
+                    targetValue = when {
+                        highlighted -> cloudAccent
+                        isDragHint -> cloudAccent.copy(alpha = 0.2f)
+                        isGoogleDriveMounted -> cloudAccent.copy(alpha = 0.12f)
+                        else -> MaterialTheme.colorScheme.surface
+                    },
+                    label = "gdrive_chip_bg",
+                )
                 val chipBorder = when {
-                    isGoogleDriveSelected -> cloudAccent
+                    highlighted -> cloudAccent
+                    isDragHint -> cloudAccent
                     isGoogleDriveMounted -> cloudAccent.copy(alpha = 0.6f)
                     else -> MaterialTheme.colorScheme.outlineVariant
                 }
-                val primaryTextColor = if (isGoogleDriveSelected) {
+                val primaryTextColor = if (highlighted) {
                     MaterialTheme.colorScheme.onSecondary
                 } else {
                     MaterialTheme.colorScheme.onSurface
                 }
                 val secondaryTextColor = when {
-                    isGoogleDriveSelected -> MaterialTheme.colorScheme.onSecondary.copy(alpha = 0.85f)
+                    highlighted -> MaterialTheme.colorScheme.onSecondary.copy(alpha = 0.85f)
                     isGoogleDriveMounted -> cloudAccent
                     else -> MaterialTheme.colorScheme.onSurfaceVariant
                 }
                 Surface(
                     shape = RoundedCornerShape(12.dp),
                     color = chipBg,
-                    border = BorderStroke(width = 1.dp, color = chipBorder),
+                    border = BorderStroke(
+                        width = if (isHovered || isDragHint) 1.75.dp else 1.dp,
+                        color = chipBorder,
+                    ),
                     modifier = Modifier
+                        .scale(chipScale)
+                        .dropTargetBounds(controller, gdriveTarget, enabled = canDropToDrive)
                         .clickable(onClick = onOpenGoogleDriveDisk)
                         .testTag("drive_chip_google_drive"),
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         Icon(
                             imageVector = if (isGoogleDriveMounted) Icons.Rounded.CloudDone else Icons.Rounded.Cloud,
                             contentDescription = "Google Drive online disk",
-                            tint = if (isGoogleDriveSelected) MaterialTheme.colorScheme.onSecondary else cloudAccent,
+                            tint = if (highlighted) MaterialTheme.colorScheme.onSecondary else cloudAccent,
                             modifier = Modifier.size(16.dp),
                         )
                         Column {
                             Text(
-                                text = "Google Drive",
+                                text = if (isHovered) "Google Drive · Drop" else "Google Drive",
                                 style = MaterialTheme.typography.labelLarge,
                                 color = primaryTextColor,
                                 maxLines = 1,
@@ -213,6 +301,8 @@ fun DriveSelectorBar(
                             )
                             Text(
                                 text = when {
+                                    isHovered && isGoogleDriveMounted -> "Upload to $googleDriveFolderName"
+                                    isHovered -> "Connect to upload"
                                     isGoogleDriveMounted && googleDriveFreeBytes > 0L -> "${formatFileSize(googleDriveFreeBytes)} free"
                                     isGoogleDriveMounted -> "Mounted"
                                     else -> "Online Disk"

@@ -42,6 +42,7 @@ import com.example.model.TrashEntry
 import com.example.model.ViewMode
 import com.example.model.formatFileSize
 import com.example.print.FilePrintService
+import com.example.service.FolioTransferService
 import com.example.usb.FilesystemFormatter
 import com.example.usb.PartitionScheme
 import com.example.usb.PartitionTableManager
@@ -107,6 +108,7 @@ data class FileManagerUiState(
     val selectedPaths: Set<String> = emptySet(),
     val clipboard: FileClipboard? = null,
     val transferProgress: TransferProgressState? = null,
+    val isTransferBackgrounded: Boolean = false,
     val activeConflict: TransferConflict? = null,
     val viewingFile: FileItem? = null,
     val viewerSiblingImages: List<FileItem> = emptyList(),
@@ -123,6 +125,7 @@ data class FileManagerUiState(
     val appLogEntries: List<AppLogEntry> = emptyList(),
     val showAppLogs: Boolean = false,
     val recycleBinEnabled: Boolean = true,
+    val backgroundFileOpsEnabled: Boolean = true,
     val pinnedFoldersEnabled: Boolean = true,
     val pinnedFolders: List<FileItem> = emptyList(),
     val pinnedFolderPaths: Set<String> = emptySet(),
@@ -212,6 +215,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                         dragAndDropEnabled = prefs.dragAndDropEnabled,
                         appLoggingEnabled = prefs.appLoggingEnabled,
                         recycleBinEnabled = prefs.recycleBinEnabled,
+                        backgroundFileOpsEnabled = prefs.backgroundFileOpsEnabled,
                         pinnedFoldersEnabled = prefs.pinnedFoldersEnabled,
                         pinnedFolderPaths = prefs.pinnedFolderPaths.toSet(),
                         storageCleanerEnabled = prefs.storageCleanerEnabled,
@@ -309,6 +313,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
             dragAndDropEnabled = current.dragAndDropEnabled,
             appLoggingEnabled = current.appLoggingEnabled,
             recycleBinEnabled = current.recycleBinEnabled,
+            backgroundFileOpsEnabled = current.backgroundFileOpsEnabled,
             pinnedFoldersEnabled = current.pinnedFoldersEnabled,
             pinnedFolderPaths = current.pinnedFolderPaths.toList(),
             storageCleanerEnabled = current.storageCleanerEnabled,
@@ -410,6 +415,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                 dragAndDropEnabled = restored.dragAndDropEnabled,
                 appLoggingEnabled = restored.appLoggingEnabled,
                 recycleBinEnabled = restored.recycleBinEnabled,
+                backgroundFileOpsEnabled = restored.backgroundFileOpsEnabled,
                 pinnedFoldersEnabled = restored.pinnedFoldersEnabled,
                 pinnedFolderPaths = restored.pinnedFolderPaths.toSet(),
                 storageCleanerEnabled = restored.storageCleanerEnabled,
@@ -474,6 +480,42 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         showFeedback(
             if (enabled) "Recycle Bin turned on (30-day retention)" else "Recycle Bin turned off — deletions will be permanent"
         )
+    }
+
+    fun setBackgroundFileOpsEnabled(enabled: Boolean) {
+        _uiState.update {
+            it.copy(
+                backgroundFileOpsEnabled = enabled,
+                isTransferBackgrounded = if (enabled) it.isTransferBackgrounded else false,
+            )
+        }
+        viewModelScope.launch { preferences.setBackgroundFileOpsEnabled(enabled) }
+        if (!enabled) {
+            FolioTransferService.stop(getApplication())
+        }
+        appLogger.log(
+            AppLogCategory.APP,
+            if (enabled) "Background file operations enabled" else "Background file operations disabled",
+        )
+        showFeedback(
+            if (enabled) "Background file operations enabled" else "Background file operations disabled"
+        )
+    }
+
+    fun moveTransferToBackground() {
+        val current = _uiState.value
+        val active = current.transferProgress ?: return
+        if (!current.backgroundFileOpsEnabled) return
+        _uiState.update { it.copy(isTransferBackgrounded = true) }
+        FolioTransferService.startOrUpdate(
+            context = getApplication(),
+            progress = active,
+            onCancelRequested = ::cancelTransfer,
+        )
+    }
+
+    fun expandBackgroundTransfer() {
+        _uiState.update { it.copy(isTransferBackgrounded = false) }
     }
 
     fun setAppLoggingEnabled(enabled: Boolean) {
@@ -1435,7 +1477,14 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         conflictDeferred = null
         transferJob?.cancel()
         transferJob = null
-        _uiState.update { it.copy(transferProgress = null, activeConflict = null) }
+        FolioTransferService.stop(getApplication())
+        _uiState.update {
+            it.copy(
+                transferProgress = null,
+                isTransferBackgrounded = false,
+                activeConflict = null,
+            )
+        }
         showFeedback("Transfer cancelled")
         refreshAll()
     }
@@ -1681,10 +1730,22 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
             return
         }
 
-        _uiState.update { it.copy(selectedPaths = emptySet()) }
+        _uiState.update { it.copy(selectedPaths = emptySet(), isTransferBackgrounded = false) }
+        val appContext = getApplication<Application>()
         transferJob = viewModelScope.launch {
             val targetIsSaf = targetFolderPath.startsWith("content://")
             val anySourceIsSaf = items.any { it.isSafUri }
+
+            val reportProgress: (TransferProgressState) -> Unit = { progress ->
+                _uiState.update { it.copy(transferProgress = progress) }
+                if (_uiState.value.backgroundFileOpsEnabled || _uiState.value.isTransferBackgrounded) {
+                    FolioTransferService.startOrUpdate(
+                        context = appContext,
+                        progress = progress,
+                        onCancelRequested = ::cancelTransfer,
+                    )
+                }
+            }
 
             val result = if (targetIsSaf || anySourceIsSaf) {
                 val targetSafTree = if (targetIsSaf) {
@@ -1706,13 +1767,11 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                     isMove = isMove,
                     operationLabel = operationLabel,
                     destinationName = targetFolderName,
-                    onProgress = { progress ->
-                        _uiState.update { it.copy(transferProgress = progress) }
-                    },
+                    onProgress = reportProgress,
                     onConflict = { conflict ->
                         val deferred = CompletableDeferred<ConflictResolution>()
                         conflictDeferred = deferred
-                        _uiState.update { it.copy(activeConflict = conflict) }
+                        _uiState.update { it.copy(activeConflict = conflict, isTransferBackgrounded = false) }
                         deferred.await()
                     },
                 )
@@ -1724,21 +1783,21 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                     isMove = isMove,
                     operationLabel = operationLabel,
                     destinationName = targetFolderName,
-                    onProgress = { progress ->
-                        _uiState.update { it.copy(transferProgress = progress) }
-                    },
+                    onProgress = reportProgress,
                     onConflict = { conflict ->
                         val deferred = CompletableDeferred<ConflictResolution>()
                         conflictDeferred = deferred
-                        _uiState.update { it.copy(activeConflict = conflict) }
+                        _uiState.update { it.copy(activeConflict = conflict, isTransferBackgrounded = false) }
                         deferred.await()
                     },
                 )
             }
 
+            FolioTransferService.stop(appContext)
             _uiState.update { state ->
                 state.copy(
                     transferProgress = null,
+                    isTransferBackgrounded = false,
                     activeConflict = null,
                     clipboard = if (clearClipboardOnSuccess && result.isSuccess && result.getOrNull()?.cancelled == false) {
                         null
@@ -1811,7 +1870,8 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         }
 
         val outputFile = resolveUniqueArchiveFile(targetDir, cleanedBase, format.extension)
-        _uiState.update { it.copy(selectedPaths = emptySet()) }
+        _uiState.update { it.copy(selectedPaths = emptySet(), isTransferBackgrounded = false) }
+        val appContext = getApplication<Application>()
 
         transferJob = viewModelScope.launch {
             val result = ArchiveManager.packFiles(
@@ -1821,10 +1881,14 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                 compressionLevel = level,
                 onProgress = { progress ->
                     _uiState.update { it.copy(transferProgress = progress) }
+                    if (_uiState.value.backgroundFileOpsEnabled || _uiState.value.isTransferBackgrounded) {
+                        FolioTransferService.startOrUpdate(appContext, progress, ::cancelTransfer)
+                    }
                 },
             )
 
-            _uiState.update { it.copy(transferProgress = null, activeConflict = null) }
+            FolioTransferService.stop(appContext)
+            _uiState.update { it.copy(transferProgress = null, isTransferBackgrounded = false, activeConflict = null) }
 
             result.onSuccess { created ->
                 appLogger.log(AppLogCategory.ARCHIVE, "Packed ${items.size} item(s) into \"${created.name}\" (${formatFileSize(created.length())})")
@@ -1853,7 +1917,8 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
             parentDir
         }
 
-        _uiState.update { it.copy(selectedPaths = emptySet()) }
+        _uiState.update { it.copy(selectedPaths = emptySet(), isTransferBackgrounded = false) }
+        val appContext = getApplication<Application>()
 
         transferJob = viewModelScope.launch {
             val result = ArchiveManager.extractArchive(
@@ -1861,16 +1926,20 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                 destDir = destDir,
                 onProgress = { progress ->
                     _uiState.update { it.copy(transferProgress = progress) }
+                    if (_uiState.value.backgroundFileOpsEnabled || _uiState.value.isTransferBackgrounded) {
+                        FolioTransferService.startOrUpdate(appContext, progress, ::cancelTransfer)
+                    }
                 },
                 onConflict = { conflict ->
                     val deferred = CompletableDeferred<ConflictResolution>()
                     conflictDeferred = deferred
-                    _uiState.update { it.copy(activeConflict = conflict) }
+                    _uiState.update { it.copy(activeConflict = conflict, isTransferBackgrounded = false) }
                     deferred.await()
                 },
             )
 
-            _uiState.update { it.copy(transferProgress = null, activeConflict = null) }
+            FolioTransferService.stop(appContext)
+            _uiState.update { it.copy(transferProgress = null, isTransferBackgrounded = false, activeConflict = null) }
             conflictDeferred = null
 
             result.onSuccess { summary ->
@@ -2101,7 +2170,51 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     fun importUris(uris: List<Uri>) {
         if (uris.isEmpty()) return
         viewModelScope.launch {
-            val dir = File(_uiState.value.currentDirPath)
+            val currentPath = _uiState.value.currentDirPath
+            if (currentPath.startsWith("content://")) {
+                val app = getApplication<Application>()
+                val res = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val resolver = app.contentResolver
+                        val parentUri = Uri.parse(currentPath)
+                        var imported = 0
+                        for (uri in uris) {
+                            val displayName = resolver.query(
+                                uri,
+                                arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
+                                null,
+                                null,
+                                null,
+                            )?.use { c ->
+                                if (c.moveToFirst()) c.getString(0) else null
+                            }?.takeIf { it.isNotBlank() } ?: "imported_${System.currentTimeMillis()}"
+                            val mime = resolver.getType(uri)
+                                ?: com.example.model.inferMimeTypeFromName(displayName)
+                            val created = android.provider.DocumentsContract.createDocument(
+                                resolver,
+                                parentUri,
+                                mime,
+                                displayName,
+                            ) ?: continue
+                            resolver.openInputStream(uri)?.use { input ->
+                                resolver.openOutputStream(created, "w")?.use { output ->
+                                    input.copyTo(output, bufferSize = 64 * 1024)
+                                }
+                            }
+                            imported++
+                        }
+                        imported
+                    }
+                }
+                res.onSuccess { count ->
+                    showFeedback("Imported $count file(s) to USB drive")
+                    refreshAll()
+                }.onFailure { err ->
+                    showFeedback(err.message ?: "USB import failed")
+                }
+                return@launch
+            }
+            val dir = File(currentPath)
             repository.importFromUris(uris, dir)
                 .onSuccess { count ->
                     showFeedback("Imported $count file(s)")
@@ -2113,6 +2226,22 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
 
     fun exportFile(item: FileItem, destinationUri: Uri) {
         viewModelScope.launch {
+            if (item.isSafUri) {
+                val app = getApplication<Application>()
+                val res = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val resolver = app.contentResolver
+                        resolver.openInputStream(Uri.parse(item.path))?.use { input ->
+                            resolver.openOutputStream(destinationUri, "w")?.use { output ->
+                                input.copyTo(output, bufferSize = 64 * 1024)
+                            } ?: error("Cannot open export destination")
+                        } ?: error("Cannot read source USB file")
+                    }
+                }
+                res.onSuccess { showFeedback("Exported \"${item.name}\"") }
+                    .onFailure { err -> showFeedback(err.message ?: "Export failed") }
+                return@launch
+            }
             repository.exportToUri(item.file, destinationUri)
                 .onSuccess { showFeedback("Exported \"${item.name}\"") }
                 .onFailure { err -> showFeedback(err.message ?: "Export failed") }

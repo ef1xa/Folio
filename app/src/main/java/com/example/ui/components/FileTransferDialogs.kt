@@ -26,6 +26,7 @@ import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ContentCut
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Storage
@@ -455,6 +456,8 @@ private fun DestinationRow(
 fun TransferProgressDialog(
     progress: TransferProgressState,
     onCancel: () -> Unit,
+    canRunInBackground: Boolean = false,
+    onRunInBackground: (() -> Unit)? = null,
 ) {
     val percent = (progress.progressFraction * 100f).toInt().coerceIn(0, 100)
     val accent = MaterialTheme.colorScheme.primary
@@ -483,6 +486,23 @@ fun TransferProgressDialog(
         },
         modifier = Modifier.testTag("transfer_progress_dialog"),
         footer = {
+            if (canRunInBackground && onRunInBackground != null) {
+                FilledTonalButton(
+                    onClick = onRunInBackground,
+                    modifier = Modifier.testTag("background_transfer_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Layers,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "Background",
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
             OutlinedButton(
                 onClick = onCancel,
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f)),
@@ -586,6 +606,128 @@ fun TransferProgressDialog(
                 icon = Icons.Rounded.Speed,
                 modifier = Modifier.weight(1f),
             )
+        }
+    }
+}
+
+@Composable
+fun BackgroundTransferPill(
+    progress: TransferProgressState,
+    onExpand: () -> Unit,
+    onCancel: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val percent = (progress.progressFraction * 100f).toInt().coerceIn(0, 100)
+    val accent = MaterialTheme.colorScheme.primary
+    val detailLine = buildString {
+        if (progress.totalBytes > 0L) {
+            append("${formatFileSize(progress.bytesTransferred)} / ${formatFileSize(progress.totalBytes)}")
+        } else if (progress.totalFiles > 0) {
+            append("${progress.completedFiles.coerceAtMost(progress.totalFiles)} / ${progress.totalFiles} items")
+        }
+        if (progress.speedBytesPerSec > 0L) {
+            if (isNotEmpty()) append(" · ")
+            append(formatTransferSpeed(progress.speedBytesPerSec))
+        }
+        if (isEmpty()) {
+            append(progress.currentFileName)
+        }
+    }
+
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        border = BorderStroke(1.25.dp, accent.copy(alpha = 0.55f)),
+        tonalElevation = 6.dp,
+        shadowElevation = 8.dp,
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 4.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(onClick = onExpand)
+            .testTag("background_transfer_pill"),
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(accent.copy(alpha = 0.14f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.SyncAlt,
+                        contentDescription = null,
+                        tint = accent,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = "${progress.operationLabel} to ${progress.destinationName}",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        Text(
+                            text = if (progress.isPreparing) "…" else "$percent%",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = accent,
+                        )
+                    }
+                    Text(
+                        text = detailLine,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                IconButton(
+                    onClick = onCancel,
+                    modifier = Modifier
+                        .size(36.dp)
+                        .testTag("background_transfer_cancel_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "Cancel background transfer",
+                        tint = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+            if (progress.isPreparing) {
+                LinearProgressIndicator(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(3.dp),
+                )
+            } else {
+                LinearProgressIndicator(
+                    progress = { progress.progressFraction },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(3.dp),
+                )
+            }
         }
     }
 }

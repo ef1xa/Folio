@@ -8,7 +8,6 @@ import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -28,7 +27,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.DragIndicator
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
@@ -109,7 +107,6 @@ fun DraggableFileListRow(
     val currentToggleSelect by rememberUpdatedState(onToggleSelect)
 
     var rowCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
-    var handleCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
     var rawSwipeOffset by remember { mutableFloatStateOf(0f) }
     var swipeTriggered by remember { mutableStateOf(false) }
 
@@ -345,40 +342,6 @@ fun DraggableFileListRow(
                 }
             }
 
-            // Instant drag handle separated on the right (hidden when Drag & Drop is disabled)
-            if (dragEnabled) {
-                Box(
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .size(40.dp)
-                        .onGloballyPositioned { handleCoords = it }
-                        .pointerInput(item.path) {
-                            detectDragGestures(
-                                onDragStart = { localOffset ->
-                                    val rootPos = handleCoords?.takeIf { it.isAttached }
-                                        ?.localToRoot(localOffset) ?: Offset.Zero
-                                    controller.startDrag(currentBatchProvider(), rootPos)
-                                },
-                                onDrag = { change, dragAmount ->
-                                    change.consume()
-                                    controller.updateDrag(dragAmount)
-                                },
-                                onDragEnd = { controller.endDrag(currentDropCallback) },
-                                onDragCancel = { controller.cancelDrag() },
-                            )
-                        }
-                        .testTag("drag_handle_${item.name}"),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.DragIndicator,
-                        contentDescription = "Drag ${item.name}",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
-                        modifier = Modifier.size(20.dp),
-                    )
-                }
-            }
-
             IconButton(
                 onClick = onMoreClick,
                 modifier = Modifier.testTag("more_button_${item.name}"),
@@ -413,7 +376,6 @@ fun DraggableFileGridCard(
     val currentBatchProvider by rememberUpdatedState(dragBatchProvider)
     val currentDropCallback by rememberUpdatedState(onDropComplete)
     var cardCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
-    var handleCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
 
     val folderTarget = remember(item.path, item.name, item.isDirectory, dragEnabled) {
         if (dragEnabled && item.isDirectory) {
@@ -532,41 +494,6 @@ fun DraggableFileGridCard(
                 }
 
                 // Top-left drag handle pill (hidden when Drag & Drop is disabled)
-                if (dragEnabled) {
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.TopStart)
-                            .padding(6.dp)
-                            .size(34.dp)
-                            .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.88f))
-                            .onGloballyPositioned { handleCoords = it }
-                            .pointerInput(item.path) {
-                                detectDragGestures(
-                                    onDragStart = { localOffset ->
-                                        val rootPos = handleCoords?.takeIf { it.isAttached }
-                                            ?.localToRoot(localOffset) ?: Offset.Zero
-                                        controller.startDrag(currentBatchProvider(), rootPos)
-                                    },
-                                    onDrag = { change, dragAmount ->
-                                        change.consume()
-                                        controller.updateDrag(dragAmount)
-                                    },
-                                    onDragEnd = { controller.endDrag(currentDropCallback) },
-                                    onDragCancel = { controller.cancelDrag() },
-                                )
-                            },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.DragIndicator,
-                            contentDescription = "Drag ${item.name}",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(18.dp),
-                        )
-                    }
-                }
-
                 // Top-right selection checkbox pill (always visible or multi-select only per customization)
                 if (filesTabConfig.showSelectionCheckboxes || isMultiSelectMode) {
                     Box(

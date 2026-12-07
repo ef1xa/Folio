@@ -64,6 +64,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.model.FileItem
+import com.example.network.DriveDiskEntry
 import com.example.ui.components.fileTypeAccent
 import com.example.ui.components.fileTypeIcon
 import kotlin.math.roundToInt
@@ -75,6 +76,29 @@ sealed interface DropTarget {
     data class FolderTarget(
         override val key: String,
         val folderPath: String,
+        val folderName: String,
+        override val priority: Int = 1,
+    ) : DropTarget
+
+    data class DriveChipTarget(
+        override val key: String,
+        val driveId: String,
+        val driveLabel: String,
+        val rootPath: String,
+        val safTreeUri: String?,
+        override val priority: Int = 2,
+    ) : DropTarget
+
+    data class GoogleDriveChipTarget(
+        override val key: String = "drive_chip_google_drive",
+        val folderName: String,
+        val isConnected: Boolean,
+        override val priority: Int = 2,
+    ) : DropTarget
+
+    data class DriveFolderTarget(
+        override val key: String,
+        val folderId: String,
         val folderName: String,
         override val priority: Int = 1,
     ) : DropTarget
@@ -108,6 +132,12 @@ class DragDropController(private val haptic: HapticFeedback) {
     var draggedItems by mutableStateOf<List<FileItem>>(emptyList())
         private set
 
+    var draggedDriveEntries by mutableStateOf<List<DriveDiskEntry>>(emptyList())
+        private set
+
+    val isDraggingDriveEntries: Boolean
+        get() = isDragging && draggedDriveEntries.isNotEmpty()
+
     var pointerInRoot by mutableStateOf(Offset.Zero)
         private set
 
@@ -129,10 +159,21 @@ class DragDropController(private val haptic: HapticFeedback) {
 
     fun startDrag(items: List<FileItem>, startPosInRoot: Offset) {
         if (items.isEmpty()) return
+        draggedDriveEntries = emptyList()
         draggedItems = items
         pointerInRoot = startPosInRoot
         isDragging = true
-        hoveredTarget = findHitTarget(startPosInRoot, items)
+        hoveredTarget = findHitTargetForFiles(startPosInRoot, items)
+        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+    }
+
+    fun startDriveDrag(entries: List<DriveDiskEntry>, startPosInRoot: Offset) {
+        if (entries.isEmpty()) return
+        draggedItems = emptyList()
+        draggedDriveEntries = entries
+        pointerInRoot = startPosInRoot
+        isDragging = true
+        hoveredTarget = findHitTargetForDrive(startPosInRoot, entries)
         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
     }
 
@@ -140,7 +181,11 @@ class DragDropController(private val haptic: HapticFeedback) {
         if (!isDragging) return
         val nextPos = pointerInRoot + delta
         pointerInRoot = nextPos
-        val nextHit = findHitTarget(nextPos, draggedItems)
+        val nextHit = if (draggedDriveEntries.isNotEmpty()) {
+            findHitTargetForDrive(nextPos, draggedDriveEntries)
+        } else {
+            findHitTargetForFiles(nextPos, draggedItems)
+        }
         if (nextHit?.key != hoveredTarget?.key) {
             hoveredTarget = nextHit
             if (nextHit != null) {
@@ -160,12 +205,27 @@ class DragDropController(private val haptic: HapticFeedback) {
         }
     }
 
+    fun endDriveDrag(onDrop: (List<DriveDiskEntry>, DropTarget) -> Unit) {
+        if (!isDragging) return
+        val entries = draggedDriveEntries
+        val target = hoveredTarget
+        reset()
+        if (target != null && entries.isNotEmpty()) {
+            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+            onDrop(entries, target)
+        }
+    }
+
     fun cancelDrag() {
         reset()
     }
 
     fun isItemBeingDragged(path: String): Boolean {
         return isDragging && draggedItems.any { it.path == path }
+    }
+
+    fun isDriveEntryBeingDragged(entryId: String): Boolean {
+        return isDragging && draggedDriveEntries.any { it.id == entryId }
     }
 
     fun isTargetHovered(key: String): Boolean {
@@ -175,25 +235,62 @@ class DragDropController(private val haptic: HapticFeedback) {
     private fun reset() {
         isDragging = false
         draggedItems = emptyList()
+        draggedDriveEntries = emptyList()
         hoveredTarget = null
         pointerInRoot = Offset.Zero
     }
 
-    private fun findHitTarget(point: Offset, items: List<FileItem>): DropTarget? {
+    private fun findHitTargetForFiles(point: Offset, items: List<FileItem>): DropTarget? {
         val candidates = targets.values
             .filter { (target, rect) ->
-                rect.inflate(10f).contains(point) && canDropOnto(items, target)
+                rect.inflate(14f).contains(point) && canDropFilesOnto(items, target)
             }
             .sortedByDescending { it.first.priority }
         return candidates.firstOrNull()?.first
     }
 
-    private fun canDropOnto(items: List<FileItem>, target: DropTarget): Boolean {
-        if (target !is DropTarget.FolderTarget) return true
-        val targetPath = target.folderPath
-        return items.none { item ->
-            item.path == targetPath ||
-                (item.isDirectory && targetPath.startsWith("${item.path}/"))
+    private fun findHitTargetForDrive(point: Offset, entries: List<DriveDiskEntry>): DropTarget? {
+        val candidates = targets.values
+            .filter { (target, rect) ->
+                rect.inflate(14f).contains(point) && canDropDriveOnto(entries, target)
+            }
+            .sortedByDescending { it.first.priority }
+        return candidates.firstOrNull()?.first
+    }
+
+    private fun canDropFilesOnto(items: List<FileItem>, target: DropTarget): Boolean {
+        return when (target) {
+            is DropTarget.DriveFolderTarget -> false
+            is DropTarget.GoogleDriveChipTarget -> true
+            is DropTarget.DriveChipTarget -> true
+            is DropTarget.FolderTarget -> {
+                val targetPath = target.folderPath
+                items.none { item ->
+                    item.path == targetPath ||
+                        (item.isDirectory && targetPath.startsWith("${item.path}/"))
+                }
+            }
+            DropTarget.MoveUpDock,
+            DropTarget.CutDock,
+            DropTarget.CopyDock,
+            DropTarget.TrashDock,
+            -> true
+        }
+    }
+
+    private fun canDropDriveOnto(entries: List<DriveDiskEntry>, target: DropTarget): Boolean {
+        return when (target) {
+            is DropTarget.FolderTarget -> false
+            is DropTarget.GoogleDriveChipTarget -> false
+            is DropTarget.DriveChipTarget -> true
+            is DropTarget.DriveFolderTarget -> {
+                entries.none { entry -> entry.id == target.folderId }
+            }
+            DropTarget.MoveUpDock,
+            DropTarget.CutDock,
+            DropTarget.CopyDock,
+            DropTarget.TrashDock,
+            -> true
         }
     }
 }
@@ -320,12 +417,27 @@ fun DragDropOverlay(
         }
 
         // Floating Elevated Ghost Card tracking pointer position
-        if (controller.isDragging && controller.draggedItems.isNotEmpty()) {
+        val hasDraggedFiles = controller.draggedItems.isNotEmpty()
+        val hasDraggedDrive = controller.draggedDriveEntries.isNotEmpty()
+        if (controller.isDragging && (hasDraggedFiles || hasDraggedDrive)) {
             val localPos = overlayCoords?.takeIf { it.isAttached }?.let { coords ->
                 controller.pointerInRoot - coords.positionInRoot()
             } ?: controller.pointerInRoot
-            val primaryItem = controller.draggedItems.first()
-            val count = controller.draggedItems.size
+            val primaryName = if (hasDraggedDrive) {
+                controller.draggedDriveEntries.first().name
+            } else {
+                controller.draggedItems.first().name
+            }
+            val primaryType = if (hasDraggedDrive) {
+                controller.draggedDriveEntries.first().fileType
+            } else {
+                controller.draggedItems.first().type
+            }
+            val count = if (hasDraggedDrive) {
+                controller.draggedDriveEntries.size
+            } else {
+                controller.draggedItems.size
+            }
             val hovered = controller.hoveredTarget
 
             Box(
@@ -346,11 +458,11 @@ fun DragDropOverlay(
                         width = 2.dp,
                         color = when (hovered) {
                             is DropTarget.TrashDock -> MaterialTheme.colorScheme.error
-                            null -> MaterialTheme.colorScheme.primary
+                            is DropTarget.GoogleDriveChipTarget -> MaterialTheme.colorScheme.secondary
                             else -> MaterialTheme.colorScheme.primary
                         },
                     ),
-                    modifier = Modifier.widthIn(min = 180.dp, max = 250.dp),
+                    modifier = Modifier.widthIn(min = 180.dp, max = 260.dp),
                 ) {
                     Column(
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
@@ -363,21 +475,21 @@ fun DragDropOverlay(
                                 modifier = Modifier
                                     .size(34.dp)
                                     .background(
-                                        color = fileTypeAccent(primaryItem.type).copy(alpha = 0.14f),
+                                        color = fileTypeAccent(primaryType).copy(alpha = 0.14f),
                                         shape = RoundedCornerShape(10.dp),
                                     ),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Icon(
-                                    imageVector = fileTypeIcon(primaryItem.type),
+                                    imageVector = fileTypeIcon(primaryType),
                                     contentDescription = null,
-                                    tint = fileTypeAccent(primaryItem.type),
+                                    tint = fileTypeAccent(primaryType),
                                     modifier = Modifier.size(20.dp),
                                 )
                             }
                             Spacer(modifier = Modifier.width(10.dp))
                             Text(
-                                text = primaryItem.name,
+                                text = primaryName,
                                 style = MaterialTheme.typography.titleSmall,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -402,7 +514,14 @@ fun DragDropOverlay(
 
                         if (hovered != null) {
                             val hintText = when (hovered) {
-                                is DropTarget.FolderTarget -> "Drop into ${hovered.folderName} (Move / Copy / Cut)"
+                                is DropTarget.FolderTarget -> "Drop into ${hovered.folderName} (Move / Copy)"
+                                is DropTarget.DriveFolderTarget -> "Drop into ${hovered.folderName} (Move / Copy)"
+                                is DropTarget.DriveChipTarget -> "Drop to ${hovered.driveLabel} (Move / Copy)"
+                                is DropTarget.GoogleDriveChipTarget -> if (hovered.isConnected) {
+                                    "Drop to Google Drive · ${hovered.folderName}"
+                                } else {
+                                    "Connect Google Drive to drop here"
+                                }
                                 DropTarget.MoveUpDock -> "Move to Parent Folder"
                                 DropTarget.CutDock -> "Cut to Clipboard"
                                 DropTarget.CopyDock -> "Copy to Clipboard"
@@ -411,7 +530,9 @@ fun DragDropOverlay(
                             val hintColor = when (hovered) {
                                 DropTarget.TrashDock -> MaterialTheme.colorScheme.error
                                 DropTarget.CopyDock -> MaterialTheme.colorScheme.tertiary
-                                DropTarget.CutDock -> MaterialTheme.colorScheme.secondary
+                                DropTarget.CutDock,
+                                is DropTarget.GoogleDriveChipTarget,
+                                -> MaterialTheme.colorScheme.secondary
                                 else -> MaterialTheme.colorScheme.primary
                             }
                             Text(
