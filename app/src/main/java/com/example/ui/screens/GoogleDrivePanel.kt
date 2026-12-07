@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -89,8 +90,10 @@ import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -577,11 +580,7 @@ fun GoogleDrivePanel(
                                 }
                             },
                             onToggleSelect = {
-                                if (!entry.trashed) {
-                                    onToggleEntrySelect(entry.id)
-                                } else {
-                                    optionsEntry = entry
-                                }
+                                onToggleEntrySelect(entry.id)
                             },
                             onDropComplete = onDropDriveEntries,
                             onOpenOptions = { optionsEntry = entry },
@@ -934,34 +933,56 @@ private fun DriveDiskEntryRow(
             .then(interactionModifier)
             .testTag("gdrive_entry_${entry.id}"),
     ) {
+        val haptics = LocalHapticFeedback.current
+        val iconBadgeBg by animateColorAsState(
+            targetValue = if (isSelected) MaterialTheme.colorScheme.primary else tint.copy(alpha = 0.14f),
+            label = "gdrive_icon_badge_bg",
+        )
+        val iconBadgeScale by animateFloatAsState(
+            targetValue = if (isSelected) 1.06f else 1f,
+            animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+            label = "gdrive_icon_badge_scale",
+        )
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 12.dp, end = 4.dp, top = 9.dp, bottom = 9.dp),
+                .padding(start = 8.dp, end = 4.dp, top = 5.dp, bottom = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Box(
                 modifier = Modifier
-                    .size(40.dp)
-                    .clip(RoundedCornerShape(11.dp))
-                    .background(
-                        if (isSelected) MaterialTheme.colorScheme.primary else tint.copy(alpha = 0.14f),
-                    )
-                    .clickable(enabled = !entry.trashed, onClick = onToggleSelect),
+                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                    .clip(RoundedCornerShape(13.dp))
+                    .clickable(
+                        onClickLabel = if (isSelected) "Deselect ${entry.name}" else "Select ${entry.name}",
+                    ) {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onToggleSelect()
+                    }
+                    .testTag("gdrive_icon_select_${entry.id}"),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(
-                    imageVector = when {
-                        isSelected -> Icons.Rounded.CheckCircle
-                        isHoveredDropTarget && entry.isFolder -> Icons.Rounded.FolderOpen
-                        entry.isFolder -> Icons.Rounded.Folder
-                        else -> fileTypeIcon(entry.fileType)
-                    },
-                    contentDescription = if (isSelected) "Selected" else entry.fileType.label,
-                    tint = if (isSelected) MaterialTheme.colorScheme.onPrimary else tint,
-                    modifier = Modifier.size(21.dp),
-                )
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .scale(iconBadgeScale)
+                        .clip(RoundedCornerShape(11.dp))
+                        .background(iconBadgeBg),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = when {
+                            isSelected -> Icons.Rounded.CheckCircle
+                            isHoveredDropTarget && entry.isFolder -> Icons.Rounded.FolderOpen
+                            entry.isFolder -> Icons.Rounded.Folder
+                            else -> fileTypeIcon(entry.fileType)
+                        },
+                        contentDescription = if (isSelected) "Selected" else entry.fileType.label,
+                        tint = if (isSelected) MaterialTheme.colorScheme.onPrimary else tint,
+                        modifier = Modifier.size(21.dp),
+                    )
+                }
             }
 
             Column(modifier = Modifier.weight(1f)) {

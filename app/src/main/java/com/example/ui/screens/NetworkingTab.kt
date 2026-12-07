@@ -125,10 +125,12 @@ fun NetworkingTab(
                     onNavigateUp = networkViewModel::navigateFtpUp,
                     onRefresh = networkViewModel::refreshFtp,
                     onDownload = networkViewModel::downloadFtpFile,
+                    onDownloadMultiple = networkViewModel::downloadFtpFiles,
                     onUploadUris = networkViewModel::uploadFtpUris,
                     onCreateFolder = networkViewModel::createFtpFolder,
                     onRename = networkViewModel::renameFtpEntry,
                     onDeleteEntry = networkViewModel::deleteFtpEntry,
+                    onDeleteMultiple = networkViewModel::deleteFtpEntries,
                 )
 
                 NetworkToolTab.SMB -> SmbManagerPanel(
@@ -152,10 +154,12 @@ fun NetworkingTab(
                     onNavigateUp = networkViewModel::navigateSmbUp,
                     onRefresh = networkViewModel::refreshSmb,
                     onDownload = networkViewModel::downloadSmbFile,
+                    onDownloadMultiple = networkViewModel::downloadSmbFiles,
                     onUploadUris = networkViewModel::uploadSmbUris,
                     onCreateFolder = networkViewModel::createSmbFolder,
                     onRename = networkViewModel::renameSmbEntry,
                     onDeleteEntry = networkViewModel::deleteSmbEntry,
+                    onDeleteMultiple = networkViewModel::deleteSmbEntries,
                 )
 
                 NetworkToolTab.WIFI_ANALYZER -> WifiAnalyzerPanel(

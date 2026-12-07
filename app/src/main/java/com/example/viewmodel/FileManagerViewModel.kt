@@ -2267,6 +2267,10 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         restoreTrashEntriesInternal(listOf(entry))
     }
 
+    fun restoreTrashEntries(entries: List<TrashEntry>) {
+        restoreTrashEntriesInternal(entries)
+    }
+
     private fun restoreTrashEntriesInternal(entries: List<TrashEntry>) {
         if (entries.isEmpty()) return
         if (transferJob?.isActive == true) {
@@ -2306,12 +2310,25 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun deleteTrashEntryPermanently(entry: TrashEntry) {
+        deleteTrashEntriesPermanently(listOf(entry))
+    }
+
+    fun deleteTrashEntriesPermanently(entries: List<TrashEntry>) {
+        if (entries.isEmpty()) return
         viewModelScope.launch {
-            repository.deletePermanently(entry)
-                .onSuccess {
-                    showFeedback("Deleted \"${entry.displayName}\" permanently")
-                    refreshAll()
+            var deleted = 0
+            entries.forEach { entry ->
+                repository.deletePermanently(entry).onSuccess { deleted++ }
+            }
+            if (deleted > 0) {
+                val msg = if (deleted == 1 && entries.size == 1) {
+                    "Deleted \"${entries.first().displayName}\" permanently"
+                } else {
+                    "Deleted $deleted item(s) permanently"
                 }
+                showFeedback(msg)
+            }
+            refreshAll()
         }
     }
 

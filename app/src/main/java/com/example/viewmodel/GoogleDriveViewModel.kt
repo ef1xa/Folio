@@ -2415,38 +2415,52 @@ class GoogleDriveViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun restoreEntry(entry: DriveDiskEntry) {
-        if (_uiState.value.isBusy) return
+        restoreEntries(listOf(entry))
+    }
+
+    fun restoreEntries(entries: List<DriveDiskEntry>) {
+        if (entries.isEmpty() || _uiState.value.isBusy) return
+        val label = if (entries.size == 1) "\"${entries.first().name}\"" else "${entries.size} items"
         viewModelScope.launch {
-            _uiState.update { it.copy(isBusy = true, busyLabel = "Restoring \"${entry.name}\"…", error = null) }
+            _uiState.update { it.copy(isBusy = true, busyLabel = "Restoring $label…", error = null) }
             runWithToken(
                 onError = { msg ->
                     _uiState.update { it.copy(isBusy = false, busyLabel = null, error = msg) }
                     notify(msg)
                 },
             ) { token ->
-                diskClient.setTrashed(token, entry.id, trashed = false)
-                appLogger.log(AppLogCategory.DRIVE, "Restored \"${entry.name}\" from Google Drive Trash")
-                _uiState.update { it.copy(isBusy = false, busyLabel = null) }
-                notify("Restored \"${entry.name}\"")
+                entries.forEach { entry ->
+                    diskClient.setTrashed(token, entry.id, trashed = false)
+                }
+                appLogger.log(AppLogCategory.DRIVE, "Restored $label from Google Drive Trash")
+                _uiState.update { it.copy(isBusy = false, busyLabel = null, selectedEntryIds = emptySet()) }
+                notify("Restored $label")
                 refreshCurrentFolder(refreshQuota = true)
             }
         }
     }
 
     fun deleteEntryPermanently(entry: DriveDiskEntry) {
-        if (_uiState.value.isBusy) return
+        deleteEntriesPermanently(listOf(entry))
+    }
+
+    fun deleteEntriesPermanently(entries: List<DriveDiskEntry>) {
+        if (entries.isEmpty() || _uiState.value.isBusy) return
+        val label = if (entries.size == 1) "\"${entries.first().name}\"" else "${entries.size} items"
         viewModelScope.launch {
-            _uiState.update { it.copy(isBusy = true, busyLabel = "Deleting \"${entry.name}\" forever…", error = null) }
+            _uiState.update { it.copy(isBusy = true, busyLabel = "Deleting $label forever…", error = null) }
             runWithToken(
                 onError = { msg ->
                     _uiState.update { it.copy(isBusy = false, busyLabel = null, error = msg) }
                     notify(msg)
                 },
             ) { token ->
-                diskClient.deletePermanently(token, entry.id)
-                appLogger.log(AppLogCategory.DRIVE, "Permanently deleted \"${entry.name}\" from Google Drive")
-                _uiState.update { it.copy(isBusy = false, busyLabel = null) }
-                notify("Deleted \"${entry.name}\" permanently")
+                entries.forEach { entry ->
+                    diskClient.deletePermanently(token, entry.id)
+                }
+                appLogger.log(AppLogCategory.DRIVE, "Permanently deleted $label from Google Drive")
+                _uiState.update { it.copy(isBusy = false, busyLabel = null, selectedEntryIds = emptySet()) }
+                notify("Deleted $label permanently")
                 refreshCurrentFolder(refreshQuota = true)
             }
         }

@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -11,6 +12,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -61,6 +63,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -681,7 +685,14 @@ private fun CleanerItemRow(
             checked = checked,
             onCheckedChange = { onToggle() },
         )
-        FileThumbnailBadge(item = item, size = 36.dp, cornerRadius = 8.dp)
+        FileThumbnailBadge(
+            item = item,
+            size = 36.dp,
+            cornerRadius = 8.dp,
+            isSelected = checked,
+            onIconClick = onToggle,
+            iconClickTag = "cleaner_icon_select_${item.name}",
+        )
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = item.name,
@@ -709,6 +720,15 @@ private fun CleanerItemRow(
     onOpen: (() -> Unit) -> Unit,
     isFolderOnly: Boolean,
 ) {
+    val haptics = LocalHapticFeedback.current
+    val badgeBg by animateColorAsState(
+        targetValue = if (checked) {
+            MaterialTheme.colorScheme.primary
+        } else {
+            MaterialTheme.colorScheme.secondary.copy(alpha = 0.14f)
+        },
+        label = "cleaner_folder_badge_bg",
+    )
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -724,12 +744,34 @@ private fun CleanerItemRow(
             checked = checked,
             onCheckedChange = { onToggle() },
         )
-        Icon(
-            imageVector = Icons.Rounded.FolderOff,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.secondary,
-            modifier = Modifier.size(28.dp),
-        )
+        Box(
+            modifier = Modifier
+                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .clickable(
+                    onClickLabel = if (checked) "Deselect ${item.name}" else "Select ${item.name}",
+                ) {
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onToggle()
+                }
+                .testTag("cleaner_folder_icon_select_${item.name}"),
+            contentAlignment = Alignment.Center,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(badgeBg),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = if (checked) Icons.Rounded.CheckCircle else Icons.Rounded.FolderOff,
+                    contentDescription = if (checked) "Selected" else item.name,
+                    tint = if (checked) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.secondary,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+        }
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = item.name,

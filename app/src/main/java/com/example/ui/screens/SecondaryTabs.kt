@@ -1,10 +1,17 @@
 package com.example.ui.screens
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -14,6 +21,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -31,7 +39,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.AutoFixHigh
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.CleaningServices
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteForever
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DeleteSweep
@@ -42,6 +52,7 @@ import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.RestoreFromTrash
+import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.UnfoldLess
@@ -74,12 +85,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -529,6 +543,7 @@ private fun RecentFilterTabTile(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun RecycleBinTab(
     trashEntries: List<TrashEntry>,
@@ -538,9 +553,68 @@ fun RecycleBinTab(
     onDeleteForever: (TrashEntry) -> Unit,
     onEmptyTrash: () -> Unit,
     modifier: Modifier = Modifier,
+    onRestoreTrashBatch: (List<TrashEntry>) -> Unit = { list -> list.forEach(onRestoreTrash) },
+    onDeleteForeverBatch: (List<TrashEntry>) -> Unit = { list -> list.forEach(onDeleteForever) },
 ) {
     var confirmEmptyTrash by remember { mutableStateOf(false) }
     var pendingPurgeEntry by remember { mutableStateOf<TrashEntry?>(null) }
+    var pendingBatchPurge by remember { mutableStateOf<List<TrashEntry>?>(null) }
+    var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+
+    LaunchedEffect(trashEntries) {
+        val validIds = trashEntries.mapTo(HashSet()) { it.id }
+        val pruned = selectedIds.filterTo(HashSet()) { it in validIds }
+        if (pruned.size != selectedIds.size) {
+            selectedIds = pruned
+        }
+    }
+
+    val isMultiSelectMode = selectedIds.isNotEmpty()
+    val selectedEntries = remember(trashEntries, selectedIds) {
+        trashEntries.filter { it.id in selectedIds }
+    }
+    BackHandler(enabled = isMultiSelectMode) {
+        selectedIds = emptySet()
+    }
+
+    pendingBatchPurge?.let { batch ->
+        FolioOperationDialog(
+            onDismissRequest = { pendingBatchPurge = null },
+            title = stringResource(R.string.action_delete_permanently),
+            categoryLabel = "Recycle Bin",
+            subtitle = "${batch.size} item(s) cannot be recovered after deletion",
+            icon = Icons.Rounded.DeleteForever,
+            accent = MaterialTheme.colorScheme.error,
+            footer = {
+                TextButton(onClick = { pendingBatchPurge = null }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+                Button(
+                    onClick = {
+                        pendingBatchPurge = null
+                        selectedIds = emptySet()
+                        onDeleteForeverBatch(batch)
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.testTag("confirm_purge_trash_batch"),
+                ) {
+                    Text("Delete ${batch.size}")
+                }
+            },
+        ) {
+            FolioDialogSectionCard(
+                containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.2f),
+                borderColor = MaterialTheme.colorScheme.error.copy(alpha = 0.3f),
+            ) {
+                Text(
+                    text = "Permanently remove ${batch.size} selected item(s) from your Recycle Bin? This action cannot be undone.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+            }
+        }
+    }
 
     pendingPurgeEntry?.let { entry ->
         FolioOperationDialog(
@@ -747,6 +821,85 @@ fun RecycleBinTab(
             }
         }
 
+        // Multi-select action bar when user taps any Recycle Bin item icon
+        if (isMultiSelectMode) {
+            item(key = "trash_multiselect_bar") {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    modifier = Modifier
+                        .widthIn(max = 640.dp)
+                        .fillMaxWidth()
+                        .testTag("trash_multiselect_bar"),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 6.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        IconButton(
+                            onClick = { selectedIds = emptySet() },
+                            modifier = Modifier.testTag("trash_clear_selection"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Clear selection",
+                            )
+                        }
+                        Text(
+                            text = "${selectedEntries.size} selected",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        IconButton(
+                            onClick = {
+                                selectedIds = if (selectedIds.size == trashEntries.size) {
+                                    emptySet()
+                                } else {
+                                    trashEntries.mapTo(HashSet()) { it.id }
+                                }
+                            },
+                            modifier = Modifier.testTag("trash_select_all"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.SelectAll,
+                                contentDescription = "Select all Recycle Bin items",
+                            )
+                        }
+                        IconButton(
+                            onClick = {
+                                val batch = selectedEntries
+                                selectedIds = emptySet()
+                                onRestoreTrashBatch(batch)
+                            },
+                            modifier = Modifier.testTag("trash_restore_selected"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.RestoreFromTrash,
+                                contentDescription = "Restore selected items",
+                                tint = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                        IconButton(
+                            onClick = { pendingBatchPurge = selectedEntries },
+                            modifier = Modifier.testTag("trash_delete_selected"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.DeleteForever,
+                                contentDescription = "Delete selected permanently",
+                                tint = MaterialTheme.colorScheme.error,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         if (trashEntries.isEmpty()) {
             item(key = "empty_trash_card") {
                 Surface(
@@ -803,6 +956,11 @@ fun RecycleBinTab(
             }
         } else {
             items(trashEntries, key = { it.id }) { entry ->
+                val isSelected = entry.id in selectedIds
+                val toggleSelection = {
+                    selectedIds = if (isSelected) selectedIds - entry.id else selectedIds + entry.id
+                }
+                val haptics = LocalHapticFeedback.current
                 val elapsedDays = ((System.currentTimeMillis() - entry.deletedAt).coerceAtLeast(0L) /
                     FileRepository.MILLIS_PER_DAY).toInt()
                 val daysLeft = (FileRepository.TRASH_RETENTION_DAYS - elapsedDays).coerceAtLeast(0)
@@ -811,37 +969,86 @@ fun RecycleBinTab(
                     daysLeft == 1 -> "1 day left"
                     else -> "$daysLeft days left"
                 }
+                val cardBg by animateColorAsState(
+                    targetValue = if (isSelected) {
+                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                    } else {
+                        MaterialTheme.colorScheme.surface
+                    },
+                    label = "trash_card_bg",
+                )
+                val badgeBg by animateColorAsState(
+                    targetValue = if (isSelected) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        fileTypeAccent(entry.type).copy(alpha = 0.13f)
+                    },
+                    label = "trash_badge_bg",
+                )
+                val badgeScale by animateFloatAsState(
+                    targetValue = if (isSelected) 1.06f else 1f,
+                    animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                    label = "trash_badge_scale",
+                )
 
                 Surface(
                     shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    color = cardBg,
+                    border = BorderStroke(
+                        width = if (isSelected) 1.5.dp else 1.dp,
+                        color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                    ),
                     modifier = Modifier
                         .widthIn(max = 640.dp)
                         .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .combinedClickable(
+                            onClick = {
+                                if (isMultiSelectMode) toggleSelection()
+                            },
+                            onLongClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                toggleSelection()
+                            },
+                        )
                         .testTag("trash_item_${entry.displayName}"),
                 ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                            .padding(start = 8.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(40.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(fileTypeAccent(entry.type).copy(alpha = 0.13f)),
+                                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable(
+                                    onClickLabel = if (isSelected) "Deselect ${entry.displayName}" else "Select ${entry.displayName}",
+                                ) {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    toggleSelection()
+                                }
+                                .testTag("trash_icon_select_${entry.displayName}"),
                             contentAlignment = Alignment.Center,
                         ) {
-                            Icon(
-                                imageVector = fileTypeIcon(entry.type),
-                                contentDescription = null,
-                                tint = fileTypeAccent(entry.type),
-                                modifier = Modifier.size(22.dp),
-                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .scale(badgeScale)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(badgeBg),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = if (isSelected) Icons.Rounded.CheckCircle else fileTypeIcon(entry.type),
+                                    contentDescription = if (isSelected) "Selected" else entry.displayName,
+                                    tint = if (isSelected) MaterialTheme.colorScheme.onPrimary else fileTypeAccent(entry.type),
+                                    modifier = Modifier.size(22.dp),
+                                )
+                            }
                         }
-                        Spacer(modifier = Modifier.width(12.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = entry.displayName,

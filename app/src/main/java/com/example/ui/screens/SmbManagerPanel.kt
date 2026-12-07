@@ -106,6 +106,8 @@ fun SmbManagerPanel(
     onRename: (RemoteFileEntry, String) -> Unit,
     onDeleteEntry: (RemoteFileEntry) -> Unit,
     modifier: Modifier = Modifier,
+    onDownloadMultiple: (List<RemoteFileEntry>) -> Unit = { list -> list.firstOrNull { !it.isDirectory }?.let(onDownload) },
+    onDeleteMultiple: (List<RemoteFileEntry>) -> Unit = { list -> list.forEach(onDeleteEntry) },
 ) {
     var editingProfile by remember { mutableStateOf<SmbServerProfile?>(null) }
     var showProfileDialog by remember { mutableStateOf(false) }
@@ -193,8 +195,10 @@ fun SmbManagerPanel(
                 onUploadClick = { uploadLauncher.launch(arrayOf("*/*")) },
                 onCreateFolderClick = { showCreateFolderDialog = true },
                 onDownload = onDownload,
+                onDownloadMultiple = onDownloadMultiple,
                 onRenameClick = { renamingEntry = it },
                 onDeleteClick = { deletingEntry = it },
+                onDeleteMultiple = onDeleteMultiple,
             )
         }
     }
@@ -553,9 +557,54 @@ private fun SmbRemoteBrowserView(
     onUploadClick: () -> Unit,
     onCreateFolderClick: () -> Unit,
     onDownload: (RemoteFileEntry) -> Unit,
+    onDownloadMultiple: (List<RemoteFileEntry>) -> Unit,
     onRenameClick: (RemoteFileEntry) -> Unit,
     onDeleteClick: (RemoteFileEntry) -> Unit,
+    onDeleteMultiple: (List<RemoteFileEntry>) -> Unit,
 ) {
+    var selectedPaths by remember(currentPath) { mutableStateOf<Set<String>>(emptySet()) }
+    var pendingBatchDelete by remember { mutableStateOf<List<RemoteFileEntry>?>(null) }
+
+    LaunchedEffect(entries) {
+        val valid = entries.mapTo(HashSet()) { it.fullPath }
+        val pruned = selectedPaths.filterTo(HashSet()) { it in valid }
+        if (pruned.size != selectedPaths.size) {
+            selectedPaths = pruned
+        }
+    }
+
+    val isMultiSelectMode = selectedPaths.isNotEmpty()
+    val selectedEntries = remember(entries, selectedPaths) {
+        entries.filter { it.fullPath in selectedPaths }
+    }
+    BackHandler(enabled = isMultiSelectMode) {
+        selectedPaths = emptySet()
+    }
+
+    pendingBatchDelete?.let { batch ->
+        AlertDialog(
+            onDismissRequest = { pendingBatchDelete = null },
+            title = { Text("Delete ${batch.size} shared item(s)?") },
+            text = { Text("Permanently delete ${batch.size} selected item(s) from \\\\${profile.host}\\${profile.shareName}?") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        pendingBatchDelete = null
+                        selectedPaths = emptySet()
+                        onDeleteMultiple(batch)
+                    },
+                ) {
+                    Text("Delete", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingBatchDelete = null }) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
+
     val segments = remember(currentPath, profile.shareName) {
         val parts = currentPath.trim('\\').split('\\').filter { it.isNotBlank() }
         buildList {
@@ -632,6 +681,29 @@ private fun SmbRemoteBrowserView(
             }
         }
 
+        if (isMultiSelectMode) {
+            RemoteSelectionActionBar(
+                selectedCount = selectedEntries.size,
+                hasDownloadableFiles = selectedEntries.any { !it.isDirectory },
+                enabled = !isBusy,
+                onClearSelection = { selectedPaths = emptySet() },
+                onSelectAll = {
+                    selectedPaths = if (selectedPaths.size == entries.size) {
+                        emptySet()
+                    } else {
+                        entries.mapTo(HashSet()) { it.fullPath }
+                    }
+                },
+                onDownloadSelected = {
+                    val files = selectedEntries.filterNot { it.isDirectory }
+                    selectedPaths = emptySet()
+                    if (files.isNotEmpty()) onDownloadMultiple(files)
+                },
+                onDeleteSelected = { pendingBatchDelete = selectedEntries },
+                tagPrefix = "smb",
+            )
+        }
+
         if (error != null) {
             Surface(
                 color = MaterialTheme.colorScheme.errorContainer,
@@ -692,9 +764,19 @@ private fun SmbRemoteBrowserView(
                 }
             } else {
                 items(entries, key = { it.fullPath }) { entry ->
+                    val isSelected = entry.fullPath in selectedPaths
                     RemoteFileEntryRow(
                         entry = entry,
                         enabled = !isBusy,
+                        isSelected = isSelected,
+                        isMultiSelectMode = isMultiSelectMode,
+                        onToggleSelect = {
+                            selectedPaths = if (isSelected) {
+                                selectedPaths - entry.fullPath
+                            } else {
+                                selectedPaths + entry.fullPath
+                            }
+                        },
                         onOpen = {
                             if (entry.isDirectory) onNavigate(entry.fullPath) else onDownload(entry)
                         },

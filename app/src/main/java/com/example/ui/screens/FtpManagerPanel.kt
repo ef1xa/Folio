@@ -4,14 +4,22 @@ import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -29,6 +37,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.CloudUpload
 import androidx.compose.material.icons.rounded.CreateNewFolder
@@ -39,6 +49,7 @@ import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
@@ -69,6 +80,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -108,6 +122,8 @@ fun FtpManagerPanel(
     onRename: (RemoteFileEntry, String) -> Unit,
     onDeleteEntry: (RemoteFileEntry) -> Unit,
     modifier: Modifier = Modifier,
+    onDownloadMultiple: (List<RemoteFileEntry>) -> Unit = { list -> list.firstOrNull { !it.isDirectory }?.let(onDownload) },
+    onDeleteMultiple: (List<RemoteFileEntry>) -> Unit = { list -> list.forEach(onDeleteEntry) },
 ) {
     var editingProfile by remember { mutableStateOf<FtpServerProfile?>(null) }
     var showProfileDialog by remember { mutableStateOf(false) }
@@ -183,8 +199,10 @@ fun FtpManagerPanel(
                 onUploadClick = { uploadLauncher.launch(arrayOf("*/*")) },
                 onCreateFolderClick = { showCreateFolderDialog = true },
                 onDownload = onDownload,
+                onDownloadMultiple = onDownloadMultiple,
                 onRenameClick = { renamingEntry = it },
                 onDeleteClick = { deletingEntry = it },
+                onDeleteMultiple = onDeleteMultiple,
             )
         }
     }
@@ -473,9 +491,54 @@ private fun FtpRemoteBrowserView(
     onUploadClick: () -> Unit,
     onCreateFolderClick: () -> Unit,
     onDownload: (RemoteFileEntry) -> Unit,
+    onDownloadMultiple: (List<RemoteFileEntry>) -> Unit,
     onRenameClick: (RemoteFileEntry) -> Unit,
     onDeleteClick: (RemoteFileEntry) -> Unit,
+    onDeleteMultiple: (List<RemoteFileEntry>) -> Unit,
 ) {
+    var selectedPaths by remember(currentPath) { mutableStateOf<Set<String>>(emptySet()) }
+    var pendingBatchDelete by remember { mutableStateOf<List<RemoteFileEntry>?>(null) }
+
+    LaunchedEffect(entries) {
+        val valid = entries.mapTo(HashSet()) { it.fullPath }
+        val pruned = selectedPaths.filterTo(HashSet()) { it in valid }
+        if (pruned.size != selectedPaths.size) {
+            selectedPaths = pruned
+        }
+    }
+
+    val isMultiSelectMode = selectedPaths.isNotEmpty()
+    val selectedEntries = remember(entries, selectedPaths) {
+        entries.filter { it.fullPath in selectedPaths }
+    }
+    BackHandler(enabled = isMultiSelectMode) {
+        selectedPaths = emptySet()
+    }
+
+    pendingBatchDelete?.let { batch ->
+        AlertDialog(
+            onDismissRequest = { pendingBatchDelete = null },
+            title = { Text("Delete ${batch.size} remote item(s)?") },
+            text = { Text("Permanently delete ${batch.size} selected item(s) from \"${profile.name}\"?") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        pendingBatchDelete = null
+                        selectedPaths = emptySet()
+                        onDeleteMultiple(batch)
+                    },
+                ) {
+                    Text("Delete", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingBatchDelete = null }) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
+
     val segments = remember(currentPath) {
         val parts = currentPath.trim('/').split('/').filter { it.isNotBlank() }
         buildList {
@@ -552,6 +615,29 @@ private fun FtpRemoteBrowserView(
             }
         }
 
+        if (isMultiSelectMode) {
+            RemoteSelectionActionBar(
+                selectedCount = selectedEntries.size,
+                hasDownloadableFiles = selectedEntries.any { !it.isDirectory },
+                enabled = !isBusy,
+                onClearSelection = { selectedPaths = emptySet() },
+                onSelectAll = {
+                    selectedPaths = if (selectedPaths.size == entries.size) {
+                        emptySet()
+                    } else {
+                        entries.mapTo(HashSet()) { it.fullPath }
+                    }
+                },
+                onDownloadSelected = {
+                    val files = selectedEntries.filterNot { it.isDirectory }
+                    selectedPaths = emptySet()
+                    if (files.isNotEmpty()) onDownloadMultiple(files)
+                },
+                onDeleteSelected = { pendingBatchDelete = selectedEntries },
+                tagPrefix = "ftp",
+            )
+        }
+
         if (error != null) {
             Surface(
                 color = MaterialTheme.colorScheme.errorContainer,
@@ -612,9 +698,19 @@ private fun FtpRemoteBrowserView(
                 }
             } else {
                 items(entries, key = { it.fullPath }) { entry ->
+                    val isSelected = entry.fullPath in selectedPaths
                     RemoteFileEntryRow(
                         entry = entry,
                         enabled = !isBusy,
+                        isSelected = isSelected,
+                        isMultiSelectMode = isMultiSelectMode,
+                        onToggleSelect = {
+                            selectedPaths = if (isSelected) {
+                                selectedPaths - entry.fullPath
+                            } else {
+                                selectedPaths + entry.fullPath
+                            }
+                        },
                         onOpen = {
                             if (entry.isDirectory) onNavigate(entry.fullPath) else onDownload(entry)
                         },
@@ -629,6 +725,80 @@ private fun FtpRemoteBrowserView(
 }
 
 @Composable
+internal fun RemoteSelectionActionBar(
+    selectedCount: Int,
+    hasDownloadableFiles: Boolean,
+    enabled: Boolean,
+    onClearSelection: () -> Unit,
+    onSelectAll: () -> Unit,
+    onDownloadSelected: () -> Unit,
+    onDeleteSelected: () -> Unit,
+    tagPrefix: String,
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.primaryContainer,
+        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("${tagPrefix}_multiselect_bar"),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 6.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconButton(
+                onClick = onClearSelection,
+                modifier = Modifier.testTag("${tagPrefix}_clear_selection"),
+            ) {
+                Icon(Icons.Rounded.Close, contentDescription = "Clear selection")
+            }
+            Text(
+                text = "$selectedCount selected",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.weight(1f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            IconButton(
+                onClick = onSelectAll,
+                enabled = enabled,
+                modifier = Modifier.testTag("${tagPrefix}_select_all"),
+            ) {
+                Icon(Icons.Rounded.SelectAll, contentDescription = "Select all remote items")
+            }
+            if (hasDownloadableFiles) {
+                IconButton(
+                    onClick = onDownloadSelected,
+                    enabled = enabled,
+                    modifier = Modifier.testTag("${tagPrefix}_download_selected"),
+                ) {
+                    Icon(
+                        Icons.Rounded.Download,
+                        contentDescription = "Download selected files",
+                        tint = MaterialTheme.colorScheme.primary,
+                    )
+                }
+            }
+            IconButton(
+                onClick = onDeleteSelected,
+                enabled = enabled,
+                modifier = Modifier.testTag("${tagPrefix}_delete_selected"),
+            ) {
+                Icon(
+                    Icons.Rounded.Delete,
+                    contentDescription = "Delete selected items",
+                    tint = MaterialTheme.colorScheme.error,
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
 internal fun RemoteFileEntryRow(
     entry: RemoteFileEntry,
     enabled: Boolean,
@@ -636,38 +806,86 @@ internal fun RemoteFileEntryRow(
     onDownload: () -> Unit,
     onRename: () -> Unit,
     onDelete: () -> Unit,
+    isSelected: Boolean = false,
+    isMultiSelectMode: Boolean = false,
+    onToggleSelect: () -> Unit = {},
 ) {
     var showMenu by remember { mutableStateOf(false) }
     val accent = fileTypeAccent(entry.type)
+    val haptics = LocalHapticFeedback.current
+    val cardBg by animateColorAsState(
+        targetValue = if (isSelected) {
+            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerLow
+        },
+        label = "remote_row_bg",
+    )
+    val badgeBg by animateColorAsState(
+        targetValue = if (isSelected) MaterialTheme.colorScheme.primary else accent.copy(alpha = 0.14f),
+        label = "remote_badge_bg",
+    )
+    val badgeScale by animateFloatAsState(
+        targetValue = if (isSelected) 1.06f else 1f,
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        label = "remote_badge_scale",
+    )
 
     Card(
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+        colors = CardDefaults.cardColors(containerColor = cardBg),
+        border = if (isSelected) BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary) else null,
         shape = RoundedCornerShape(16.dp),
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(enabled = enabled, onClick = onOpen),
+            .clip(RoundedCornerShape(16.dp))
+            .combinedClickable(
+                enabled = enabled,
+                onClick = {
+                    if (isMultiSelectMode) onToggleSelect() else onOpen()
+                },
+                onLongClick = {
+                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    onToggleSelect()
+                },
+            ),
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
+                .padding(start = 8.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(
                 modifier = Modifier
-                    .size(40.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(accent.copy(alpha = 0.14f)),
+                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                    .clip(RoundedCornerShape(13.dp))
+                    .clickable(
+                        enabled = enabled,
+                        onClickLabel = if (isSelected) "Deselect ${entry.name}" else "Select ${entry.name}",
+                    ) {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onToggleSelect()
+                    }
+                    .testTag("remote_icon_select_${entry.name}"),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(
-                    imageVector = fileTypeIcon(entry.type),
-                    contentDescription = entry.type.label,
-                    tint = accent,
-                    modifier = Modifier.size(22.dp),
-                )
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .scale(badgeScale)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(badgeBg),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = if (isSelected) Icons.Rounded.CheckCircle else fileTypeIcon(entry.type),
+                        contentDescription = if (isSelected) "Selected" else entry.type.label,
+                        tint = if (isSelected) MaterialTheme.colorScheme.onPrimary else accent,
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
             }
-            Spacer(Modifier.width(12.dp))
+            Spacer(Modifier.width(8.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = entry.name,

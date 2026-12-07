@@ -500,7 +500,15 @@ class NetworkViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun downloadFtpFile(entry: RemoteFileEntry) {
-        if (entry.isDirectory) return
+        downloadFtpFiles(listOf(entry))
+    }
+
+    fun downloadFtpFiles(entries: List<RemoteFileEntry>) {
+        val files = entries.filterNot { it.isDirectory }
+        if (files.isEmpty()) {
+            emitFeedback("Select at least one file to download")
+            return
+        }
         if (activeTransferJob?.isActive == true) {
             emitFeedback("Another network transfer is already in progress")
             return
@@ -509,53 +517,72 @@ class NetworkViewModel(application: Application) : AndroidViewModel(application)
             _uiState.update { it.copy(isFtpBusy = true, ftpError = null) }
             val session = NetworkConflictSession()
             val baseDir = resolveDownloadsDir()
-            val targetFile = File(baseDir, entry.name)
-            var wasReplaced = false
+            var downloadedCount = 0
+            var replacedCount = 0
+            var skippedCount = 0
+            var lastError: String? = null
             try {
-                if (targetFile.exists()) {
-                    val replace = session.shouldReplace(
-                        fileName = entry.name,
-                        sourcePath = entry.fullPath,
-                        destPath = targetFile.absolutePath,
-                        sourceSizeBytes = entry.sizeBytes,
-                        destSizeBytes = if (targetFile.isDirectory) 0L else targetFile.length(),
-                        sourceLastModified = entry.lastModified,
-                        destLastModified = targetFile.lastModified(),
-                        isDirectory = targetFile.isDirectory,
-                    )
-                    if (!replace) {
-                        _uiState.update { it.copy(isFtpBusy = false) }
-                        emitFeedback("Skipped \"${entry.name}\"")
-                        return@launch
-                    }
-                    wasReplaced = true
-                }
-                val tempFile = File(baseDir, ".folio_ftp_${UUID.randomUUID().toString().take(8)}_${entry.name}")
-                ftpManager.downloadFile(entry.fullPath, tempFile).onSuccess { downloaded ->
-                    withContext(Dispatchers.IO) {
-                        if (targetFile.exists()) {
-                            if (targetFile.isDirectory) targetFile.deleteRecursively() else targetFile.delete()
-                        }
-                        if (!downloaded.renameTo(targetFile)) {
-                            downloaded.copyTo(targetFile, overwrite = true)
-                            downloaded.delete()
-                        }
-                        if (entry.lastModified > 0L) runCatching { targetFile.setLastModified(entry.lastModified) }
-                    }
-                    _uiState.update {
-                        it.copy(
-                            isFtpBusy = false,
-                            localFilesChangedNonce = System.nanoTime(),
+                for (entry in files) {
+                    val targetFile = File(baseDir, entry.name)
+                    var wasReplaced = false
+                    if (targetFile.exists()) {
+                        val replace = session.shouldReplace(
+                            fileName = entry.name,
+                            sourcePath = entry.fullPath,
+                            destPath = targetFile.absolutePath,
+                            sourceSizeBytes = entry.sizeBytes,
+                            destSizeBytes = if (targetFile.isDirectory) 0L else targetFile.length(),
+                            sourceLastModified = entry.lastModified,
+                            destLastModified = targetFile.lastModified(),
+                            isDirectory = targetFile.isDirectory,
                         )
+                        if (!replace) {
+                            skippedCount++
+                            continue
+                        }
+                        wasReplaced = true
                     }
-                    val suffix = if (wasReplaced) " (replaced existing)" else ""
-                    emitFeedback("Downloaded \"${targetFile.name}\" to Folio Downloads$suffix")
-                }.onFailure { err ->
-                    withContext(Dispatchers.IO) { runCatching { tempFile.delete() } }
-                    val msg = err.message ?: "Download failed"
-                    _uiState.update { it.copy(isFtpBusy = false, ftpError = msg) }
-                    emitFeedback(msg)
+                    val tempFile = File(baseDir, ".folio_ftp_${UUID.randomUUID().toString().take(8)}_${entry.name}")
+                    ftpManager.downloadFile(entry.fullPath, tempFile).onSuccess { downloaded ->
+                        withContext(Dispatchers.IO) {
+                            if (targetFile.exists()) {
+                                if (targetFile.isDirectory) targetFile.deleteRecursively() else targetFile.delete()
+                            }
+                            if (!downloaded.renameTo(targetFile)) {
+                                downloaded.copyTo(targetFile, overwrite = true)
+                                downloaded.delete()
+                            }
+                            if (entry.lastModified > 0L) runCatching { targetFile.setLastModified(entry.lastModified) }
+                        }
+                        downloadedCount++
+                        if (wasReplaced) replacedCount++
+                    }.onFailure { err ->
+                        withContext(Dispatchers.IO) { runCatching { tempFile.delete() } }
+                        lastError = err.message ?: "Download failed"
+                    }
                 }
+                _uiState.update {
+                    it.copy(
+                        isFtpBusy = false,
+                        ftpError = if (downloadedCount == 0 && skippedCount == 0) lastError else null,
+                        localFilesChangedNonce = if (downloadedCount > 0) System.nanoTime() else it.localFilesChangedNonce,
+                    )
+                }
+                val msg = when {
+                    downloadedCount == 1 && files.size == 1 && skippedCount == 0 -> {
+                        val suffix = if (replacedCount > 0) " (replaced existing)" else ""
+                        "Downloaded \"${files.first().name}\" to Folio Downloads$suffix"
+                    }
+                    downloadedCount > 0 -> buildString {
+                        append("Downloaded $downloadedCount file${if (downloadedCount == 1) "" else "s"} to Folio Downloads")
+                        if (replacedCount > 0) append(" ($replacedCount replaced)")
+                        if (skippedCount > 0) append(", $skippedCount skipped")
+                    }
+                    skippedCount > 0 -> "Skipped $skippedCount conflicting file(s)"
+                    lastError != null -> lastError
+                    else -> null
+                }
+                if (msg != null) emitFeedback(msg)
             } catch (_: CancellationException) {
                 _uiState.update { it.copy(isFtpBusy = false, activeConflict = null) }
             }
@@ -667,13 +694,30 @@ class NetworkViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun deleteFtpEntry(entry: RemoteFileEntry) {
+        deleteFtpEntries(listOf(entry))
+    }
+
+    fun deleteFtpEntries(entries: List<RemoteFileEntry>) {
+        if (entries.isEmpty()) return
         viewModelScope.launch {
             _uiState.update { it.copy(isFtpBusy = true, ftpError = null) }
-            ftpManager.deleteEntry(entry).onSuccess {
-                emitFeedback("Deleted \"${entry.name}\"")
+            var deleted = 0
+            var lastError: String? = null
+            entries.forEach { entry ->
+                ftpManager.deleteEntry(entry).onSuccess { deleted++ }.onFailure { err ->
+                    lastError = err.message ?: "Delete failed"
+                }
+            }
+            if (deleted > 0) {
+                val msg = if (deleted == 1 && entries.size == 1) {
+                    "Deleted \"${entries.first().name}\""
+                } else {
+                    "Deleted $deleted item(s)"
+                }
+                emitFeedback(msg)
                 refreshFtp()
-            }.onFailure { err ->
-                val msg = err.message ?: "Delete failed"
+            } else {
+                val msg = lastError ?: "Delete failed"
                 _uiState.update { it.copy(isFtpBusy = false, ftpError = msg) }
                 emitFeedback(msg)
             }
@@ -848,7 +892,15 @@ class NetworkViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun downloadSmbFile(entry: RemoteFileEntry) {
-        if (entry.isDirectory) return
+        downloadSmbFiles(listOf(entry))
+    }
+
+    fun downloadSmbFiles(entries: List<RemoteFileEntry>) {
+        val files = entries.filterNot { it.isDirectory }
+        if (files.isEmpty()) {
+            emitFeedback("Select at least one file to download")
+            return
+        }
         if (activeTransferJob?.isActive == true) {
             emitFeedback("Another network transfer is already in progress")
             return
@@ -857,53 +909,72 @@ class NetworkViewModel(application: Application) : AndroidViewModel(application)
             _uiState.update { it.copy(isSmbBusy = true, smbError = null) }
             val session = NetworkConflictSession()
             val baseDir = resolveDownloadsDir()
-            val targetFile = File(baseDir, entry.name)
-            var wasReplaced = false
+            var downloadedCount = 0
+            var replacedCount = 0
+            var skippedCount = 0
+            var lastError: String? = null
             try {
-                if (targetFile.exists()) {
-                    val replace = session.shouldReplace(
-                        fileName = entry.name,
-                        sourcePath = entry.fullPath,
-                        destPath = targetFile.absolutePath,
-                        sourceSizeBytes = entry.sizeBytes,
-                        destSizeBytes = if (targetFile.isDirectory) 0L else targetFile.length(),
-                        sourceLastModified = entry.lastModified,
-                        destLastModified = targetFile.lastModified(),
-                        isDirectory = targetFile.isDirectory,
-                    )
-                    if (!replace) {
-                        _uiState.update { it.copy(isSmbBusy = false) }
-                        emitFeedback("Skipped \"${entry.name}\"")
-                        return@launch
-                    }
-                    wasReplaced = true
-                }
-                val tempFile = File(baseDir, ".folio_smb_${UUID.randomUUID().toString().take(8)}_${entry.name}")
-                smbManager.downloadFile(entry.fullPath, tempFile).onSuccess { downloaded ->
-                    withContext(Dispatchers.IO) {
-                        if (targetFile.exists()) {
-                            if (targetFile.isDirectory) targetFile.deleteRecursively() else targetFile.delete()
-                        }
-                        if (!downloaded.renameTo(targetFile)) {
-                            downloaded.copyTo(targetFile, overwrite = true)
-                            downloaded.delete()
-                        }
-                        if (entry.lastModified > 0L) runCatching { targetFile.setLastModified(entry.lastModified) }
-                    }
-                    _uiState.update {
-                        it.copy(
-                            isSmbBusy = false,
-                            localFilesChangedNonce = System.nanoTime(),
+                for (entry in files) {
+                    val targetFile = File(baseDir, entry.name)
+                    var wasReplaced = false
+                    if (targetFile.exists()) {
+                        val replace = session.shouldReplace(
+                            fileName = entry.name,
+                            sourcePath = entry.fullPath,
+                            destPath = targetFile.absolutePath,
+                            sourceSizeBytes = entry.sizeBytes,
+                            destSizeBytes = if (targetFile.isDirectory) 0L else targetFile.length(),
+                            sourceLastModified = entry.lastModified,
+                            destLastModified = targetFile.lastModified(),
+                            isDirectory = targetFile.isDirectory,
                         )
+                        if (!replace) {
+                            skippedCount++
+                            continue
+                        }
+                        wasReplaced = true
                     }
-                    val suffix = if (wasReplaced) " (replaced existing)" else ""
-                    emitFeedback("Downloaded \"${targetFile.name}\" to Folio Downloads$suffix")
-                }.onFailure { err ->
-                    withContext(Dispatchers.IO) { runCatching { tempFile.delete() } }
-                    val msg = err.message ?: "SMB download failed"
-                    _uiState.update { it.copy(isSmbBusy = false, smbError = msg) }
-                    emitFeedback(msg)
+                    val tempFile = File(baseDir, ".folio_smb_${UUID.randomUUID().toString().take(8)}_${entry.name}")
+                    smbManager.downloadFile(entry.fullPath, tempFile).onSuccess { downloaded ->
+                        withContext(Dispatchers.IO) {
+                            if (targetFile.exists()) {
+                                if (targetFile.isDirectory) targetFile.deleteRecursively() else targetFile.delete()
+                            }
+                            if (!downloaded.renameTo(targetFile)) {
+                                downloaded.copyTo(targetFile, overwrite = true)
+                                downloaded.delete()
+                            }
+                            if (entry.lastModified > 0L) runCatching { targetFile.setLastModified(entry.lastModified) }
+                        }
+                        downloadedCount++
+                        if (wasReplaced) replacedCount++
+                    }.onFailure { err ->
+                        withContext(Dispatchers.IO) { runCatching { tempFile.delete() } }
+                        lastError = err.message ?: "SMB download failed"
+                    }
                 }
+                _uiState.update {
+                    it.copy(
+                        isSmbBusy = false,
+                        smbError = if (downloadedCount == 0 && skippedCount == 0) lastError else null,
+                        localFilesChangedNonce = if (downloadedCount > 0) System.nanoTime() else it.localFilesChangedNonce,
+                    )
+                }
+                val msg = when {
+                    downloadedCount == 1 && files.size == 1 && skippedCount == 0 -> {
+                        val suffix = if (replacedCount > 0) " (replaced existing)" else ""
+                        "Downloaded \"${files.first().name}\" to Folio Downloads$suffix"
+                    }
+                    downloadedCount > 0 -> buildString {
+                        append("Downloaded $downloadedCount file${if (downloadedCount == 1) "" else "s"} to Folio Downloads")
+                        if (replacedCount > 0) append(" ($replacedCount replaced)")
+                        if (skippedCount > 0) append(", $skippedCount skipped")
+                    }
+                    skippedCount > 0 -> "Skipped $skippedCount conflicting file(s)"
+                    lastError != null -> lastError
+                    else -> null
+                }
+                if (msg != null) emitFeedback(msg)
             } catch (_: CancellationException) {
                 _uiState.update { it.copy(isSmbBusy = false, activeConflict = null) }
             }
@@ -1015,13 +1086,30 @@ class NetworkViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun deleteSmbEntry(entry: RemoteFileEntry) {
+        deleteSmbEntries(listOf(entry))
+    }
+
+    fun deleteSmbEntries(entries: List<RemoteFileEntry>) {
+        if (entries.isEmpty()) return
         viewModelScope.launch {
             _uiState.update { it.copy(isSmbBusy = true, smbError = null) }
-            smbManager.deleteEntry(entry).onSuccess {
-                emitFeedback("Deleted \"${entry.name}\"")
+            var deleted = 0
+            var lastError: String? = null
+            entries.forEach { entry ->
+                smbManager.deleteEntry(entry).onSuccess { deleted++ }.onFailure { err ->
+                    lastError = err.message ?: "SMB delete failed"
+                }
+            }
+            if (deleted > 0) {
+                val msg = if (deleted == 1 && entries.size == 1) {
+                    "Deleted \"${entries.first().name}\""
+                } else {
+                    "Deleted $deleted item(s)"
+                }
+                emitFeedback(msg)
                 refreshSmb()
-            }.onFailure { err ->
-                val msg = err.message ?: "SMB delete failed"
+            } else {
+                val msg = lastError ?: "SMB delete failed"
                 _uiState.update { it.copy(isSmbBusy = false, smbError = msg) }
                 emitFeedback(msg)
             }

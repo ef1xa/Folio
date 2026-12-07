@@ -249,11 +249,11 @@ fun DraggableFileListRow(
             FileListDensity.SPACIOUS -> 11.dp
         }
         val badgeSize = filesTabConfig.iconSize.sizeDp.dp
-        val showCheckbox = selectionEnabled && (filesTabConfig.showSelectionCheckboxes || isMultiSelectMode)
+        val showCheckbox = selectionEnabled && filesTabConfig.showSelectionCheckboxes
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = if (showCheckbox) 4.dp else 12.dp, end = 2.dp, top = verticalPad, bottom = verticalPad),
+                .padding(start = if (showCheckbox) 4.dp else 8.dp, end = 2.dp, top = verticalPad, bottom = verticalPad),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (showCheckbox) {
@@ -269,9 +269,12 @@ fun DraggableFileListRow(
                 size = badgeSize,
                 cornerRadius = 11.dp,
                 showThumbnail = filesTabConfig.showImageThumbnails,
+                isSelected = isSelected,
+                onIconClick = if (selectionEnabled) onToggleSelect else null,
+                iconClickTag = "file_icon_select_${item.name}",
             )
 
-            Spacer(modifier = Modifier.width(10.dp))
+            Spacer(modifier = Modifier.width(8.dp))
 
             Column(
                 modifier = Modifier.weight(1f),
@@ -373,6 +376,7 @@ fun DraggableFileGridCard(
     filesTabConfig: FilesTabConfig = FilesTabConfig(),
 ) {
     val controller = LocalDragDropController.current
+    val haptics = LocalHapticFeedback.current
     val currentBatchProvider by rememberUpdatedState(dragBatchProvider)
     val currentDropCallback by rememberUpdatedState(onDropComplete)
     var cardCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
@@ -469,6 +473,11 @@ fun DraggableFileGridCard(
             .testTag("file_card_${item.name}"),
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
+            val showingImageThumbnail = filesTabConfig.showImageThumbnails && item.type == FileType.IMAGE && item.file.exists()
+            val gridIconBg by animateColorAsState(
+                targetValue = if (isSelected) MaterialTheme.colorScheme.primary else fileTypeAccent(item.type).copy(alpha = 0.16f),
+                label = "grid_icon_bg",
+            )
             // Visual header preview area
             Box(
                 modifier = Modifier
@@ -477,7 +486,7 @@ fun DraggableFileGridCard(
                     .background(fileTypeAccent(item.type).copy(alpha = 0.11f)),
                 contentAlignment = Alignment.Center,
             ) {
-                if (filesTabConfig.showImageThumbnails && item.type == FileType.IMAGE && item.file.exists()) {
+                if (showingImageThumbnail) {
                     AsyncImage(
                         model = item.file,
                         contentDescription = item.name,
@@ -485,34 +494,67 @@ fun DraggableFileGridCard(
                         modifier = Modifier.fillMaxSize(),
                     )
                 } else {
-                    Icon(
-                        imageVector = fileTypeIcon(item.type),
-                        contentDescription = item.type.label,
-                        tint = fileTypeAccent(item.type),
-                        modifier = Modifier.size(44.dp),
-                    )
-                }
-
-                // Top-left drag handle pill (hidden when Drag & Drop is disabled)
-                // Top-right selection checkbox pill (always visible or multi-select only per customization)
-                if (filesTabConfig.showSelectionCheckboxes || isMultiSelectMode) {
                     Box(
                         modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(6.dp)
-                            .size(34.dp)
-                            .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.9f))
-                            .clickable(onClick = onToggleSelect)
-                            .testTag("grid_select_${item.name}"),
+                            .size(56.dp)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(gridIconBg)
+                            .clickable(
+                                onClickLabel = if (isSelected) "Deselect ${item.name}" else "Select ${item.name}",
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onToggleSelect()
+                                },
+                            )
+                            .testTag("grid_icon_select_${item.name}"),
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
-                            imageVector = if (isSelected) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
-                            contentDescription = if (isSelected) "Deselect ${item.name}" else "Select ${item.name}",
-                            tint = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(21.dp),
+                            imageVector = if (isSelected) Icons.Rounded.CheckCircle else fileTypeIcon(item.type),
+                            contentDescription = if (isSelected) "Selected ${item.name}" else item.type.label,
+                            tint = if (isSelected) MaterialTheme.colorScheme.onPrimary else fileTypeAccent(item.type),
+                            modifier = Modifier.size(34.dp),
                         )
+                    }
+                }
+
+                // Top-right selection badge (always tappable on image thumbnails or when checkboxes/multiselect active)
+                if (showingImageThumbnail || filesTabConfig.showSelectionCheckboxes || isMultiSelectMode) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .clickable(
+                                onClickLabel = if (isSelected) "Deselect ${item.name}" else "Select ${item.name}",
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onToggleSelect()
+                                },
+                            )
+                            .testTag("grid_select_${item.name}"),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(30.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (isSelected) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.surface.copy(alpha = 0.88f)
+                                    }
+                                ),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = if (isSelected) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
+                                contentDescription = if (isSelected) "Deselect ${item.name}" else "Select ${item.name}",
+                                tint = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
                     }
                 }
 
