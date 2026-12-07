@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.Intent
 import android.net.Uri
 import android.os.Environment
+import android.os.SystemClock
 import android.provider.OpenableColumns
 import android.webkit.MimeTypeMap
 import androidx.activity.result.IntentSenderRequest
@@ -15,6 +16,7 @@ import com.example.data.AppLogger
 import com.example.model.ClipboardMode
 import com.example.model.FileItem
 import com.example.model.FileType
+import com.example.model.TransferProgressState
 import com.example.model.formatFileSize
 import com.example.network.DriveAccountInfo
 import com.example.network.DriveAuthOutcome
@@ -38,8 +40,8 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.BufferedOutputStream
+import java.io.ByteArrayInputStream
 import java.io.File
-import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.util.Locale
 
@@ -79,6 +81,7 @@ data class GoogleDriveUiState(
     val sortOption: DriveSortOption = DriveSortOption.NAME_ASC,
     val isLoadingList: Boolean = false,
     val transferProgress: Float? = null,
+    val activeTransfer: TransferProgressState? = null,
     val pendingConsentRequest: IntentSenderRequest? = null,
     val previewReadyItem: Pair<Long, FileItem>? = null,
     // Shared busy/transfer/status fields
@@ -122,6 +125,7 @@ class GoogleDriveViewModel(application: Application) : AndroidViewModel(applicat
     private var nextRecordId = 1L
     private var listJob: Job? = null
     private var searchDebounceJob: Job? = null
+    private var activeTransferJob: Job? = null
 
     private val _uiState = MutableStateFlow(
         GoogleDriveUiState(
@@ -277,6 +281,8 @@ class GoogleDriveViewModel(application: Application) : AndroidViewModel(applicat
     fun disconnectDriveDisk() {
         listJob?.cancel()
         searchDebounceJob?.cancel()
+        activeTransferJob?.cancel()
+        activeTransferJob = null
         val tokenToRevoke = authManager.currentAccessToken()
         authManager.clearSession()
         _uiState.update {
@@ -284,6 +290,10 @@ class GoogleDriveViewModel(application: Application) : AndroidViewModel(applicat
                 isConnected = false,
                 isConnecting = false,
                 isLoadingList = false,
+                isBusy = false,
+                busyLabel = null,
+                transferProgress = null,
+                activeTransfer = null,
                 account = DriveAccountInfo(),
                 quota = DriveStorageQuota(),
                 activeSection = DriveSection.MY_DRIVE,
@@ -555,14 +565,26 @@ class GoogleDriveViewModel(application: Application) : AndroidViewModel(applicat
     // 3. ONLINE DISK FILE OPERATIONS (CREATE, UPLOAD, DOWNLOAD, PREVIEW, EDIT)
     // -------------------------------------------------------------------------
 
+    fun cancelActiveTransfer() {
+        val job = activeTransferJob ?: return
+        activeTransferJob = null
+        job.cancel()
+        _uiState.update {
+            it.copy(
+                isBusy = false,
+                busyLabel = null,
+                transferProgress = null,
+                activeTransfer = null,
+            )
+        }
+        appLogger.log(AppLogCategory.DRIVE, "Cancelled Google Drive transfer")
+        notify("Google Drive transfer cancelled")
+    }
+
     fun createFolder(folderName: String) {
         val trimmed = folderName.trim()
         if (trimmed.isEmpty() || _uiState.value.isBusy) return
-        val parentId = if (_uiState.value.activeSection == DriveSection.MY_DRIVE || _uiState.value.breadcrumbs.size > 1) {
-            _uiState.value.currentFolderId
-        } else {
-            "root"
-        }
+        val parentId = resolveUploadParentId()
 
         viewModelScope.launch {
             _uiState.update { it.copy(isBusy = true, busyLabel = "Creating folder \"$trimmed\"…", transferProgress = null, error = null) }
@@ -581,76 +603,165 @@ class GoogleDriveViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
+    fun createTextFile(fileName: String, content: String) {
+        val trimmed = fileName.trim()
+        if (trimmed.isEmpty() || _uiState.value.isBusy) return
+        val parentId = resolveUploadParentId()
+        val payload = content.toByteArray(Charsets.UTF_8)
+        val mime = guessMimeType(trimmed).let {
+            if (it == "application/octet-stream") "text/plain" else it
+        }
+
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBusy = true, busyLabel = "Creating \"$trimmed\"…", transferProgress = null, error = null) }
+            runWithToken(
+                onError = { msg ->
+                    _uiState.update { it.copy(isBusy = false, busyLabel = null, error = msg) }
+                    notify(msg)
+                },
+            ) { token ->
+                ByteArrayInputStream(payload).use { stream ->
+                    diskClient.uploadFile(
+                        accessToken = token,
+                        parentId = parentId,
+                        fileName = trimmed,
+                        mimeType = mime,
+                        sizeBytes = payload.size.toLong(),
+                        inputStream = stream,
+                    )
+                }
+                appLogger.log(AppLogCategory.DRIVE, "Created Google Drive file \"$trimmed\"")
+                _uiState.update { it.copy(isBusy = false, busyLabel = null) }
+                notify("Created \"$trimmed\" on Google Drive")
+                refreshCurrentFolder(refreshQuota = true)
+            }
+        }
+    }
+
     fun uploadPickedUrisToDisk(uris: List<Uri>) {
         if (uris.isEmpty() || _uiState.value.isBusy) return
         val targetFolderId = resolveUploadParentId()
         val targetFolderLabel = _uiState.value.currentFolderName
 
-        viewModelScope.launch {
-            _uiState.update {
-                it.copy(
-                    isBusy = true,
-                    busyLabel = "Uploading ${uris.size} file${if (uris.size == 1) "" else "s"} to $targetFolderLabel…",
-                    transferProgress = 0f,
-                    error = null,
-                )
-            }
-            runWithToken(
-                onError = { msg ->
-                    _uiState.update { it.copy(isBusy = false, busyLabel = null, transferProgress = null, error = msg) }
-                    notify(msg)
-                },
-            ) { token ->
-                val uploadedNames = mutableListOf<String>()
-                uris.forEachIndexed { idx, uri ->
-                    val name = queryDisplayName(uri) ?: "upload_${System.currentTimeMillis()}"
-                    val size = queryFileSize(uri)
-                    val mime = appContext.contentResolver.getType(uri) ?: guessMimeType(name)
+        activeTransferJob = viewModelScope.launch {
+            try {
+                _uiState.update {
+                    it.copy(
+                        isBusy = true,
+                        busyLabel = "Preparing ${uris.size} file${if (uris.size == 1) "" else "s"} for Google Drive…",
+                        transferProgress = 0f,
+                        activeTransfer = TransferProgressState(
+                            operationLabel = "Uploading",
+                            destinationName = targetFolderLabel,
+                            currentFileName = "Preparing upload…",
+                            completedFiles = 0,
+                            totalFiles = uris.size,
+                            bytesTransferred = 0L,
+                            totalBytes = 0L,
+                            speedBytesPerSec = 0L,
+                            isPreparing = true,
+                        ),
+                        error = null,
+                    )
+                }
+                runWithToken(
+                    onError = { msg ->
+                        _uiState.update {
+                            it.copy(
+                                isBusy = false,
+                                busyLabel = null,
+                                transferProgress = null,
+                                activeTransfer = null,
+                                error = msg,
+                            )
+                        }
+                        notify(msg)
+                    },
+                ) { token ->
+                    data class PickedMeta(val uri: Uri, val name: String, val size: Long, val mime: String)
+                    val planned = withContext(Dispatchers.IO) {
+                        uris.map { uri ->
+                            val name = queryDisplayName(uri) ?: "upload_${System.currentTimeMillis()}"
+                            val size = queryFileSize(uri)
+                            val mime = appContext.contentResolver.getType(uri) ?: guessMimeType(name)
+                            PickedMeta(uri, name, size, mime)
+                        }
+                    }
+                    val totalBytes = planned.sumOf { it.size.coerceAtLeast(0L) }
+                    val meter = DriveTransferMeter(
+                        operationLabel = "Uploading",
+                        destinationName = targetFolderLabel,
+                        totalFiles = planned.size,
+                        totalBytes = totalBytes,
+                    )
+                    var committedBytes = 0L
+                    val uploadedNames = mutableListOf<String>()
+
+                    planned.forEach { item ->
+                        meter.onFileStarted(item.name, committedBytes)
+                        var lastFileBytes = 0L
+                        val input = appContext.contentResolver.openInputStream(item.uri)
+                            ?: error("Could not read \"${item.name}\"")
+                        input.use { stream ->
+                            diskClient.uploadFile(
+                                accessToken = token,
+                                parentId = targetFolderId,
+                                fileName = item.name,
+                                mimeType = item.mime,
+                                sizeBytes = item.size,
+                                inputStream = stream,
+                                onBytesProgress = { fileBytes ->
+                                    lastFileBytes = fileBytes
+                                    meter.onBytes(item.name, committedBytes + fileBytes)
+                                },
+                            )
+                        }
+                        committedBytes += if (item.size > 0L) item.size else lastFileBytes
+                        meter.onFileCompleted(item.name, committedBytes)
+                        uploadedNames.add(item.name)
+                    }
+
+                    val summary = if (uploadedNames.size == 1) {
+                        "Uploaded \"${uploadedNames.first()}\" to $targetFolderLabel"
+                    } else {
+                        "Uploaded ${uploadedNames.size} files to $targetFolderLabel"
+                    }
+                    recordTransfer(
+                        title = if (uploadedNames.size == 1) "Uploaded \"${uploadedNames.first()}\"" else "Uploaded ${uploadedNames.size} files",
+                        subtitle = "Saved to Drive · $targetFolderLabel",
+                        direction = DriveTransferDirection.SENT,
+                    )
+                    appLogger.log(AppLogCategory.DRIVE, summary)
                     _uiState.update {
                         it.copy(
-                            busyLabel = "Uploading (${idx + 1}/${uris.size}) \"$name\"…",
-                            transferProgress = 0f,
+                            isBusy = false,
+                            busyLabel = null,
+                            transferProgress = null,
+                            activeTransfer = null,
                         )
                     }
-                    val input = appContext.contentResolver.openInputStream(uri)
-                        ?: error("Could not read \"$name\"")
-                    input.use { stream ->
-                        diskClient.uploadFile(
-                            accessToken = token,
-                            parentId = targetFolderId,
-                            fileName = name,
-                            mimeType = mime,
-                            sizeBytes = size,
-                            inputStream = stream,
-                            onProgress = { frac ->
-                                _uiState.update { st -> st.copy(transferProgress = frac) }
-                            },
-                        )
-                    }
-                    uploadedNames.add(name)
+                    notify(summary)
+                    refreshCurrentFolder(refreshQuota = true)
                 }
-
-                val summary = if (uploadedNames.size == 1) {
-                    "Uploaded \"${uploadedNames.first()}\" to $targetFolderLabel"
-                } else {
-                    "Uploaded ${uploadedNames.size} files to $targetFolderLabel"
+            } catch (_: CancellationException) {
+                _uiState.update {
+                    it.copy(
+                        isBusy = false,
+                        busyLabel = null,
+                        transferProgress = null,
+                        activeTransfer = null,
+                    )
                 }
-                recordTransfer(
-                    title = if (uploadedNames.size == 1) "Uploaded \"${uploadedNames.first()}\"" else "Uploaded ${uploadedNames.size} files",
-                    subtitle = "Saved to Drive · $targetFolderLabel",
-                    direction = DriveTransferDirection.SENT,
-                )
-                appLogger.log(AppLogCategory.DRIVE, summary)
-                _uiState.update { it.copy(isBusy = false, busyLabel = null, transferProgress = null) }
-                notify(summary)
-                refreshCurrentFolder(refreshQuota = true)
+            } finally {
+                activeTransferJob = null
             }
         }
     }
 
     /**
      * Uploads (or moves, when [deleteLocalAfterUpload] is true) local files or entire local folder
-     * trees straight into the mounted Google Drive online disk (recreating subfolders automatically).
+     * trees straight into the mounted Google Drive online disk using chunked resumable uploads
+     * with live byte/speed progress reporting and automatic retry on transient network drops.
      * Local source files are only deleted after their cloud upload completes with zero errors.
      */
     fun uploadLocalFileItemsToDisk(
@@ -666,100 +777,146 @@ class GoogleDriveViewModel(application: Application) : AndroidViewModel(applicat
         }
         val targetFolderId = resolveUploadParentId()
         val targetFolderLabel = _uiState.value.currentFolderName
+        val opLabel = if (deleteLocalAfterUpload) "Moving" else "Uploading"
 
-        viewModelScope.launch {
-            _uiState.update {
-                it.copy(
-                    isBusy = true,
-                    busyLabel = if (deleteLocalAfterUpload) {
-                        "Moving to Google Drive ($targetFolderLabel)…"
-                    } else {
-                        "Preparing upload to Google Drive…"
-                    },
-                    transferProgress = 0f,
-                    error = null,
-                )
-            }
-            runWithToken(
-                onError = { msg ->
-                    _uiState.update { it.copy(isBusy = false, busyLabel = null, transferProgress = null, error = msg) }
-                    notify(msg)
-                },
-            ) { token ->
-                var uploadedFileCount = 0
-                var createdFolderCount = 0
-                var localRemoved = false
-
-                suspend fun uploadRecursively(file: File, parentDriveId: String) {
-                    if (file.isDirectory) {
-                        _uiState.update { it.copy(busyLabel = "Creating folder \"${file.name}\"…", transferProgress = null) }
-                        val created = diskClient.createFolder(token, parentDriveId, file.name)
-                        createdFolderCount++
-                        file.listFiles().orEmpty().sortedBy { it.name.lowercase(Locale.US) }.forEach { child ->
-                            uploadRecursively(child, created.id)
-                        }
-                    } else if (file.isFile) {
+        activeTransferJob = viewModelScope.launch {
+            try {
+                _uiState.update {
+                    it.copy(
+                        isBusy = true,
+                        busyLabel = "Preparing $opLabel to $targetFolderLabel…",
+                        transferProgress = 0f,
+                        activeTransfer = TransferProgressState(
+                            operationLabel = opLabel,
+                            destinationName = targetFolderLabel,
+                            currentFileName = localFiles.first().name,
+                            completedFiles = 0,
+                            totalFiles = localFiles.size,
+                            bytesTransferred = 0L,
+                            totalBytes = 0L,
+                            speedBytesPerSec = 0L,
+                            isPreparing = true,
+                        ),
+                        error = null,
+                    )
+                }
+                runWithToken(
+                    onError = { msg ->
                         _uiState.update {
                             it.copy(
-                                busyLabel = "${if (deleteLocalAfterUpload) "Moving" else "Uploading"} \"${file.name}\"…",
-                                transferProgress = 0f,
+                                isBusy = false,
+                                busyLabel = null,
+                                transferProgress = null,
+                                activeTransfer = null,
+                                error = msg,
                             )
                         }
-                        FileInputStream(file).use { stream ->
-                            diskClient.uploadFile(
+                        notify(msg)
+                    },
+                ) { token ->
+                    val (plannedFileCount, plannedTotalBytes) = withContext(Dispatchers.IO) {
+                        var filesCount = 0
+                        var bytesSum = 0L
+                        fun scan(f: File) {
+                            if (f.isDirectory) {
+                                f.listFiles().orEmpty().forEach { scan(it) }
+                            } else if (f.isFile) {
+                                filesCount++
+                                bytesSum += f.length().coerceAtLeast(0L)
+                            }
+                        }
+                        localFiles.forEach { scan(it) }
+                        filesCount to bytesSum
+                    }
+
+                    val meter = DriveTransferMeter(
+                        operationLabel = opLabel,
+                        destinationName = targetFolderLabel,
+                        totalFiles = plannedFileCount.coerceAtLeast(1),
+                        totalBytes = plannedTotalBytes,
+                    )
+                    var committedBytes = 0L
+                    var uploadedFileCount = 0
+                    var createdFolderCount = 0
+                    var localRemoved = false
+
+                    suspend fun uploadRecursively(file: File, parentDriveId: String) {
+                        if (file.isDirectory) {
+                            meter.onStatusOnly("Creating folder \"${file.name}\"…", committedBytes)
+                            val created = diskClient.createFolder(token, parentDriveId, file.name)
+                            createdFolderCount++
+                            file.listFiles().orEmpty().sortedBy { it.name.lowercase(Locale.US) }.forEach { child ->
+                                uploadRecursively(child, created.id)
+                            }
+                        } else if (file.isFile) {
+                            val fileLen = file.length().coerceAtLeast(0L)
+                            meter.onFileStarted(file.name, committedBytes)
+                            diskClient.uploadLocalFile(
                                 accessToken = token,
                                 parentId = parentDriveId,
-                                fileName = file.name,
+                                file = file,
                                 mimeType = guessMimeType(file.name),
-                                sizeBytes = file.length(),
-                                inputStream = stream,
-                                onProgress = { frac ->
-                                    _uiState.update { st -> st.copy(transferProgress = frac) }
+                                onBytesProgress = { fileBytes ->
+                                    meter.onBytes(file.name, committedBytes + fileBytes)
                                 },
                             )
+                            committedBytes += fileLen
+                            uploadedFileCount++
+                            meter.onFileCompleted(file.name, committedBytes)
                         }
-                        uploadedFileCount++
                     }
-                }
 
-                localFiles.forEach { file ->
-                    uploadRecursively(file, targetFolderId)
-                    if (deleteLocalAfterUpload) {
-                        withContext(Dispatchers.IO) {
-                            if (file.deleteRecursively()) {
-                                localRemoved = true
+                    localFiles.forEach { file ->
+                        uploadRecursively(file, targetFolderId)
+                        if (deleteLocalAfterUpload) {
+                            withContext(Dispatchers.IO) {
+                                if (file.deleteRecursively()) {
+                                    localRemoved = true
+                                }
                             }
                         }
                     }
-                }
 
-                val verb = if (deleteLocalAfterUpload) "Moved" else "Uploaded"
-                val summary = when {
-                    createdFolderCount > 0 -> "$verb $uploadedFileCount file(s) & $createdFolderCount folder(s) to $targetFolderLabel"
-                    uploadedFileCount == 1 -> "$verb \"${localFiles.first().name}\" to $targetFolderLabel"
-                    else -> "$verb $uploadedFileCount files to $targetFolderLabel"
+                    val verb = if (deleteLocalAfterUpload) "Moved" else "Uploaded"
+                    val summary = when {
+                        createdFolderCount > 0 -> "$verb $uploadedFileCount file(s) & $createdFolderCount folder(s) to $targetFolderLabel"
+                        uploadedFileCount == 1 -> "$verb \"${localFiles.first().name}\" to $targetFolderLabel"
+                        else -> "$verb $uploadedFileCount files to $targetFolderLabel"
+                    }
+                    recordTransfer(
+                        title = summary,
+                        subtitle = if (deleteLocalAfterUpload) {
+                            "Moved from local storage to Google Drive"
+                        } else {
+                            "Direct upload to mounted Google Drive disk"
+                        },
+                        direction = DriveTransferDirection.SENT,
+                    )
+                    appLogger.log(AppLogCategory.DRIVE, summary)
+                    _uiState.update {
+                        it.copy(
+                            isBusy = false,
+                            busyLabel = null,
+                            transferProgress = null,
+                            activeTransfer = null,
+                            localFilesChangedNonce = if (localRemoved) it.localFilesChangedNonce + 1L else it.localFilesChangedNonce,
+                        )
+                    }
+                    notify(summary)
+                    onFinished?.invoke()
+                    refreshCurrentFolder(refreshQuota = true)
                 }
-                recordTransfer(
-                    title = summary,
-                    subtitle = if (deleteLocalAfterUpload) {
-                        "Moved from local storage to Google Drive"
-                    } else {
-                        "Direct upload to mounted Google Drive disk"
-                    },
-                    direction = DriveTransferDirection.SENT,
-                )
-                appLogger.log(AppLogCategory.DRIVE, summary)
+            } catch (_: CancellationException) {
                 _uiState.update {
                     it.copy(
                         isBusy = false,
                         busyLabel = null,
                         transferProgress = null,
-                        localFilesChangedNonce = if (localRemoved) it.localFilesChangedNonce + 1L else it.localFilesChangedNonce,
+                        activeTransfer = null,
                     )
                 }
-                notify(summary)
-                onFinished?.invoke()
-                refreshCurrentFolder(refreshQuota = true)
+            } finally {
+                activeTransferJob = null
             }
         }
     }
@@ -777,10 +934,16 @@ class GoogleDriveViewModel(application: Application) : AndroidViewModel(applicat
         )
     }
 
+    private sealed interface PlannedDownloadNode {
+        data class FileNode(val entry: DriveDiskEntry) : PlannedDownloadNode
+        data class FolderNode(val entry: DriveDiskEntry, val children: List<PlannedDownloadNode>) : PlannedDownloadNode
+    }
+
     /**
      * Downloads (or moves, when [moveFromDrive] is true) one or more Google Drive files or entire
-     * folder trees into [destinationDirPath]. When [moveFromDrive] is enabled, each Drive source
-     * item is moved to Drive Trash only after its local copy finishes cleanly.
+     * folder trees into [destinationDirPath] with Range-resumable streaming and live size/speed
+     * progress tracking. When [moveFromDrive] is enabled, each Drive source item is moved to Drive
+     * Trash only after its local copy finishes cleanly.
      */
     fun downloadEntriesToLocal(
         entries: List<DriveDiskEntry>,
@@ -790,100 +953,155 @@ class GoogleDriveViewModel(application: Application) : AndroidViewModel(applicat
     ) {
         val valid = entries.filterNot { it.trashed }
         if (valid.isEmpty() || _uiState.value.isBusy) return
-        viewModelScope.launch {
-            _uiState.update {
-                it.copy(
-                    isBusy = true,
-                    busyLabel = if (moveFromDrive) {
-                        "Moving ${valid.size} item(s) from Google Drive…"
-                    } else {
-                        "Downloading ${valid.size} item(s) from Google Drive…"
-                    },
-                    transferProgress = 0f,
-                    error = null,
-                )
-            }
-            runWithToken(
-                onError = { msg ->
-                    _uiState.update { it.copy(isBusy = false, busyLabel = null, transferProgress = null, error = msg) }
-                    notify(msg)
-                },
-            ) { token ->
-                val destDir = resolveWritableDestinationDir(destinationDirPath)
-                var downloadedFileCount = 0
-                var createdFolderCount = 0
-                var lastSavedName = valid.first().name
+        val opLabel = if (moveFromDrive) "Moving" else "Downloading"
 
-                suspend fun downloadRecursively(entry: DriveDiskEntry, targetLocalDir: File) {
-                    if (entry.isFolder) {
-                        val safeName = entry.name.replace(Regex("[\\\\/:*?\"<>|]"), "_").ifBlank { "Drive Folder" }
-                        val subDir = resolveUniqueDirectory(targetLocalDir, safeName)
-                        withContext(Dispatchers.IO) { subDir.mkdirs() }
-                        createdFolderCount++
-                        lastSavedName = subDir.name
-                        _uiState.update { it.copy(busyLabel = "Fetching folder \"${entry.name}\"…", transferProgress = null) }
-                        val children = diskClient.listFolderChildren(token, entry.id)
-                        for (child in children) {
-                            downloadRecursively(child, subDir)
-                        }
-                    } else {
-                        _uiState.update {
-                            it.copy(
-                                busyLabel = "${if (moveFromDrive) "Moving" else "Downloading"} \"${entry.name}\"…",
-                                transferProgress = 0f,
-                            )
-                        }
-                        val savedFile = diskClient.downloadFileToDir(
-                            accessToken = token,
-                            entry = entry,
-                            destDir = targetLocalDir,
-                            overwrite = false,
-                            onProgress = { frac ->
-                                _uiState.update { st -> st.copy(transferProgress = frac) }
-                            },
-                        )
-                        downloadedFileCount++
-                        lastSavedName = savedFile.name
-                    }
-                }
-
-                valid.forEach { entry ->
-                    downloadRecursively(entry, destDir)
-                    if (moveFromDrive) {
-                        diskClient.setTrashed(token, entry.id, trashed = true)
-                    }
-                }
-
+        activeTransferJob = viewModelScope.launch {
+            try {
+                val destDir = withContext(Dispatchers.IO) { resolveWritableDestinationDir(destinationDirPath) }
                 val destLabel = when (destDir.absolutePath.trimEnd('/')) {
                     "/storage/emulated/0", "/sdcard" -> "Internal Storage"
                     else -> destDir.name.ifBlank { "Internal Storage" }
                 }
-                val verb = if (moveFromDrive) "Moved" else "Downloaded"
-                val summary = when {
-                    createdFolderCount > 0 -> "$verb $downloadedFileCount file(s) & $createdFolderCount folder(s) to $destLabel"
-                    downloadedFileCount == 1 -> "$verb \"$lastSavedName\" to $destLabel"
-                    else -> "$verb $downloadedFileCount files to $destLabel"
+                _uiState.update {
+                    it.copy(
+                        isBusy = true,
+                        busyLabel = "Preparing $opLabel to $destLabel…",
+                        transferProgress = 0f,
+                        activeTransfer = TransferProgressState(
+                            operationLabel = opLabel,
+                            destinationName = destLabel,
+                            currentFileName = valid.first().name,
+                            completedFiles = 0,
+                            totalFiles = valid.size,
+                            bytesTransferred = 0L,
+                            totalBytes = 0L,
+                            speedBytesPerSec = 0L,
+                            isPreparing = true,
+                        ),
+                        error = null,
+                    )
                 }
-                recordTransfer(
-                    title = summary,
-                    subtitle = if (moveFromDrive) "Moved from Drive to $destLabel" else "Saved to $destLabel",
-                    direction = DriveTransferDirection.IMPORTED,
-                )
-                appLogger.log(AppLogCategory.DRIVE, summary)
+                runWithToken(
+                    onError = { msg ->
+                        _uiState.update {
+                            it.copy(
+                                isBusy = false,
+                                busyLabel = null,
+                                transferProgress = null,
+                                activeTransfer = null,
+                                error = msg,
+                            )
+                        }
+                        notify(msg)
+                    },
+                ) { token ->
+                    var plannedFiles = 0
+                    var plannedBytes = 0L
+
+                    suspend fun buildPlan(entry: DriveDiskEntry): PlannedDownloadNode {
+                        return if (entry.isFolder) {
+                            val children = diskClient.listFolderChildren(token, entry.id)
+                            PlannedDownloadNode.FolderNode(entry, children.map { buildPlan(it) })
+                        } else {
+                            plannedFiles++
+                            plannedBytes += entry.sizeBytes.coerceAtLeast(0L)
+                            PlannedDownloadNode.FileNode(entry)
+                        }
+                    }
+
+                    val plannedNodes = valid.map { buildPlan(it) }
+                    val meter = DriveTransferMeter(
+                        operationLabel = opLabel,
+                        destinationName = destLabel,
+                        totalFiles = plannedFiles.coerceAtLeast(1),
+                        totalBytes = plannedBytes,
+                    )
+
+                    var committedBytes = 0L
+                    var downloadedFileCount = 0
+                    var createdFolderCount = 0
+                    var lastSavedName = valid.first().name
+
+                    suspend fun executeNode(node: PlannedDownloadNode, targetLocalDir: File) {
+                        when (node) {
+                            is PlannedDownloadNode.FolderNode -> {
+                                val safeName = node.entry.name.replace(Regex("[\\\\/:*?\"<>|]"), "_").ifBlank { "Drive Folder" }
+                                val subDir = withContext(Dispatchers.IO) {
+                                    resolveUniqueDirectory(targetLocalDir, safeName).also { it.mkdirs() }
+                                }
+                                createdFolderCount++
+                                lastSavedName = subDir.name
+                                meter.onStatusOnly("Creating folder \"${node.entry.name}\"…", committedBytes)
+                                for (child in node.children) {
+                                    executeNode(child, subDir)
+                                }
+                            }
+                            is PlannedDownloadNode.FileNode -> {
+                                val entry = node.entry
+                                meter.onFileStarted(entry.name, committedBytes)
+                                val savedFile = diskClient.downloadFileToDir(
+                                    accessToken = token,
+                                    entry = entry,
+                                    destDir = targetLocalDir,
+                                    overwrite = false,
+                                    onBytesProgress = { fileBytes ->
+                                        meter.onBytes(entry.name, committedBytes + fileBytes)
+                                    },
+                                )
+                                committedBytes += maxOf(entry.sizeBytes.coerceAtLeast(0L), savedFile.length())
+                                downloadedFileCount++
+                                lastSavedName = savedFile.name
+                                meter.onFileCompleted(entry.name, committedBytes)
+                            }
+                        }
+                    }
+
+                    plannedNodes.forEachIndexed { idx, node ->
+                        executeNode(node, destDir)
+                        if (moveFromDrive) {
+                            diskClient.setTrashed(token, valid[idx].id, trashed = true)
+                        }
+                    }
+
+                    val verb = if (moveFromDrive) "Moved" else "Downloaded"
+                    val summary = when {
+                        createdFolderCount > 0 -> "$verb $downloadedFileCount file(s) & $createdFolderCount folder(s) to $destLabel"
+                        downloadedFileCount == 1 -> "$verb \"$lastSavedName\" to $destLabel"
+                        else -> "$verb $downloadedFileCount files to $destLabel"
+                    }
+                    recordTransfer(
+                        title = summary,
+                        subtitle = if (moveFromDrive) "Moved from Drive to $destLabel" else "Saved to $destLabel",
+                        direction = DriveTransferDirection.IMPORTED,
+                    )
+                    appLogger.log(AppLogCategory.DRIVE, summary)
+                    _uiState.update {
+                        it.copy(
+                            isBusy = false,
+                            busyLabel = null,
+                            transferProgress = null,
+                            activeTransfer = null,
+                            selectedEntryIds = emptySet(),
+                            clipboard = if (clearClipboardOnSuccess) null else it.clipboard,
+                            localFilesChangedNonce = it.localFilesChangedNonce + 1L,
+                        )
+                    }
+                    notify(summary)
+                    if (moveFromDrive) {
+                        refreshCurrentFolder(refreshQuota = true)
+                    }
+                }
+            } catch (_: CancellationException) {
                 _uiState.update {
                     it.copy(
                         isBusy = false,
                         busyLabel = null,
                         transferProgress = null,
-                        selectedEntryIds = emptySet(),
-                        clipboard = if (clearClipboardOnSuccess) null else it.clipboard,
-                        localFilesChangedNonce = it.localFilesChangedNonce + 1L,
+                        activeTransfer = null,
                     )
                 }
-                notify(summary)
-                if (moveFromDrive) {
-                    refreshCurrentFolder(refreshQuota = true)
-                }
+            } finally {
+                activeTransferJob = null
             }
         }
     }
@@ -898,50 +1116,152 @@ class GoogleDriveViewModel(application: Application) : AndroidViewModel(applicat
             return
         }
         if (_uiState.value.isBusy) return
-        viewModelScope.launch {
-            _uiState.update {
-                it.copy(
-                    isBusy = true,
-                    busyLabel = "Opening \"${entry.name}\" from Google Drive…",
-                    transferProgress = 0f,
-                    error = null,
+        activeTransferJob = viewModelScope.launch {
+            try {
+                val meter = DriveTransferMeter(
+                    operationLabel = "Opening",
+                    destinationName = "Folio Viewer",
+                    totalFiles = 1,
+                    totalBytes = entry.sizeBytes.coerceAtLeast(0L),
                 )
-            }
-            runWithToken(
-                onError = { msg ->
-                    _uiState.update { it.copy(isBusy = false, busyLabel = null, transferProgress = null, error = msg) }
-                    notify(msg)
-                },
-            ) { token ->
-                val cacheDir = drivePreviewCacheDir()
-                val cachedFile = diskClient.downloadFileToDir(
-                    accessToken = token,
-                    entry = entry,
-                    destDir = cacheDir,
-                    overwrite = true,
-                    onProgress = { frac ->
-                        _uiState.update { st -> st.copy(transferProgress = frac) }
+                _uiState.update {
+                    it.copy(
+                        isBusy = true,
+                        busyLabel = "Opening \"${entry.name}\" from Google Drive…",
+                        transferProgress = 0f,
+                        error = null,
+                    )
+                }
+                meter.onFileStarted(entry.name, 0L)
+                runWithToken(
+                    onError = { msg ->
+                        _uiState.update {
+                            it.copy(
+                                isBusy = false,
+                                busyLabel = null,
+                                transferProgress = null,
+                                activeTransfer = null,
+                                error = msg,
+                            )
+                        }
+                        notify(msg)
                     },
-                )
-                val fileItem = FileItem(
-                    path = cachedFile.absolutePath,
-                    relativePath = "Google Drive/${cachedFile.name}",
-                    name = cachedFile.name,
-                    isDirectory = false,
-                    sizeBytes = cachedFile.length(),
-                    lastModified = entry.modifiedTimeMs.takeIf { it > 0L } ?: cachedFile.lastModified(),
-                    type = resolveLocalFileType(cachedFile.name, entry.fileType),
-                    childCount = 0,
-                )
-                appLogger.log(AppLogCategory.DRIVE, "Opened \"${entry.name}\" from Google Drive in Folio viewer")
+                ) { token ->
+                    val cacheDir = drivePreviewCacheDir()
+                    val cachedFile = diskClient.downloadFileToDir(
+                        accessToken = token,
+                        entry = entry,
+                        destDir = cacheDir,
+                        overwrite = true,
+                        onBytesProgress = { bytes ->
+                            meter.onBytes(entry.name, bytes)
+                        },
+                    )
+                    meter.onFileCompleted(entry.name, maxOf(entry.sizeBytes, cachedFile.length()))
+                    val fileItem = FileItem(
+                        path = cachedFile.absolutePath,
+                        relativePath = "Google Drive/${cachedFile.name}",
+                        name = cachedFile.name,
+                        isDirectory = false,
+                        sizeBytes = cachedFile.length(),
+                        lastModified = entry.modifiedTimeMs.takeIf { it > 0L } ?: cachedFile.lastModified(),
+                        type = resolveLocalFileType(cachedFile.name, entry.fileType),
+                        childCount = 0,
+                    )
+                    appLogger.log(AppLogCategory.DRIVE, "Opened \"${entry.name}\" from Google Drive in Folio viewer")
+                    _uiState.update {
+                        it.copy(
+                            isBusy = false,
+                            busyLabel = null,
+                            transferProgress = null,
+                            activeTransfer = null,
+                            previewReadyItem = System.nanoTime() to fileItem,
+                        )
+                    }
+                }
+            } catch (_: CancellationException) {
                 _uiState.update {
                     it.copy(
                         isBusy = false,
                         busyLabel = null,
                         transferProgress = null,
-                        previewReadyItem = System.nanoTime() to fileItem,
+                        activeTransfer = null,
                     )
                 }
+            } finally {
+                activeTransferJob = null
+            }
+        }
+    }
+
+    private inner class DriveTransferMeter(
+        private val operationLabel: String,
+        private val destinationName: String,
+        private val totalFiles: Int,
+        private val totalBytes: Long,
+    ) {
+        private val startedAtMs = SystemClock.elapsedRealtime()
+        private var lastSampleTimeMs = startedAtMs
+        private var lastSampleBytes = 0L
+        private var lastUiEmitMs = 0L
+        private var smoothedSpeedBps = 0L
+        private var completedFiles = 0
+
+        fun onFileStarted(fileName: String, currentTotalBytes: Long) {
+            emit(fileName = fileName, bytesTransferred = currentTotalBytes, force = true)
+        }
+
+        fun onStatusOnly(statusLabel: String, currentTotalBytes: Long) {
+            emit(fileName = statusLabel, bytesTransferred = currentTotalBytes, force = true)
+        }
+
+        fun onBytes(fileName: String, currentTotalBytes: Long) {
+            emit(fileName = fileName, bytesTransferred = currentTotalBytes, force = false)
+        }
+
+        fun onFileCompleted(fileName: String, currentTotalBytes: Long) {
+            completedFiles = (completedFiles + 1).coerceAtMost(totalFiles)
+            emit(fileName = fileName, bytesTransferred = currentTotalBytes, force = true)
+        }
+
+        private fun emit(fileName: String, bytesTransferred: Long, force: Boolean) {
+            val now = SystemClock.elapsedRealtime()
+            val clampedBytes = if (totalBytes > 0L) bytesTransferred.coerceIn(0L, totalBytes) else bytesTransferred.coerceAtLeast(0L)
+            val deltaMs = now - lastSampleTimeMs
+            if (deltaMs >= 250L) {
+                val deltaBytes = (clampedBytes - lastSampleBytes).coerceAtLeast(0L)
+                val instantSpeed = (deltaBytes * 1000L) / deltaMs
+                smoothedSpeedBps = if (smoothedSpeedBps <= 0L) {
+                    instantSpeed
+                } else {
+                    ((smoothedSpeedBps * 65L) + (instantSpeed * 35L)) / 100L
+                }
+                lastSampleTimeMs = now
+                lastSampleBytes = clampedBytes
+            } else if (smoothedSpeedBps == 0L && now > startedAtMs && clampedBytes > 0L) {
+                smoothedSpeedBps = (clampedBytes * 1000L) / (now - startedAtMs).coerceAtLeast(1L)
+            }
+
+            if (!force && (now - lastUiEmitMs) < 120L) return
+            lastUiEmitMs = now
+
+            val progressState = TransferProgressState(
+                operationLabel = operationLabel,
+                destinationName = destinationName,
+                currentFileName = fileName,
+                completedFiles = completedFiles,
+                totalFiles = totalFiles,
+                bytesTransferred = clampedBytes,
+                totalBytes = maxOf(totalBytes, clampedBytes),
+                speedBytesPerSec = smoothedSpeedBps,
+                isPreparing = false,
+            )
+            _uiState.update {
+                it.copy(
+                    busyLabel = "$operationLabel \"$fileName\"…",
+                    transferProgress = progressState.progressFraction,
+                    activeTransfer = progressState,
+                )
             }
         }
     }
@@ -1254,6 +1574,8 @@ class GoogleDriveViewModel(application: Application) : AndroidViewModel(applicat
                     it.copy(
                         isBusy = false,
                         busyLabel = null,
+                        transferProgress = null,
+                        activeTransfer = null,
                         isLoadingList = false,
                         pendingConsentRequest = auth.intentSenderRequest,
                     )
@@ -1289,6 +1611,8 @@ class GoogleDriveViewModel(application: Application) : AndroidViewModel(applicat
                         it.copy(
                             isBusy = false,
                             busyLabel = null,
+                            transferProgress = null,
+                            activeTransfer = null,
                             isLoadingList = false,
                             pendingConsentRequest = refreshed.intentSenderRequest,
                         )

@@ -80,6 +80,8 @@ fun CreateActionSheet(
     onCreateDocument: () -> Unit,
     onImportPhotos: () -> Unit,
     onImportFiles: () -> Unit,
+    title: String = "Add to Folder",
+    subtitle: String = "Create new items or bring files into this directory",
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(
@@ -117,12 +119,12 @@ fun CreateActionSheet(
                 }
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
-                        text = "Add to Folder",
+                        text = title,
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.SemiBold,
                     )
                     Text(
-                        text = "Create new items or bring files into this directory",
+                        text = subtitle,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

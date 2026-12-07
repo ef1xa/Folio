@@ -231,6 +231,7 @@ fun FolioApp(
     var showUsbOptionsMenu by remember { mutableStateOf(false) }
     var settingsSubmenu by remember { mutableStateOf(SettingsSubmenu.NONE) }
     var isViewingGoogleDrive by rememberSaveable { mutableStateOf(false) }
+    var createTargetIsGoogleDrive by rememberSaveable { mutableStateOf(false) }
 
     val currentLocalBrowsedPath = state.currentDirPath.takeUnless { it.startsWith("content://") }
         ?: viewModel.activeRootPath()
@@ -313,7 +314,13 @@ fun FolioApp(
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 12),
         onResult = { uris ->
-            if (uris.isNotEmpty()) viewModel.importUris(uris)
+            if (uris.isNotEmpty()) {
+                if (createTargetIsGoogleDrive) {
+                    driveViewModel.uploadPickedUrisToDisk(uris)
+                } else {
+                    viewModel.importUris(uris)
+                }
+            }
         },
     )
 
@@ -321,7 +328,13 @@ fun FolioApp(
     val documentImportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments(),
         onResult = { uris ->
-            if (uris.isNotEmpty()) viewModel.importUris(uris)
+            if (uris.isNotEmpty()) {
+                if (createTargetIsGoogleDrive) {
+                    driveViewModel.uploadPickedUrisToDisk(uris)
+                } else {
+                    viewModel.importUris(uris)
+                }
+            }
         },
     )
 
@@ -1084,15 +1097,25 @@ fun FolioApp(
                             }
                         },
                         floatingActionButton = {
-                            if (state.currentTab == AppTab.FILES &&
+                            val showLocalAddFab = state.currentTab == AppTab.FILES &&
                                 !isViewingGoogleDrive &&
                                 state.hasAllFilesAccess &&
                                 state.filesTabConfig.showAddFab &&
                                 !dragController.isDragging &&
                                 !state.isMultiSelectMode
-                            ) {
+                            val showDriveAddFab = state.currentTab == AppTab.FILES &&
+                                isViewingGoogleDrive &&
+                                driveState.isConnected &&
+                                driveState.activeSection != DriveSection.TRASH &&
+                                state.filesTabConfig.showAddFab &&
+                                !driveState.isMultiSelectMode &&
+                                !driveState.isBusy
+                            if (showLocalAddFab || showDriveAddFab) {
                                 ExtendedFloatingActionButton(
-                                    onClick = { showCreateSheet = true },
+                                    onClick = {
+                                        createTargetIsGoogleDrive = showDriveAddFab
+                                        showCreateSheet = true
+                                    },
                                     containerColor = MaterialTheme.colorScheme.primary,
                                     contentColor = MaterialTheme.colorScheme.onPrimary,
                                     icon = { Icon(Icons.Rounded.Add, contentDescription = null) },
@@ -1539,12 +1562,13 @@ fun FolioApp(
                 (state.showStorageCleaner && state.storageCleanerEnabled) ||
                 state.showStorageSpeedTest ||
                 state.showAppLogs
+            val hasAnyClipboard = state.clipboard != null || driveState.clipboard != null
             val targetToastBottomPadding = when {
                 anyFullScreenOpen -> 16.dp
                 !isNavRailLayout && !dragController.isDragging -> {
-                    if (state.clipboard != null) 156.dp else 92.dp
+                    if (hasAnyClipboard) 156.dp else 92.dp
                 }
-                state.clipboard != null && !dragController.isDragging -> 76.dp
+                hasAnyClipboard && !dragController.isDragging -> 76.dp
                 else -> 18.dp
             }
             val animatedToastBottomPadding by animateDpAsState(
@@ -1586,6 +1610,12 @@ fun FolioApp(
 
     if (showCreateSheet) {
         CreateActionSheet(
+            title = if (createTargetIsGoogleDrive) "Add to Google Drive" else "Add to Folder",
+            subtitle = if (createTargetIsGoogleDrive) {
+                "Create new items or upload files to ${driveState.currentFolderName}"
+            } else {
+                "Create new items or bring files into this directory"
+            },
             onDismiss = { showCreateSheet = false },
             onCreateFolder = { showCreateFolderDialog = true },
             onCreateDocument = { showCreateFileDialog = true },
@@ -1603,14 +1633,26 @@ fun FolioApp(
     if (showCreateFolderDialog) {
         CreateFolderDialog(
             onDismiss = { showCreateFolderDialog = false },
-            onConfirm = viewModel::createFolder,
+            onConfirm = { name ->
+                if (createTargetIsGoogleDrive) {
+                    driveViewModel.createFolder(name)
+                } else {
+                    viewModel.createFolder(name)
+                }
+            },
         )
     }
 
     if (showCreateFileDialog) {
         CreateTextFileDialog(
             onDismiss = { showCreateFileDialog = false },
-            onConfirm = viewModel::createTextFile,
+            onConfirm = { fileName, content ->
+                if (createTargetIsGoogleDrive) {
+                    driveViewModel.createTextFile(fileName, content)
+                } else {
+                    viewModel.createTextFile(fileName, content)
+                }
+            },
         )
     }
 
@@ -1821,6 +1863,11 @@ fun FolioApp(
         TransferProgressDialog(
             progress = progress,
             onCancel = viewModel::cancelTransfer,
+        )
+    } ?: driveState.activeTransfer?.let { driveProgress ->
+        TransferProgressDialog(
+            progress = driveProgress,
+            onCancel = driveViewModel::cancelActiveTransfer,
         )
     }
 }

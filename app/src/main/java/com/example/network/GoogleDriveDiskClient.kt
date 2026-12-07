@@ -2,6 +2,7 @@ package com.example.network
 
 import com.example.model.FileType
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -199,8 +200,165 @@ class GoogleDriveDiskClient {
     }
 
     /**
-     * Streams a local file or document URI to Google Drive using the resumable upload protocol
-     * so large uploads do not buffer into RAM and report smooth progress.
+     * Uploads a local [File] to Google Drive using 8 MB chunked resumable uploads with automatic
+     * session-status recovery (`Content-Range: bytes * /total`) and retry backoff so multi-GB files
+     * survive Wi-Fi/socket resets ("Software caused connection abort") without restarting from zero.
+     */
+    suspend fun uploadLocalFile(
+        accessToken: String,
+        parentId: String,
+        file: File,
+        mimeType: String,
+        onBytesProgress: (Long) -> Unit = {},
+    ): DriveDiskEntry = withContext(Dispatchers.IO) {
+        val totalBytes = file.length().coerceAtLeast(0L)
+        if (totalBytes == 0L) {
+            return@withContext createEmptyFile(
+                accessToken = accessToken,
+                parentId = parentId,
+                fileName = file.name,
+                mimeType = mimeType,
+            )
+        }
+
+        val resolvedMime = mimeType.ifBlank { "application/octet-stream" }
+        var sessionRestartCount = 0
+
+        while (true) {
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+            val uploadSessionUrl = initiateResumableUploadSession(
+                accessToken = accessToken,
+                parentId = parentId,
+                fileName = file.name,
+                mimeType = resolvedMime,
+                sizeBytes = totalBytes,
+            )
+
+            var offset = 0L
+            val ioBuf = ByteArray(IO_BUFFER_SIZE)
+            var sessionExpired = false
+
+            java.io.RandomAccessFile(file, "r").use { raf ->
+                var retriesWithoutProgress = 0
+                while (offset < totalBytes) {
+                    kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                    val chunkSize = minOf(UPLOAD_CHUNK_BYTES.toLong(), totalBytes - offset)
+                    val endInclusive = offset + chunkSize - 1L
+                    var attempt = 0
+
+                    while (true) {
+                        kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                        try {
+                            raf.seek(offset)
+                            val conn = openConnection(
+                                url = uploadSessionUrl,
+                                method = "PUT",
+                                accessToken = accessToken,
+                                readTimeoutMs = 90_000,
+                            )
+                            val result = try {
+                                conn.doOutput = true
+                                conn.setRequestProperty("Content-Type", resolvedMime)
+                                conn.setRequestProperty("Content-Range", "bytes $offset-$endInclusive/$totalBytes")
+                                conn.setFixedLengthStreamingMode(chunkSize)
+
+                                var sentInChunk = 0L
+                                var lastReportedAt = 0L
+                                BufferedOutputStream(conn.outputStream, IO_BUFFER_SIZE).use { out ->
+                                    while (sentInChunk < chunkSize) {
+                                        kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                                        val toRead = minOf(ioBuf.size.toLong(), chunkSize - sentInChunk).toInt()
+                                        val read = raf.read(ioBuf, 0, toRead)
+                                        if (read <= 0) break
+                                        out.write(ioBuf, 0, read)
+                                        sentInChunk += read
+                                        val now = android.os.SystemClock.elapsedRealtime()
+                                        if (now - lastReportedAt >= 80L || sentInChunk >= chunkSize) {
+                                            lastReportedAt = now
+                                            onBytesProgress(offset + sentInChunk)
+                                        }
+                                    }
+                                    out.flush()
+                                }
+
+                                val code = conn.responseCode
+                                handleChunkResponse(conn, code, offset + sentInChunk)
+                            } finally {
+                                conn.disconnect()
+                            }
+
+                            when (result) {
+                                is ChunkUploadResult.Completed -> {
+                                    onBytesProgress(totalBytes)
+                                    return@withContext result.entry
+                                }
+                                is ChunkUploadResult.ContinueAt -> {
+                                    if (result.nextOffset > offset) {
+                                        retriesWithoutProgress = 0
+                                    }
+                                    offset = result.nextOffset
+                                    onBytesProgress(offset)
+                                    break
+                                }
+                                ChunkUploadResult.SessionExpired -> {
+                                    sessionExpired = true
+                                    break
+                                }
+                            }
+                        } catch (ce: kotlinx.coroutines.CancellationException) {
+                            throw ce
+                        } catch (authErr: DriveUnauthorizedException) {
+                            throw authErr
+                        } catch (err: Exception) {
+                            if (!isRetryableNetworkError(err) || attempt >= MAX_CHUNK_RETRIES || retriesWithoutProgress >= MAX_CHUNK_RETRIES) {
+                                throw err
+                            }
+                            attempt++
+                            retriesWithoutProgress++
+                            kotlinx.coroutines.delay(retryDelayMs(attempt))
+                            // Query Google Drive for exact committed byte offset before resuming
+                            when (val probe = queryResumableUploadStatus(accessToken, uploadSessionUrl, totalBytes)) {
+                                is ChunkUploadResult.Completed -> {
+                                    onBytesProgress(totalBytes)
+                                    return@withContext probe.entry
+                                }
+                                is ChunkUploadResult.ContinueAt -> {
+                                    val nextOffset = probe.nextOffset.coerceIn(0L, totalBytes)
+                                    if (nextOffset > offset) {
+                                        retriesWithoutProgress = 0
+                                    }
+                                    offset = nextOffset
+                                    onBytesProgress(offset)
+                                    // Break inner attempt loop so outer loop recalculates chunkSize from updated offset
+                                    break
+                                }
+                                ChunkUploadResult.SessionExpired -> {
+                                    sessionExpired = true
+                                    break
+                                }
+                                null -> {
+                                    // Probe itself failed transiently; retry same chunk on next iteration
+                                }
+                            }
+                        }
+                    }
+
+                    if (sessionExpired) break
+                }
+            }
+
+            if (sessionExpired && sessionRestartCount < 1) {
+                sessionRestartCount++
+                continue
+            }
+            break
+        }
+        error("Google Drive upload ended unexpectedly before completion.")
+    }
+
+    /**
+     * Streams a document URI or in-memory stream to Google Drive using 8 MB buffered resumable
+     * chunks with automatic per-chunk retry on transient network resets.
      */
     suspend fun uploadFile(
         accessToken: String,
@@ -209,25 +367,220 @@ class GoogleDriveDiskClient {
         mimeType: String,
         sizeBytes: Long,
         inputStream: InputStream,
-        onProgress: (Float) -> Unit = {},
+        onBytesProgress: (Long) -> Unit = {},
     ): DriveDiskEntry = withContext(Dispatchers.IO) {
-        val safeParent = if (parentId == "root") "root" else requireValidDriveId(parentId)
+        if (sizeBytes == 0L) {
+            return@withContext createEmptyFile(
+                accessToken = accessToken,
+                parentId = parentId,
+                fileName = fileName,
+                mimeType = mimeType,
+            )
+        }
+
         val resolvedMime = mimeType.ifBlank { "application/octet-stream" }
+        val uploadSessionUrl = initiateResumableUploadSession(
+            accessToken = accessToken,
+            parentId = parentId,
+            fileName = fileName,
+            mimeType = resolvedMime,
+            sizeBytes = sizeBytes,
+        )
+
+        val chunkBuffer = ByteArray(UPLOAD_CHUNK_BYTES)
+        var offset = 0L
+        val bufferedInput = BufferedInputStream(inputStream, IO_BUFFER_SIZE)
+
+        while (true) {
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+            var filled = 0
+            while (filled < chunkBuffer.size) {
+                val read = bufferedInput.read(chunkBuffer, filled, chunkBuffer.size - filled)
+                if (read <= 0) break
+                filled += read
+            }
+
+            if (filled == 0) {
+                if (offset == 0L) {
+                    return@withContext createEmptyFile(accessToken, parentId, fileName, resolvedMime)
+                }
+                error("Google Drive upload stream ended before final server acknowledgment.")
+            }
+
+            // Peek 1 byte when size is unknown so we know if this is the final chunk
+            val isFinalChunk = if (sizeBytes > 0L) {
+                offset + filled >= sizeBytes
+            } else {
+                bufferedInput.mark(1)
+                val nextByte = bufferedInput.read()
+                if (nextByte == -1) {
+                    true
+                } else {
+                    bufferedInput.reset()
+                    false
+                }
+            }
+
+            val totalForHeader = when {
+                sizeBytes > 0L -> sizeBytes.toString()
+                isFinalChunk -> (offset + filled).toString()
+                else -> "*"
+            }
+
+            var chunkStartInBuffer = 0
+            var attempt = 0
+            while (true) {
+                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                val sendOffset = offset + chunkStartInBuffer
+                val sendLen = filled - chunkStartInBuffer
+                val endInclusive = sendOffset + sendLen - 1L
+                try {
+                    val conn = openConnection(
+                        url = uploadSessionUrl,
+                        method = "PUT",
+                        accessToken = accessToken,
+                        readTimeoutMs = 90_000,
+                    )
+                    val result = try {
+                        conn.doOutput = true
+                        conn.setRequestProperty("Content-Type", resolvedMime)
+                        conn.setRequestProperty("Content-Range", "bytes $sendOffset-$endInclusive/$totalForHeader")
+                        conn.setFixedLengthStreamingMode(sendLen)
+
+                        var sent = 0
+                        var lastReportedAt = 0L
+                        BufferedOutputStream(conn.outputStream, IO_BUFFER_SIZE).use { out ->
+                            while (sent < sendLen) {
+                                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                                val step = minOf(IO_BUFFER_SIZE, sendLen - sent)
+                                out.write(chunkBuffer, chunkStartInBuffer + sent, step)
+                                sent += step
+                                val now = android.os.SystemClock.elapsedRealtime()
+                                if (now - lastReportedAt >= 80L || sent >= sendLen) {
+                                    lastReportedAt = now
+                                    onBytesProgress(sendOffset + sent)
+                                }
+                            }
+                            out.flush()
+                        }
+
+                        val code = conn.responseCode
+                        handleChunkResponse(conn, code, sendOffset + sent)
+                    } finally {
+                        conn.disconnect()
+                    }
+
+                    when (result) {
+                        is ChunkUploadResult.Completed -> {
+                            onBytesProgress(offset + filled)
+                            return@withContext result.entry
+                        }
+                        is ChunkUploadResult.ContinueAt -> {
+                            val next = result.nextOffset
+                            if (next >= offset + filled) {
+                                offset = next
+                                onBytesProgress(offset)
+                                break
+                            } else if (next >= offset) {
+                                chunkStartInBuffer = (next - offset).toInt()
+                                onBytesProgress(next)
+                            } else {
+                                error("Google Drive requested re-send before buffered range.")
+                            }
+                        }
+                        ChunkUploadResult.SessionExpired -> {
+                            error("Google Drive upload session expired. Please retry.")
+                        }
+                    }
+                } catch (ce: kotlinx.coroutines.CancellationException) {
+                    throw ce
+                } catch (authErr: DriveUnauthorizedException) {
+                    throw authErr
+                } catch (err: Exception) {
+                    if (!isRetryableNetworkError(err) || attempt >= MAX_CHUNK_RETRIES) {
+                        throw err
+                    }
+                    attempt++
+                    kotlinx.coroutines.delay(retryDelayMs(attempt))
+                    val probeTotal = if (sizeBytes > 0L) sizeBytes else -1L
+                    when (val probe = queryResumableUploadStatus(accessToken, uploadSessionUrl, probeTotal)) {
+                        is ChunkUploadResult.Completed -> {
+                            onBytesProgress(offset + filled)
+                            return@withContext probe.entry
+                        }
+                        is ChunkUploadResult.ContinueAt -> {
+                            val next = probe.nextOffset
+                            if (next >= offset + filled) {
+                                offset = next
+                                onBytesProgress(offset)
+                                break
+                            } else if (next >= offset) {
+                                chunkStartInBuffer = (next - offset).toInt()
+                                onBytesProgress(next)
+                            }
+                        }
+                        ChunkUploadResult.SessionExpired -> {
+                            error("Google Drive upload session expired. Please retry.")
+                        }
+                        null -> Unit
+                    }
+                }
+            }
+        }
+        @Suppress("UNREACHABLE_CODE")
+        error("Google Drive upload ended unexpectedly before completion.")
+    }
+
+    private sealed interface ChunkUploadResult {
+        data class Completed(val entry: DriveDiskEntry) : ChunkUploadResult
+        data class ContinueAt(val nextOffset: Long) : ChunkUploadResult
+        data object SessionExpired : ChunkUploadResult
+    }
+
+    private fun createEmptyFile(
+        accessToken: String,
+        parentId: String,
+        fileName: String,
+        mimeType: String,
+    ): DriveDiskEntry {
+        val safeParent = if (parentId == "root") "root" else requireValidDriveId(parentId)
+        val body = JSONObject().apply {
+            put("name", fileName.trim().ifBlank { "untitled" })
+            put("mimeType", mimeType.ifBlank { "application/octet-stream" })
+            put("parents", JSONArray().put(safeParent))
+        }
+        val fields = encode("id,name,mimeType,size,modifiedTime,starred,trashed,parents,webViewLink")
+        val json = executeJsonRequest(
+            url = "$DRIVE_API_BASE/files?fields=$fields",
+            method = "POST",
+            accessToken = accessToken,
+            jsonBody = body,
+        )
+        return parseEntry(json) ?: error("Google Drive did not return created file metadata.")
+    }
+
+    private fun initiateResumableUploadSession(
+        accessToken: String,
+        parentId: String,
+        fileName: String,
+        mimeType: String,
+        sizeBytes: Long,
+    ): String {
+        val safeParent = if (parentId == "root") "root" else requireValidDriveId(parentId)
         val metadata = JSONObject().apply {
             put("name", fileName.trim().ifBlank { "upload_${System.currentTimeMillis()}" })
             put("parents", JSONArray().put(safeParent))
         }.toString().toByteArray(Charsets.UTF_8)
 
-        // Step 1: Initiate resumable upload session
         val initConn = openConnection(
             url = "$DRIVE_UPLOAD_BASE/files?uploadType=resumable&fields=${encode("id,name,mimeType,size,modifiedTime,starred,trashed,parents,webViewLink")}",
             method = "POST",
             accessToken = accessToken,
         )
-        val uploadSessionUrl = try {
+        return try {
             initConn.doOutput = true
             initConn.setRequestProperty("Content-Type", "application/json; charset=UTF-8")
-            initConn.setRequestProperty("X-Upload-Content-Type", resolvedMime)
+            initConn.setRequestProperty("X-Upload-Content-Type", mimeType)
             if (sizeBytes >= 0L) {
                 initConn.setRequestProperty("X-Upload-Content-Length", sizeBytes.toString())
             }
@@ -242,62 +595,101 @@ class GoogleDriveDiskClient {
         } finally {
             initConn.disconnect()
         }
+    }
 
-        // Step 2: Stream file bytes to the resumable session URI
-        val uploadConn = openConnection(
-            url = uploadSessionUrl,
-            method = "PUT",
-            accessToken = accessToken,
-            readTimeoutMs = 120_000,
-        )
-        try {
-            uploadConn.doOutput = true
-            uploadConn.setRequestProperty("Content-Type", resolvedMime)
-            if (sizeBytes > 0L) {
-                uploadConn.setFixedLengthStreamingMode(sizeBytes)
-            } else {
-                uploadConn.setChunkedStreamingMode(64 * 1024)
+    private fun handleChunkResponse(
+        conn: HttpURLConnection,
+        code: Int,
+        fallbackNextOffset: Long,
+    ): ChunkUploadResult {
+        return when (code) {
+            in 200..299 -> {
+                val responseText = conn.inputStream?.bufferedReader()?.use { it.readText() }.orEmpty()
+                val entry = parseEntry(JSONObject(responseText))
+                    ?: error("Upload completed, but response metadata was empty.")
+                ChunkUploadResult.Completed(entry)
             }
-
-            var uploaded = 0L
-            val buffer = ByteArray(64 * 1024)
-            BufferedOutputStream(uploadConn.outputStream, 64 * 1024).use { out ->
-                BufferedInputStream(inputStream, 64 * 1024).use { input ->
-                    while (true) {
-                        val read = input.read(buffer)
-                        if (read <= 0) break
-                        out.write(buffer, 0, read)
-                        uploaded += read
-                        if (sizeBytes > 0L) {
-                            onProgress((uploaded.toDouble() / sizeBytes.toDouble()).toFloat().coerceIn(0f, 1f))
-                        }
-                    }
-                }
-                out.flush()
+            308 -> {
+                val rangeHeader = conn.getHeaderField("Range")
+                val parsedNext = parseCommittedEndOffset(rangeHeader)?.plus(1L) ?: fallbackNextOffset
+                ChunkUploadResult.ContinueAt(parsedNext)
             }
-
-            val code = uploadConn.responseCode
-            checkResponseCode(uploadConn, code)
-            val responseText = uploadConn.inputStream.bufferedReader().use { it.readText() }
-            onProgress(1f)
-            parseEntry(JSONObject(responseText))
-                ?: error("Upload completed, but response metadata was empty.")
-        } finally {
-            uploadConn.disconnect()
+            404, 410 -> ChunkUploadResult.SessionExpired
+            429, 500, 502, 503, 504 -> throw java.io.IOException("Transient Google Drive HTTP $code")
+            else -> {
+                checkResponseCode(conn, code)
+                error("Unexpected Google Drive upload response (HTTP $code)")
+            }
         }
     }
 
+    private fun queryResumableUploadStatus(
+        accessToken: String,
+        uploadSessionUrl: String,
+        totalBytes: Long,
+    ): ChunkUploadResult? {
+        return runCatching {
+            val conn = openConnection(
+                url = uploadSessionUrl,
+                method = "PUT",
+                accessToken = accessToken,
+                readTimeoutMs = 20_000,
+            )
+            try {
+                conn.doOutput = true
+                val totalToken = if (totalBytes > 0L) totalBytes.toString() else "*"
+                conn.setRequestProperty("Content-Range", "bytes */$totalToken")
+                conn.setFixedLengthStreamingMode(0)
+                conn.outputStream.use { }
+
+                val code = conn.responseCode
+                when (code) {
+                    in 200..299 -> {
+                        val responseText = conn.inputStream?.bufferedReader()?.use { it.readText() }.orEmpty()
+                        val entry = parseEntry(JSONObject(responseText)) ?: return@runCatching null
+                        ChunkUploadResult.Completed(entry)
+                    }
+                    308 -> {
+                        val rangeHeader = conn.getHeaderField("Range")
+                        val nextOffset = parseCommittedEndOffset(rangeHeader)?.plus(1L) ?: 0L
+                        ChunkUploadResult.ContinueAt(nextOffset)
+                    }
+                    404, 410 -> ChunkUploadResult.SessionExpired
+                    401 -> throw DriveUnauthorizedException()
+                    else -> null
+                }
+            } finally {
+                conn.disconnect()
+            }
+        }.getOrElse { err ->
+            if (err is DriveUnauthorizedException) throw err
+            null
+        }
+    }
+
+    private fun parseCommittedEndOffset(rangeHeader: String?): Long? {
+        if (rangeHeader.isNullOrBlank()) return null
+        // Format: "bytes=0-8388607"
+        return rangeHeader.substringAfterLast('-', "").trim().toLongOrNull()
+    }
+
+    private fun isRetryableNetworkError(err: Throwable): Boolean {
+        return err is java.io.IOException
+    }
+
+    private fun retryDelayMs(attempt: Int): Long = (1_000L * (1L shl (attempt - 1).coerceAtMost(3))).coerceAtMost(8_000L)
+
     /**
-     * Downloads a binary file (via alt=media) or exports a Google Workspace document
-     * (Docs -> PDF, Sheets -> XLSX, Slides -> PPTX, Drawings -> PNG) into [destDir]
-     * with strict filename sanitization and canonical-path confinement.
+     * Downloads a binary file (via alt=media with automatic HTTP Range resume on socket drops)
+     * or exports a Google Workspace document (Docs -> PDF, Sheets -> XLSX, Slides -> PPTX,
+     * Drawings -> PNG) into [destDir] with strict filename sanitization and canonical-path confinement.
      */
     suspend fun downloadFileToDir(
         accessToken: String,
         entry: DriveDiskEntry,
         destDir: File,
         overwrite: Boolean = false,
-        onProgress: (Float) -> Unit = {},
+        onBytesProgress: (Long) -> Unit = {},
     ): File = withContext(Dispatchers.IO) {
         val safeId = requireValidDriveId(entry.id)
         if (!destDir.exists()) destDir.mkdirs()
@@ -317,40 +709,84 @@ class GoogleDriveDiskClient {
             "$DRIVE_API_BASE/files/$safeId?alt=media"
         }
 
-        val conn = openConnection(
-            url = downloadUrl,
-            method = "GET",
-            accessToken = accessToken,
-            readTimeoutMs = 120_000,
-        )
-        try {
-            val code = conn.responseCode
-            checkResponseCode(conn, code)
+        var downloaded = 0L
+        var attempt = 0
 
-            val expectedBytes = conn.contentLengthLong.takeIf { it > 0L } ?: entry.sizeBytes
-            val buffer = ByteArray(64 * 1024)
-            var downloaded = 0L
-            BufferedInputStream(conn.inputStream, 64 * 1024).use { input ->
-                BufferedOutputStream(FileOutputStream(target), 64 * 1024).use { output ->
-                    while (true) {
-                        val read = input.read(buffer)
-                        if (read <= 0) break
-                        output.write(buffer, 0, read)
-                        downloaded += read
-                        if (expectedBytes > 0L) {
-                            onProgress((downloaded.toDouble() / expectedBytes.toDouble()).toFloat().coerceIn(0f, 1f))
+        try {
+            while (true) {
+                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                val conn = openConnection(
+                    url = downloadUrl,
+                    method = "GET",
+                    accessToken = accessToken,
+                    readTimeoutMs = 90_000,
+                )
+                try {
+                    val canResume = exportSpec == null && downloaded > 0L && target.exists() && target.length() == downloaded
+                    if (canResume) {
+                        conn.setRequestProperty("Range", "bytes=$downloaded-")
+                    }
+
+                    val code = conn.responseCode
+                    if (code == 416 && canResume) {
+                        // Already downloaded all bytes
+                        onBytesProgress(downloaded)
+                        return@withContext target
+                    }
+                    if (code in setOf(429, 500, 502, 503, 504)) {
+                        throw java.io.IOException("Transient Google Drive HTTP $code")
+                    }
+                    checkResponseCode(conn, code)
+
+                    val appendMode = canResume && code == 206
+                    if (!appendMode) {
+                        downloaded = 0L
+                    }
+
+                    val buffer = ByteArray(IO_BUFFER_SIZE)
+                    var lastReportedAt = 0L
+                    val bytesBeforeConn = downloaded
+                    BufferedInputStream(conn.inputStream, IO_BUFFER_SIZE).use { input ->
+                        BufferedOutputStream(FileOutputStream(target, appendMode), IO_BUFFER_SIZE).use { output ->
+                            while (true) {
+                                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                                val read = input.read(buffer)
+                                if (read <= 0) break
+                                output.write(buffer, 0, read)
+                                downloaded += read
+                                if (downloaded > bytesBeforeConn + IO_BUFFER_SIZE) {
+                                    attempt = 0
+                                }
+                                val now = android.os.SystemClock.elapsedRealtime()
+                                if (now - lastReportedAt >= 80L) {
+                                    lastReportedAt = now
+                                    onBytesProgress(downloaded)
+                                }
+                            }
+                            output.flush()
                         }
                     }
-                    output.flush()
+                    onBytesProgress(downloaded)
+                    return@withContext target
+                } catch (ce: kotlinx.coroutines.CancellationException) {
+                    throw ce
+                } catch (authErr: DriveUnauthorizedException) {
+                    throw authErr
+                } catch (err: Exception) {
+                    if (!isRetryableNetworkError(err) || attempt >= MAX_CHUNK_RETRIES) {
+                        throw err
+                    }
+                    attempt++
+                    kotlinx.coroutines.delay(retryDelayMs(attempt))
+                } finally {
+                    conn.disconnect()
                 }
             }
-            onProgress(1f)
+            @Suppress("UNREACHABLE_CODE")
             target
         } catch (e: Exception) {
             runCatching { if (target.exists()) target.delete() }
             throw e
-        } finally {
-            conn.disconnect()
         }
     }
 
@@ -576,8 +1012,9 @@ class GoogleDriveDiskClient {
 
     private fun isAllowedGoogleApiUrl(rawUrl: String): Boolean {
         val parsed = runCatching { URL(rawUrl) }.getOrNull() ?: return false
+        val host = parsed.host.lowercase(Locale.US)
         return parsed.protocol.equals("https", ignoreCase = true) &&
-            parsed.host.equals("www.googleapis.com", ignoreCase = true)
+            (host == "www.googleapis.com" || host.endsWith(".googleapis.com"))
     }
 
     private fun checkResponseCode(conn: HttpURLConnection, code: Int) {
@@ -729,6 +1166,10 @@ class GoogleDriveDiskClient {
         private const val DRIVE_API_BASE = "https://www.googleapis.com/drive/v3"
         private const val DRIVE_UPLOAD_BASE = "https://www.googleapis.com/upload/drive/v3"
         const val FOLDER_MIME = "application/vnd.google-apps.folder"
+        // 8 MB chunk size (strict multiple of 256 KB as required by Google Drive Resumable Upload API)
+        private const val UPLOAD_CHUNK_BYTES = 8 * 1024 * 1024
+        private const val IO_BUFFER_SIZE = 64 * 1024
+        private const val MAX_CHUNK_RETRIES = 6
         private val VALID_DRIVE_ID_REGEX = Regex("^[A-Za-z0-9._-]{1,128}$")
     }
 }

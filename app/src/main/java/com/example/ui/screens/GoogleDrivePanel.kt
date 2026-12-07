@@ -226,8 +226,8 @@ fun GoogleDrivePanel(
                     )
                 }
 
-                // 2. Active Transfer Progress Banner
-                if (state.isBusy) {
+                // 2. Active Metadata Operation Banner (data transfers use the full TransferProgressDialog)
+                if (state.isBusy && state.activeTransfer == null) {
                     item(key = "gdrive_busy_banner") {
                         Surface(
                             color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
@@ -586,7 +586,7 @@ fun GoogleDrivePanel(
                 }
 
                 item(key = "gdrive_bottom_spacer") {
-                    Spacer(Modifier.height(84.dp))
+                    Spacer(Modifier.height(104.dp))
                 }
             }
         }
