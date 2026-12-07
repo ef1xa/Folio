@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import android.net.Uri
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,6 +14,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -20,6 +23,7 @@ import androidx.compose.material.icons.rounded.AddToDrive
 import androidx.compose.material.icons.rounded.Analytics
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.Lan
+import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.WifiTethering
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -65,7 +69,7 @@ fun NetworkingTab(
         modifier = modifier.fillMaxSize(),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        // 4-tool segmented switcher header
+        // Tool segmented switcher header
         Surface(
             color = MaterialTheme.colorScheme.surfaceContainerLow,
             shape = RoundedCornerShape(18.dp),
@@ -76,12 +80,14 @@ fun NetworkingTab(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
                     .padding(4.dp),
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 NetworkToolTab.entries.forEach { tool ->
                     val selected = state.activeToolTab == tool
-                    val showLiveDot = tool == NetworkToolTab.WIFI_TRANSFER && state.wifiTransfer.isRunning
+                    val showLiveDot = (tool == NetworkToolTab.WIFI_TRANSFER && state.wifiTransfer.isRunning) ||
+                        (tool == NetworkToolTab.SPEED_TEST && state.wifiSpeedTest.isRunning)
                     NetworkToolPill(
                         label = tool.label,
                         icon = toolIcon(tool),
@@ -89,7 +95,7 @@ fun NetworkingTab(
                         showLiveDot = showLiveDot,
                         onClick = { networkViewModel.selectToolTab(tool) },
                         modifier = Modifier
-                            .weight(1f)
+                            .widthIn(min = 62.dp)
                             .testTag("network_subtab_${tool.name.lowercase()}"),
                     )
                 }
@@ -204,6 +210,16 @@ fun NetworkingTab(
                     onSelectSortMode = networkViewModel::setWifiApSortMode,
                     onRunPing = networkViewModel::runPing,
                 )
+
+                NetworkToolTab.SPEED_TEST -> WifiSpeedTestPanel(
+                    state = state.wifiSpeedTest,
+                    wifiSnapshot = state.wifiSnapshot,
+                    onStartTest = networkViewModel::startWifiSpeedTest,
+                    onCancelTest = networkViewModel::cancelWifiSpeedTest,
+                    onRefreshServers = { networkViewModel.discoverSpeedTestServers(forceRefresh = true) },
+                    onSelectServer = networkViewModel::selectSpeedTestServer,
+                    onClearHistory = networkViewModel::clearSpeedTestHistory,
+                )
             }
         }
     }
@@ -227,8 +243,7 @@ private fun NetworkToolPill(
     ) {
         Column(
             modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 4.dp, vertical = 4.dp),
+                .padding(horizontal = 10.dp, vertical = 4.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center,
         ) {
@@ -266,4 +281,5 @@ private fun toolIcon(tool: NetworkToolTab): ImageVector = when (tool) {
     NetworkToolTab.SMB -> Icons.Rounded.Lan
     NetworkToolTab.GOOGLE_DRIVE -> Icons.Rounded.AddToDrive
     NetworkToolTab.WIFI_ANALYZER -> Icons.Rounded.Analytics
+    NetworkToolTab.SPEED_TEST -> Icons.Rounded.Speed
 }

@@ -14,19 +14,24 @@ import com.example.network.FtpClientManager
 import com.example.network.FtpServerProfile
 import com.example.network.LocalWifiHttpServer
 import com.example.network.NetworkToolTab
+import com.example.network.OoklaSpeedTestEngine
 import com.example.network.PingProbeResult
 import com.example.network.RemoteFileEntry
 import com.example.network.SmbClientManager
 import com.example.network.SmbServerProfile
+import com.example.network.SpeedTestLiveProgress
+import com.example.network.SpeedTestPhase
 import com.example.network.WifiAccessPointInfo
 import com.example.network.WifiAnalyzerEngine
 import com.example.network.WifiApSortMode
 import com.example.network.WifiBand
 import com.example.network.WifiChannelScore
 import com.example.network.WifiConnectionSnapshot
+import com.example.network.WifiSpeedTestUiState
 import com.example.network.WifiTransferConfig
 import com.example.network.WifiTransferEvent
 import com.example.network.WifiTransferState
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -77,6 +82,8 @@ data class NetworkUiState(
     val lastWifiScanMs: Long = 0L,
     val pingResult: PingProbeResult? = null,
     val isPinging: Boolean = false,
+    // Ookla Speedtest
+    val wifiSpeedTest: WifiSpeedTestUiState = WifiSpeedTestUiState(),
     // Cross-tab signals
     val feedbackMessage: Pair<Long, String>? = null,
     val localFilesChangedNonce: Long = 0L,
@@ -90,6 +97,7 @@ class NetworkViewModel(application: Application) : AndroidViewModel(application)
     private val ftpManager = FtpClientManager()
     private val smbManager = SmbClientManager()
     private val wifiAnalyzer = WifiAnalyzerEngine(appContext)
+    private val ooklaSpeedTest = OoklaSpeedTestEngine()
 
     private val _uiState = MutableStateFlow(
         NetworkUiState(
@@ -135,6 +143,8 @@ class NetworkViewModel(application: Application) : AndroidViewModel(application)
 
     private var liveWifiJob: Job? = null
     private var lanScanJob: Job? = null
+    private var speedTestDiscoveryJob: Job? = null
+    private var speedTestRunJob: Job? = null
 
     init {
         viewModelScope.launch {
@@ -156,10 +166,17 @@ class NetworkViewModel(application: Application) : AndroidViewModel(application)
         appLogger.log(AppLogCategory.NETWORK, "Switched Network tool to ${tab.label}")
         if (tab == NetworkToolTab.WIFI_TRANSFER) {
             refreshLocalIp()
+            stopLiveWifiTicker()
         } else if (tab == NetworkToolTab.WIFI_ANALYZER) {
             refreshLocationPermission()
             refreshWifiTelemetry(triggerActiveScan = false)
             if (_uiState.value.isLiveMonitoring) startLiveWifiTicker()
+        } else if (tab == NetworkToolTab.SPEED_TEST) {
+            stopLiveWifiTicker()
+            refreshWifiTelemetry(triggerActiveScan = false)
+            if (_uiState.value.wifiSpeedTest.servers.isEmpty() && !_uiState.value.wifiSpeedTest.isDiscoveringServers) {
+                discoverSpeedTestServers(forceRefresh = false)
+            }
         } else {
             stopLiveWifiTicker()
         }
@@ -172,6 +189,11 @@ class NetworkViewModel(application: Application) : AndroidViewModel(application)
                 refreshLocationPermission()
                 refreshWifiTelemetry(triggerActiveScan = false)
                 startLiveWifiTicker()
+            } else if (_uiState.value.activeToolTab == NetworkToolTab.SPEED_TEST) {
+                refreshWifiTelemetry(triggerActiveScan = false)
+                if (_uiState.value.wifiSpeedTest.servers.isEmpty() && !_uiState.value.wifiSpeedTest.isDiscoveringServers) {
+                    discoverSpeedTestServers(forceRefresh = false)
+                }
             }
         } else {
             stopLiveWifiTicker()
@@ -881,6 +903,226 @@ class NetworkViewModel(application: Application) : AndroidViewModel(application)
     }
 
     // -------------------------------------------------------------------------
+    // 5. OOKLA SPEEDTEST
+    // -------------------------------------------------------------------------
+
+    fun discoverSpeedTestServers(forceRefresh: Boolean = false) {
+        val current = _uiState.value.wifiSpeedTest
+        if (current.isDiscoveringServers && !forceRefresh) return
+        speedTestDiscoveryJob?.cancel()
+        speedTestDiscoveryJob = viewModelScope.launch {
+            _uiState.update { st ->
+                st.copy(
+                    wifiSpeedTest = st.wifiSpeedTest.copy(
+                        isDiscoveringServers = true,
+                        errorMessage = null,
+                    )
+                )
+            }
+            try {
+                val discovery = ooklaSpeedTest.discoverServersAndClient()
+                _uiState.update { st ->
+                    val prevSelected = st.wifiSpeedTest.selectedServerId
+                    val nextSelected = if (!forceRefresh && prevSelected != null && discovery.servers.any { it.id == prevSelected }) {
+                        prevSelected
+                    } else {
+                        discovery.servers.firstOrNull()?.id
+                    }
+                    st.copy(
+                        wifiSpeedTest = st.wifiSpeedTest.copy(
+                            isDiscoveringServers = false,
+                            clientInfo = discovery.clientInfo,
+                            servers = discovery.servers,
+                            selectedServerId = nextSelected,
+                            errorMessage = null,
+                        )
+                    )
+                }
+                val best = discovery.servers.firstOrNull()
+                if (best != null) {
+                    appLogger.log(
+                        AppLogCategory.NETWORK,
+                        "Ookla Speedtest discovered ${discovery.servers.size} servers; nearest: ${best.displayTitle} (${best.latencyMs?.let { String.format(Locale.US, "%.0f ms", it) } ?: "—"})",
+                    )
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                _uiState.update { st ->
+                    st.copy(
+                        wifiSpeedTest = st.wifiSpeedTest.copy(
+                            isDiscoveringServers = false,
+                            errorMessage = e.message ?: "Unable to reach Speedtest servers.",
+                        )
+                    )
+                }
+                appLogger.log(AppLogCategory.NETWORK, "Speedtest server discovery failed: ${e.message}")
+            }
+        }
+    }
+
+    fun selectSpeedTestServer(serverId: String) {
+        if (_uiState.value.wifiSpeedTest.isRunning) return
+        _uiState.update { st ->
+            st.copy(
+                wifiSpeedTest = st.wifiSpeedTest.copy(
+                    selectedServerId = serverId,
+                    errorMessage = null,
+                )
+            )
+        }
+    }
+
+    fun startWifiSpeedTest() {
+        speedTestRunJob?.cancel()
+        speedTestRunJob = viewModelScope.launch {
+            refreshWifiTelemetry(triggerActiveScan = false)
+            _uiState.update { st ->
+                st.copy(
+                    wifiSpeedTest = st.wifiSpeedTest.copy(
+                        isRunning = true,
+                        errorMessage = null,
+                        live = SpeedTestLiveProgress(
+                            phase = SpeedTestPhase.DISCOVERING,
+                            phaseProgress = 0.05f,
+                            statusDetail = "Finding optimal Ookla server…",
+                        ),
+                    )
+                )
+            }
+
+            try {
+                var speedState = _uiState.value.wifiSpeedTest
+                var targetServer = speedState.selectedServer
+                var clientInfo = speedState.clientInfo
+
+                if (targetServer == null) {
+                    val discovery = ooklaSpeedTest.discoverServersAndClient()
+                    clientInfo = discovery.clientInfo
+                    targetServer = discovery.servers.firstOrNull()
+                    _uiState.update { st ->
+                        st.copy(
+                            wifiSpeedTest = st.wifiSpeedTest.copy(
+                                isDiscoveringServers = false,
+                                clientInfo = discovery.clientInfo,
+                                servers = discovery.servers,
+                                selectedServerId = targetServer?.id,
+                            )
+                        )
+                    }
+                }
+
+                if (targetServer == null) {
+                    throw IllegalStateException("No Speedtest server available. Check your internet connection.")
+                }
+
+                val snap = _uiState.value.wifiSnapshot
+                val networkLabel = if (snap.isWifiConnected) {
+                    val cleanSsid = snap.ssid.takeIf { it.isNotBlank() && it != "Not Connected" } ?: "Wi-Fi"
+                    if (snap.linkSpeedMbps > 0) "$cleanSsid (${snap.band.label} · ${snap.linkSpeedMbps} Mbps)" else "$cleanSsid (${snap.band.label})"
+                } else {
+                    "Mobile / Ethernet"
+                }
+
+                appLogger.log(
+                    AppLogCategory.NETWORK,
+                    "Starting Ookla Speedtest via ${targetServer.displayTitle} (${targetServer.displayLocation}) on $networkLabel",
+                )
+
+                val result = ooklaSpeedTest.runFullTest(
+                    server = targetServer,
+                    clientInfo = clientInfo,
+                    networkLabel = networkLabel,
+                ) { progress ->
+                    _uiState.update { st ->
+                        st.copy(
+                            wifiSpeedTest = st.wifiSpeedTest.copy(
+                                live = progress,
+                            )
+                        )
+                    }
+                }
+
+                _uiState.update { st ->
+                    val updatedServers = st.wifiSpeedTest.servers.map { srv ->
+                        if (srv.id == targetServer.id) srv.copy(latencyMs = result.pingMs) else srv
+                    }
+                    st.copy(
+                        wifiSpeedTest = st.wifiSpeedTest.copy(
+                            isRunning = false,
+                            servers = updatedServers,
+                            latestResult = result,
+                            history = (listOf(result) + st.wifiSpeedTest.history).take(15),
+                            errorMessage = null,
+                        )
+                    )
+                }
+
+                val summary = String.format(
+                    Locale.US,
+                    "Speedtest done: ↓ %.1f Mbps · ↑ %.1f Mbps · Ping %.0f ms",
+                    result.downloadMbps,
+                    result.uploadMbps,
+                    result.pingMs,
+                )
+                appLogger.log(AppLogCategory.NETWORK, "$summary (${result.server.displayTitle})")
+                emitFeedback(summary)
+            } catch (ce: CancellationException) {
+                _uiState.update { st ->
+                    st.copy(
+                        wifiSpeedTest = st.wifiSpeedTest.copy(
+                            isRunning = false,
+                            live = SpeedTestLiveProgress(phase = SpeedTestPhase.IDLE),
+                        )
+                    )
+                }
+                throw ce
+            } catch (e: Exception) {
+                val msg = e.message?.takeIf { it.isNotBlank() } ?: "Speedtest failed. Verify internet connectivity."
+                _uiState.update { st ->
+                    st.copy(
+                        wifiSpeedTest = st.wifiSpeedTest.copy(
+                            isRunning = false,
+                            errorMessage = msg,
+                            live = st.wifiSpeedTest.live.copy(
+                                phase = SpeedTestPhase.ERROR,
+                                statusDetail = msg,
+                            ),
+                        )
+                    )
+                }
+                appLogger.log(AppLogCategory.NETWORK, "Ookla Speedtest failed: $msg")
+                emitFeedback("Speedtest failed: $msg")
+            }
+        }
+    }
+
+    fun cancelWifiSpeedTest() {
+        speedTestRunJob?.cancel()
+        speedTestRunJob = null
+        _uiState.update { st ->
+            st.copy(
+                wifiSpeedTest = st.wifiSpeedTest.copy(
+                    isRunning = false,
+                    live = SpeedTestLiveProgress(phase = SpeedTestPhase.IDLE),
+                )
+            )
+        }
+        appLogger.log(AppLogCategory.NETWORK, "Ookla Speedtest cancelled by user")
+    }
+
+    fun clearSpeedTestHistory() {
+        _uiState.update { st ->
+            st.copy(
+                wifiSpeedTest = st.wifiSpeedTest.copy(
+                    latestResult = null,
+                    history = emptyList(),
+                )
+            )
+        }
+    }
+
+    // -------------------------------------------------------------------------
     // HELPERS
     // -------------------------------------------------------------------------
 
@@ -920,6 +1162,8 @@ class NetworkViewModel(application: Application) : AndroidViewModel(application)
         super.onCleared()
         stopLiveWifiTicker()
         lanScanJob?.cancel()
+        speedTestDiscoveryJob?.cancel()
+        speedTestRunJob?.cancel()
         localHttpServer.stop()
         kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
             runCatching { ftpManager.disconnect() }

@@ -37,6 +37,13 @@ object ThemeGenerator {
         PaletteTriad(0xFF7C3AEDL, 0xFF0EA5E9L, 0xFFF43F5EL),
     )
 
+    private val iosCurated = listOf(
+        PaletteTriad(0xFF007AFFL, 0xFF5856D6L, 0xFF34C759L),
+        PaletteTriad(0xFF5856D6L, 0xFF007AFFL, 0xFFAF52DEL),
+        PaletteTriad(0xFF30B0C7L, 0xFF007AFFL, 0xFF34C759L),
+        PaletteTriad(0xFFFF2D55L, 0xFF5856D6L, 0xFFFF9500L),
+    )
+
     private val auroraCurated = listOf(
         PaletteTriad(0xFF0D9488L, 0xFF6366F1L, 0xFF10B981L),
         PaletteTriad(0xFF2563EBL, 0xFF14B8A6L, 0xFFA855F7L),
@@ -131,6 +138,7 @@ object ThemeGenerator {
         val (mode, surface, corner, amoled) = when (style) {
             ThemeStyle.MATERIAL -> Quad(current.themeMode, SurfaceStyle.TINTED, CornerStyle.BALANCED, false)
             ThemeStyle.GLASS -> Quad(current.themeMode, SurfaceStyle.TINTED, CornerStyle.ROUNDED, false)
+            ThemeStyle.IOS -> Quad(current.themeMode, SurfaceStyle.CRISP_NEUTRAL, CornerStyle.ROUNDED, false)
             ThemeStyle.AURORA -> Quad(current.themeMode, SurfaceStyle.TINTED, CornerStyle.ROUNDED, false)
             ThemeStyle.NEON -> Quad(ThemeMode.DARK, SurfaceStyle.TINTED, CornerStyle.SHARP, false)
             ThemeStyle.PASTEL -> Quad(ThemeMode.LIGHT, SurfaceStyle.WARM_PAPER, CornerStyle.ROUNDED, false)
@@ -157,6 +165,7 @@ object ThemeGenerator {
     private fun curatedListFor(style: ThemeStyle): List<PaletteTriad> = when (style) {
         ThemeStyle.MATERIAL -> materialCurated
         ThemeStyle.GLASS -> glassCurated
+        ThemeStyle.IOS -> iosCurated
         ThemeStyle.AURORA -> auroraCurated
         ThemeStyle.NEON -> neonCurated
         ThemeStyle.PASTEL -> pastelCurated
@@ -168,6 +177,7 @@ object ThemeGenerator {
     private fun synthesizeHarmonyTriad(style: ThemeStyle, rng: Random): PaletteTriad {
         val baseHue = when (style) {
             ThemeStyle.GLASS -> rng.nextFloat() * 140f + 175f // cool cyan -> indigo -> violet
+            ThemeStyle.IOS -> listOf(211f, 241f, 192f, 142f, 280f, 348f, 32f)[rng.nextInt(7)] + rng.nextFloat() * 8f
             ThemeStyle.AURORA -> rng.nextFloat() * 155f + 135f // emerald -> teal -> blue -> violet
             ThemeStyle.NEON -> listOf(185f, 275f, 320f, 155f, 200f, 340f)[rng.nextInt(6)] + rng.nextFloat() * 18f
             ThemeStyle.NORDIC -> rng.nextFloat() * 65f + 185f // arctic steel / slate blues
@@ -179,6 +189,7 @@ object ThemeGenerator {
         val (satRange, valRange, secOffset, terOffset) = when (style) {
             ThemeStyle.MATERIAL -> HarmonyParams(0.68f..0.84f, 0.56f..0.76f, 140f, 220f)
             ThemeStyle.GLASS -> HarmonyParams(0.70f..0.88f, 0.68f..0.88f, 42f, 310f)
+            ThemeStyle.IOS -> HarmonyParams(0.78f..0.96f, 0.78f..0.96f, 32f, 290f)
             ThemeStyle.AURORA -> HarmonyParams(0.72f..0.90f, 0.64f..0.86f, 58f, 128f)
             ThemeStyle.NEON -> HarmonyParams(0.84f..0.98f, 0.82f..0.96f, 130f, 240f)
             ThemeStyle.PASTEL -> HarmonyParams(0.38f..0.54f, 0.72f..0.86f, 45f, 165f)

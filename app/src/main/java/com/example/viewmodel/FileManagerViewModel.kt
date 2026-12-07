@@ -171,6 +171,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     private var usbFormatJob: Job? = null
     private val notificationIdSeq = AtomicLong(1L)
     private val notificationUndoActions = LinkedHashMap<Long, UndoAction>()
+    private var notificationAutoDismissJob: Job? = null
     private var transferJob: Job? = null
     private var conflictDeferred: CompletableDeferred<ConflictResolution>? = null
     private var viewingSafOrigin: Pair<String, String>? = null // (localCachePath, safDocUri)
@@ -1289,11 +1290,14 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                             sizeBytes = cachedFile.length(),
                         )
                         viewingSafOrigin = cachedFile.absolutePath to item.path
+                        notificationAutoDismissJob?.cancel()
                         _uiState.update {
                             it.copy(
                                 viewingFile = localPreviewItem,
                                 viewerSiblingImages = if (item.type == FileType.IMAGE) listOf(localPreviewItem) else emptyList(),
                                 viewerSiblingAudio = if (item.type == FileType.AUDIO) listOf(localPreviewItem) else emptyList(),
+                                activeNotification = null,
+                                feedback = null,
                             )
                         }
                     }
@@ -2116,10 +2120,12 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun clearFeedback() {
+        notificationAutoDismissJob?.cancel()
         _uiState.update { it.copy(feedback = null, activeNotification = null) }
     }
 
     fun dismissActiveNotification() {
+        notificationAutoDismissJob?.cancel()
         _uiState.update { it.copy(activeNotification = null, feedback = null) }
     }
 
@@ -2131,6 +2137,9 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
 
     fun dismissNotification(id: Long) {
         notificationUndoActions.remove(id)
+        if (_uiState.value.activeNotification?.id == id) {
+            notificationAutoDismissJob?.cancel()
+        }
         _uiState.update { state ->
             state.copy(
                 activeNotification = if (state.activeNotification?.id == id) null else state.activeNotification,
@@ -2140,6 +2149,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun clearAllNotifications() {
+        notificationAutoDismissJob?.cancel()
         notificationUndoActions.clear()
         _uiState.update { it.copy(activeNotification = null, notifications = emptyList(), feedback = null) }
     }
@@ -2368,6 +2378,22 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                 activeNotification = item,
                 notifications = (listOf(item) + current.notifications).take(40),
             )
+        }
+        notificationAutoDismissJob?.cancel()
+        val autoDismissMs = when {
+            item.isUndoable -> 5800L
+            item.severity == com.example.model.FolioNotificationSeverity.ERROR -> 5400L
+            else -> 3800L
+        }
+        notificationAutoDismissJob = viewModelScope.launch {
+            delay(autoDismissMs)
+            _uiState.update { current ->
+                if (current.activeNotification?.id == id) {
+                    current.copy(activeNotification = null, feedback = null)
+                } else {
+                    current
+                }
+            }
         }
     }
 }

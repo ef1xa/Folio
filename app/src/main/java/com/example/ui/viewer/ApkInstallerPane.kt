@@ -53,6 +53,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import com.example.R
 import com.example.model.FileItem
 import com.example.model.formatFileSize
@@ -129,12 +131,16 @@ fun ApkInstallerPane(
         }
     }
 
-    val canInstallUnknown = remember(context) {
+    fun checkCanInstallUnknown(): Boolean =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             runCatching { context.packageManager.canRequestPackageInstalls() }.getOrDefault(false)
         } else {
             true
         }
+
+    var canInstallUnknown by remember(context) { mutableStateOf(checkCanInstallUnknown()) }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        canInstallUnknown = checkCanInstallUnknown()
     }
 
     Box(

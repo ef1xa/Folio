@@ -70,6 +70,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -198,14 +199,22 @@ private fun FloatingToastCard(
 
     val progress = remember(item.id) { Animatable(1f) }
     var dragOffsetX by remember(item.id) { mutableFloatStateOf(0f) }
+    val currentOnDismiss by rememberUpdatedState(onDismiss)
 
     LaunchedEffect(item.id) {
-        progress.snapTo(1f)
+        val elapsedMs = (System.currentTimeMillis() - item.timestampMs).coerceAtLeast(0L)
+        val remainingMs = (durationMs - elapsedMs).coerceAtLeast(0L)
+        if (remainingMs <= 0L) {
+            currentOnDismiss()
+            return@LaunchedEffect
+        }
+        val startFraction = (remainingMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+        progress.snapTo(startFraction)
         progress.animateTo(
             targetValue = 0f,
-            animationSpec = tween(durationMillis = durationMs, easing = LinearEasing),
+            animationSpec = tween(durationMillis = remainingMs.toInt(), easing = LinearEasing),
         )
-        onDismiss()
+        currentOnDismiss()
     }
 
     val surfaceBg = MaterialTheme.colorScheme.surfaceContainerHigh

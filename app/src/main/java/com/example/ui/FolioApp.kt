@@ -1,5 +1,6 @@
 package com.example.ui
 
+import android.app.Activity
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -408,15 +409,47 @@ fun FolioApp(
         exportDocumentLauncher.launch(item.name)
     }
 
+    var activeInstallingApkPath by remember { mutableStateOf<String?>(null) }
+
+    val apkInstallerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult(),
+        onResult = { result ->
+            val installedPath = activeInstallingApkPath
+            activeInstallingApkPath = null
+            viewModel.dismissActiveNotification()
+            if (installedPath != null &&
+                state.viewingFile?.path == installedPath &&
+                result.resultCode == Activity.RESULT_OK
+            ) {
+                viewModel.closeViewer()
+            }
+        },
+    )
+
     fun launchSystemApkInstaller(item: FileItem) {
+        viewModel.dismissActiveNotification()
         runCatching {
             val apkUri = viewModel.repository.getShareUri(item.file)
             val intent = Intent(Intent.ACTION_VIEW).apply {
                 setDataAndType(apkUri, "application/vnd.android.package-archive")
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                putExtra(Intent.EXTRA_RETURN_RESULT, true)
             }
-            context.startActivity(intent)
+            activeInstallingApkPath = item.path
+            apkInstallerLauncher.launch(intent)
+        }.onFailure {
+            activeInstallingApkPath = null
+            runCatching {
+                val apkUri = viewModel.repository.getShareUri(item.file)
+                val fallbackIntent = Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(apkUri, "application/vnd.android.package-archive")
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(fallbackIntent)
+            }.onFailure {
+                viewModel.notifyFeedback("Unable to open Android package installer")
+            }
         }
     }
 
@@ -425,6 +458,7 @@ fun FolioApp(
         onResult = {
             val pending = pendingInstallApkItem
             pendingInstallApkItem = null
+            viewModel.dismissActiveNotification()
             if (pending != null && (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || context.packageManager.canRequestPackageInstalls())) {
                 launchSystemApkInstaller(pending)
             }
@@ -451,6 +485,7 @@ fun FolioApp(
 
     fun installApk(item: FileItem) {
         if (item.isDirectory || !item.file.exists()) return
+        viewModel.dismissActiveNotification()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !context.packageManager.canRequestPackageInstalls()) {
             pendingInstallApkItem = item
             val settingsIntent = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES).apply {

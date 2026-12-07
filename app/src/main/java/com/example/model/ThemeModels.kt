@@ -32,6 +32,15 @@ enum class ThemeStyle(
         previewSecondary = 0xFF9333EAL,
         isTranslucent = true,
     ),
+    IOS(
+        label = "iOS",
+        tagline = "Grouped cards, crisp blur & system blue",
+        previewBgStart = 0xFFF2F2F7L,
+        previewBgEnd = 0xFFE5E5EAL,
+        previewAccent = 0xFF007AFFL,
+        previewSecondary = 0xFF5856D6L,
+        isTranslucent = true,
+    ),
     AURORA(
         label = "Aurora",
         tagline = "Luminous mesh gradients & vivid accents",
