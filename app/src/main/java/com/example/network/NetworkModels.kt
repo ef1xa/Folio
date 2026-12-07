@@ -7,7 +7,6 @@ enum class NetworkToolTab(val label: String) {
     WIFI_TRANSFER("Wi-Fi"),
     FTP("FTP"),
     SMB("SMB"),
-    GOOGLE_DRIVE("Drive"),
     WIFI_ANALYZER("Analyzer"),
 }
 

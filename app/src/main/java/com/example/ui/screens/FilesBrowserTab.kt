@@ -84,13 +84,41 @@ fun FilesBrowserTab(
     onQuickShelfHeightChange: (Float) -> Unit,
     onToggleQuickShelfSizeLocked: () -> Unit,
     onSelectQuickFilter: (FilesQuickFilter) -> Unit = {},
+    isViewingGoogleDrive: Boolean = false,
     isGoogleDriveMounted: Boolean = false,
     googleDriveFreeBytes: Long = 0L,
     onOpenGoogleDriveDisk: (() -> Unit)? = null,
+    googleDriveContent: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val rootLabel = state.activeRootLabel
     val cfg = state.filesTabConfig
+
+    if (isViewingGoogleDrive && googleDriveContent != null) {
+        Column(
+            modifier = modifier.fillMaxSize(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            DriveSelectorBar(
+                drives = state.drives,
+                activeDriveId = state.activeDriveId,
+                onSelectDrive = onSelectDrive,
+                isGoogleDriveSelected = true,
+                isGoogleDriveMounted = isGoogleDriveMounted,
+                googleDriveFreeBytes = googleDriveFreeBytes,
+                onOpenGoogleDriveDisk = onOpenGoogleDriveDisk,
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+                contentAlignment = Alignment.TopCenter,
+            ) {
+                googleDriveContent()
+            }
+        }
+        return
+    }
 
     if (!state.hasAllFilesAccess) {
         InternalStoragePermissionGate(
@@ -155,6 +183,7 @@ fun FilesBrowserTab(
                             drives = state.drives,
                             activeDriveId = state.activeDriveId,
                             onSelectDrive = onSelectDrive,
+                            isGoogleDriveSelected = false,
                             isGoogleDriveMounted = isGoogleDriveMounted,
                             googleDriveFreeBytes = googleDriveFreeBytes,
                             onOpenGoogleDriveDisk = onOpenGoogleDriveDisk,

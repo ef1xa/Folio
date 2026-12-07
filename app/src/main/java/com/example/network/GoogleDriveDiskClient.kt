@@ -405,6 +405,87 @@ class GoogleDriveDiskClient {
         Unit
     }
 
+    suspend fun listFolderChildren(
+        accessToken: String,
+        folderId: String,
+    ): List<DriveDiskEntry> = listFiles(
+        accessToken = accessToken,
+        folderId = folderId,
+        section = DriveSection.MY_DRIVE,
+        searchQuery = "",
+        sortOption = DriveSortOption.NAME_ASC,
+    )
+
+    suspend fun copyFile(
+        accessToken: String,
+        fileId: String,
+        newParentId: String,
+        newName: String? = null,
+    ): DriveDiskEntry = withContext(Dispatchers.IO) {
+        val safeId = requireValidDriveId(fileId)
+        val safeParent = if (newParentId == "root") "root" else requireValidDriveId(newParentId)
+        val body = JSONObject().apply {
+            put("parents", JSONArray().put(safeParent))
+            if (!newName.isNullOrBlank()) {
+                put("name", newName.trim())
+            }
+        }
+        val fields = encode("id,name,mimeType,size,modifiedTime,starred,trashed,parents,webViewLink")
+        val json = executeJsonRequest(
+            url = "$DRIVE_API_BASE/files/$safeId/copy?fields=$fields",
+            method = "POST",
+            accessToken = accessToken,
+            jsonBody = body,
+        )
+        parseEntry(json) ?: error("Failed to copy Google Drive item.")
+    }
+
+    suspend fun moveFile(
+        accessToken: String,
+        fileId: String,
+        previousParentId: String?,
+        newParentId: String,
+    ): DriveDiskEntry = withContext(Dispatchers.IO) {
+        val safeId = requireValidDriveId(fileId)
+        val safeNewParent = if (newParentId == "root") "root" else requireValidDriveId(newParentId)
+        require(safeId != safeNewParent) { "Cannot move a folder into itself." }
+
+        val parentsToRemove = if (!previousParentId.isNullOrBlank()) {
+            listOf(if (previousParentId == "root") "root" else requireValidDriveId(previousParentId))
+        } else {
+            val meta = executeJsonRequest(
+                url = "$DRIVE_API_BASE/files/$safeId?fields=${encode("parents")}",
+                method = "GET",
+                accessToken = accessToken,
+            )
+            val arr = meta.optJSONArray("parents")
+            buildList {
+                if (arr != null) {
+                    for (i in 0 until arr.length()) {
+                        val p = arr.optString(i)
+                        if (p.isNotBlank()) add(p)
+                    }
+                }
+            }
+        }.filter { it != safeNewParent }
+
+        val fields = encode("id,name,mimeType,size,modifiedTime,starred,trashed,parents,webViewLink")
+        val url = buildString {
+            append("$DRIVE_API_BASE/files/$safeId?addParents=${encode(safeNewParent)}")
+            if (parentsToRemove.isNotEmpty()) {
+                append("&removeParents=${encode(parentsToRemove.joinToString(","))}")
+            }
+            append("&fields=$fields")
+        }
+        val json = executeJsonRequest(
+            url = url,
+            method = "PATCH",
+            accessToken = accessToken,
+            jsonBody = JSONObject(),
+        )
+        parseEntry(json) ?: error("Failed to move Google Drive item.")
+    }
+
     suspend fun deletePermanently(
         accessToken: String,
         fileId: String,

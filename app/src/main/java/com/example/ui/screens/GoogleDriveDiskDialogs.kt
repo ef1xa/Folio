@@ -11,10 +11,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.DriveFileMove
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.AddToDrive
 import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.CloudUpload
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.ContentCut
 import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.DeleteForever
@@ -64,7 +67,10 @@ fun DriveEntryOptionsSheet(
     destinationFolderLabel: String,
     onDismiss: () -> Unit,
     onOpenOrPreview: () -> Unit,
+    onCopy: () -> Unit,
+    onCut: () -> Unit,
     onDownload: () -> Unit,
+    onMoveToLocal: () -> Unit,
     onRename: () -> Unit,
     onToggleStar: () -> Unit,
     onTrash: () -> Unit,
@@ -120,16 +126,45 @@ fun DriveEntryOptionsSheet(
                     testTag = "gdrive_action_open",
                 )
 
-                if (!entry.isFolder) {
-                    DriveSheetActionRow(
-                        icon = Icons.Rounded.CloudDownload,
-                        title = "Download to $destinationFolderLabel",
-                        subtitle = if (entry.isGoogleWorkspaceDoc) "Exports as PDF / Office document" else "Saves copy to local storage",
-                        accent = MaterialTheme.colorScheme.secondary,
-                        onClick = { onDismiss(); onDownload() },
-                        testTag = "gdrive_action_download",
-                    )
-                }
+                DriveSheetActionRow(
+                    icon = Icons.Rounded.ContentCopy,
+                    title = "Copy",
+                    subtitle = "Paste into any local storage, USB, or Google Drive folder",
+                    accent = MaterialTheme.colorScheme.primary,
+                    onClick = { onDismiss(); onCopy() },
+                    testTag = "gdrive_action_copy",
+                )
+
+                DriveSheetActionRow(
+                    icon = Icons.Rounded.ContentCut,
+                    title = "Cut / Move",
+                    subtitle = "Move to any local storage, USB, or Google Drive folder",
+                    accent = MaterialTheme.colorScheme.secondary,
+                    onClick = { onDismiss(); onCut() },
+                    testTag = "gdrive_action_cut",
+                )
+
+                DriveSheetActionRow(
+                    icon = Icons.Rounded.CloudDownload,
+                    title = "Copy to $destinationFolderLabel",
+                    subtitle = when {
+                        entry.isFolder -> "Downloads full folder & files into local storage"
+                        entry.isGoogleWorkspaceDoc -> "Exports as PDF / Office document to local storage"
+                        else -> "Saves copy directly to local storage"
+                    },
+                    accent = MaterialTheme.colorScheme.secondary,
+                    onClick = { onDismiss(); onDownload() },
+                    testTag = "gdrive_action_download",
+                )
+
+                DriveSheetActionRow(
+                    icon = Icons.AutoMirrored.Rounded.DriveFileMove,
+                    title = "Move to $destinationFolderLabel",
+                    subtitle = "Downloads to local storage, then moves Drive copy to Trash",
+                    accent = MaterialTheme.colorScheme.tertiary,
+                    onClick = { onDismiss(); onMoveToLocal() },
+                    testTag = "gdrive_action_move_local",
+                )
 
                 DriveSheetActionRow(
                     icon = Icons.Rounded.DriveFileRenameOutline,
@@ -352,6 +387,7 @@ fun SendToGoogleDriveDialog(
     busyLabel: String?,
     onDismiss: () -> Unit,
     onUploadDirectToDisk: () -> Unit,
+    onMoveDirectToDisk: () -> Unit = {},
     onSendAsZip: () -> Unit,
     onSendAsFiles: () -> Unit,
 ) {
@@ -362,7 +398,7 @@ fun SendToGoogleDriveDialog(
         title = "Send to Google Drive",
         categoryLabel = if (isDriveDiskConnected) "Mounted Online Disk" else "Cloud Upload",
         subtitle = if (isDriveDiskConnected) {
-            "Upload directly to your mounted Google Drive ($mountedFolderName), or hand off to the Drive app"
+            "Copy or move directly to your mounted Google Drive ($mountedFolderName), or hand off to the Drive app"
         } else if (hasFolders) {
             "Pack as ZIP to preserve subfolder layout, or upload files directly"
         } else {
@@ -389,11 +425,11 @@ fun SendToGoogleDriveDialog(
         if (isDriveDiskConnected) {
             FolioOptionActionCard(
                 icon = Icons.Rounded.CloudUpload,
-                title = if (isBusy) (busyLabel ?: "Uploading to Drive…") else "Upload Directly to $mountedFolderName",
+                title = if (isBusy) (busyLabel ?: "Uploading to Drive…") else "Copy to Drive ($mountedFolderName)",
                 subtitle = if (hasFolders) {
                     "Streams files and recreates subfolders straight inside your mounted Drive disk"
                 } else {
-                    "Streams directly into Google Drive without leaving Folio"
+                    "Copies directly into Google Drive while keeping local files"
                 },
                 accent = MaterialTheme.colorScheme.primary,
                 emphasized = true,
@@ -411,6 +447,16 @@ fun SendToGoogleDriveDialog(
                     null
                 },
                 modifier = Modifier.testTag("send_drive_disk_direct_button"),
+            )
+
+            FolioOptionActionCard(
+                icon = Icons.AutoMirrored.Rounded.DriveFileMove,
+                title = "Move to Drive ($mountedFolderName)",
+                subtitle = "Uploads to Google Drive, then removes local source after verified upload",
+                accent = MaterialTheme.colorScheme.secondary,
+                enabled = !isBusy,
+                onClick = onMoveDirectToDisk,
+                modifier = Modifier.testTag("move_drive_disk_direct_button"),
             )
         }
 

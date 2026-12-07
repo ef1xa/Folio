@@ -84,12 +84,14 @@ import com.example.ui.dragdrop.LocalDragDropController
 import com.example.ui.dragdrop.RegisterDropTargetEffect
 import com.example.ui.dragdrop.dropTargetBounds
 import com.example.ui.theme.FolderAmber
+import com.example.viewmodel.DriveClipboard
 
 @Composable
 fun DriveSelectorBar(
     drives: List<StorageDrive>,
     activeDriveId: String,
     onSelectDrive: (StorageDrive) -> Unit,
+    isGoogleDriveSelected: Boolean = false,
     isGoogleDriveMounted: Boolean = false,
     googleDriveFreeBytes: Long = 0L,
     onOpenGoogleDriveDisk: (() -> Unit)? = null,
@@ -106,7 +108,7 @@ fun DriveSelectorBar(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         items(drives, key = { it.id }) { drive ->
-            val selected = drive.id == activeDriveId
+            val selected = !isGoogleDriveSelected && drive.id == activeDriveId
             val accent = if (drive.isRemovable) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary
             Surface(
                 shape = RoundedCornerShape(12.dp),
@@ -162,17 +164,30 @@ fun DriveSelectorBar(
         if (onOpenGoogleDriveDisk != null) {
             item(key = "google_drive_online_disk") {
                 val cloudAccent = MaterialTheme.colorScheme.secondary
+                val chipBg = when {
+                    isGoogleDriveSelected -> cloudAccent
+                    isGoogleDriveMounted -> cloudAccent.copy(alpha = 0.12f)
+                    else -> MaterialTheme.colorScheme.surface
+                }
+                val chipBorder = when {
+                    isGoogleDriveSelected -> cloudAccent
+                    isGoogleDriveMounted -> cloudAccent.copy(alpha = 0.6f)
+                    else -> MaterialTheme.colorScheme.outlineVariant
+                }
+                val primaryTextColor = if (isGoogleDriveSelected) {
+                    MaterialTheme.colorScheme.onSecondary
+                } else {
+                    MaterialTheme.colorScheme.onSurface
+                }
+                val secondaryTextColor = when {
+                    isGoogleDriveSelected -> MaterialTheme.colorScheme.onSecondary.copy(alpha = 0.85f)
+                    isGoogleDriveMounted -> cloudAccent
+                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                }
                 Surface(
                     shape = RoundedCornerShape(12.dp),
-                    color = if (isGoogleDriveMounted) {
-                        cloudAccent.copy(alpha = 0.12f)
-                    } else {
-                        MaterialTheme.colorScheme.surface
-                    },
-                    border = BorderStroke(
-                        width = 1.dp,
-                        color = if (isGoogleDriveMounted) cloudAccent.copy(alpha = 0.6f) else MaterialTheme.colorScheme.outlineVariant,
-                    ),
+                    color = chipBg,
+                    border = BorderStroke(width = 1.dp, color = chipBorder),
                     modifier = Modifier
                         .clickable(onClick = onOpenGoogleDriveDisk)
                         .testTag("drive_chip_google_drive"),
@@ -185,14 +200,14 @@ fun DriveSelectorBar(
                         Icon(
                             imageVector = if (isGoogleDriveMounted) Icons.Rounded.CloudDone else Icons.Rounded.Cloud,
                             contentDescription = "Google Drive online disk",
-                            tint = cloudAccent,
+                            tint = if (isGoogleDriveSelected) MaterialTheme.colorScheme.onSecondary else cloudAccent,
                             modifier = Modifier.size(16.dp),
                         )
                         Column {
                             Text(
                                 text = "Google Drive",
                                 style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.onSurface,
+                                color = primaryTextColor,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
@@ -203,7 +218,7 @@ fun DriveSelectorBar(
                                     else -> "Online Disk"
                                 },
                                 style = MaterialTheme.typography.labelSmall,
-                                color = if (isGoogleDriveMounted) cloudAccent else MaterialTheme.colorScheme.onSurfaceVariant,
+                                color = secondaryTextColor,
                             )
                         }
                     }
@@ -218,6 +233,10 @@ fun ClipboardActionBar(
     clipboard: FileClipboard,
     destinationFolderName: String,
     isInFilesBrowser: Boolean,
+    isViewingGoogleDrive: Boolean = false,
+    isGoogleDriveConnected: Boolean = false,
+    googleDriveFolderName: String = "My Drive",
+    isBusy: Boolean = false,
     onPasteHere: () -> Unit,
     onClear: () -> Unit,
     modifier: Modifier = Modifier,
@@ -230,6 +249,7 @@ fun ClipboardActionBar(
         "$count items"
     }
     val sizeSuffix = if (clipboard.totalBytes > 0L) " · ${formatFileSize(clipboard.totalBytes)}" else ""
+    val canPasteNow = !isBusy && (!isViewingGoogleDrive || isGoogleDriveConnected)
 
     Surface(
         shape = RoundedCornerShape(16.dp),
@@ -272,10 +292,14 @@ fun ClipboardActionBar(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = if (isInFilesBrowser) {
-                        "Browse to any folder · Target: $destinationFolderName"
-                    } else {
-                        "Tap Paste to switch to Files and pick a folder"
+                    text = when {
+                        !isInFilesBrowser -> "Tap Open Files to pick a local or Drive folder"
+                        isViewingGoogleDrive && isGoogleDriveConnected ->
+                            "Target: Google Drive · $googleDriveFolderName"
+                        isViewingGoogleDrive ->
+                            "Sign in to Google Drive above to transfer here"
+                        else ->
+                            "Target: $destinationFolderName · or switch to Google Drive"
                     },
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -285,13 +309,19 @@ fun ClipboardActionBar(
             }
             Button(
                 onClick = onPasteHere,
+                enabled = canPasteNow,
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                 modifier = Modifier.testTag("paste_here_button"),
             ) {
                 Icon(Icons.Rounded.ContentPaste, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
-                    text = if (isInFilesBrowser) stringResource(R.string.action_paste_here) else "Open Files",
+                    text = when {
+                        !isInFilesBrowser -> "Open Files"
+                        isViewingGoogleDrive && isCut -> "Move to Drive"
+                        isViewingGoogleDrive -> "Paste to Drive"
+                        else -> stringResource(R.string.action_paste_here)
+                    },
                     maxLines = 1,
                 )
             }
@@ -300,6 +330,111 @@ fun ClipboardActionBar(
                 modifier = Modifier.size(36.dp),
             ) {
                 Icon(Icons.Rounded.Close, contentDescription = "Cancel clipboard", modifier = Modifier.size(18.dp))
+            }
+        }
+    }
+}
+
+@Composable
+fun DriveClipboardActionBar(
+    clipboard: DriveClipboard,
+    localDestinationName: String,
+    driveDestinationName: String,
+    isInFilesBrowser: Boolean,
+    isViewingGoogleDrive: Boolean,
+    isDriveTrashSection: Boolean,
+    isBusy: Boolean,
+    onPasteHere: () -> Unit,
+    onClear: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val isCut = clipboard.mode == ClipboardMode.CUT
+    val count = clipboard.items.size
+    val itemSummary = if (count == 1) {
+        "\"${clipboard.items.first().name}\""
+    } else {
+        "$count Drive items"
+    }
+    val sizeSuffix = if (clipboard.totalBytes > 0L) " · ${formatFileSize(clipboard.totalBytes)}" else ""
+    val canPaste = !isBusy && !(isInFilesBrowser && isViewingGoogleDrive && isDriveTrashSection)
+
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = if (isCut) {
+            MaterialTheme.colorScheme.tertiaryContainer
+        } else {
+            MaterialTheme.colorScheme.secondaryContainer
+        },
+        border = BorderStroke(
+            width = 1.25.dp,
+            color = if (isCut) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.secondary,
+        ),
+        tonalElevation = 6.dp,
+        shadowElevation = 6.dp,
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 6.dp)
+            .testTag("drive_clipboard_paste_bar"),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 12.dp, end = 6.dp, top = 9.dp, bottom = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Icon(
+                imageVector = if (isCut) Icons.Rounded.ContentCut else Icons.Rounded.CloudDone,
+                contentDescription = null,
+                tint = if (isCut) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.secondary,
+                modifier = Modifier.size(22.dp),
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = if (isCut) "Move from Drive: $itemSummary$sizeSuffix" else "Copy from Drive: $itemSummary$sizeSuffix",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = when {
+                        !isInFilesBrowser -> "Tap Open Files to pick a local or Drive folder"
+                        isViewingGoogleDrive && isDriveTrashSection -> "Switch out of Drive Trash to paste"
+                        isViewingGoogleDrive -> "Target: Google Drive · $driveDestinationName"
+                        else -> "Target: Local · $localDestinationName"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Button(
+                onClick = onPasteHere,
+                enabled = canPaste,
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                modifier = Modifier.testTag("drive_paste_here_button"),
+            ) {
+                Icon(Icons.Rounded.ContentPaste, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = when {
+                        !isInFilesBrowser -> "Open Files"
+                        !isViewingGoogleDrive && isCut -> "Move Here"
+                        !isViewingGoogleDrive -> "Paste Here"
+                        isCut -> "Move Here"
+                        else -> "Paste Here"
+                    },
+                    maxLines = 1,
+                )
+            }
+            IconButton(
+                onClick = onClear,
+                modifier = Modifier.size(36.dp),
+            ) {
+                Icon(Icons.Rounded.Close, contentDescription = "Cancel Drive clipboard", modifier = Modifier.size(18.dp))
             }
         }
     }

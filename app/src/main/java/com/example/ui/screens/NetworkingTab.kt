@@ -1,6 +1,5 @@
 package com.example.ui.screens
 
-import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -12,11 +11,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AddToDrive
 import androidx.compose.material.icons.rounded.Analytics
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.Lan
@@ -37,20 +34,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.network.NetworkToolTab
-import com.example.viewmodel.GoogleDriveUiState
-import com.example.viewmodel.GoogleDriveViewModel
 import com.example.viewmodel.NetworkUiState
 import com.example.viewmodel.NetworkViewModel
-import java.io.File
 
 @Composable
 fun NetworkingTab(
     state: NetworkUiState,
     networkViewModel: NetworkViewModel,
-    driveState: GoogleDriveUiState,
-    driveViewModel: GoogleDriveViewModel,
     currentBrowsedPath: String,
-    onGetShareUri: (File) -> Uri,
     onNotify: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -81,8 +72,7 @@ fun NetworkingTab(
             ) {
                 NetworkToolTab.entries.forEach { tool ->
                     val selected = state.activeToolTab == tool
-                    val showLiveDot = (tool == NetworkToolTab.WIFI_TRANSFER && state.wifiTransfer.isRunning) ||
-                        (tool == NetworkToolTab.GOOGLE_DRIVE && driveState.isConnected)
+                    val showLiveDot = tool == NetworkToolTab.WIFI_TRANSFER && state.wifiTransfer.isRunning
                     NetworkToolPill(
                         label = tool.label,
                         icon = toolIcon(tool),
@@ -168,46 +158,6 @@ fun NetworkingTab(
                     onDeleteEntry = networkViewModel::deleteSmbEntry,
                 )
 
-                NetworkToolTab.GOOGLE_DRIVE -> GoogleDrivePanel(
-                    state = driveState,
-                    currentBrowsedPath = currentBrowsedPath,
-                    onRefreshStatus = driveViewModel::refreshDriveAppStatus,
-                    onConnectDisk = driveViewModel::connectDriveDisk,
-                    onConsumePendingConsent = driveViewModel::consumePendingConsent,
-                    onConsentResult = driveViewModel::onConsentActivityResult,
-                    onDisconnectDisk = driveViewModel::disconnectDriveDisk,
-                    onRefreshFolder = { driveViewModel.refreshCurrentFolder(refreshQuota = true) },
-                    onSelectSection = driveViewModel::selectSection,
-                    onOpenFolder = driveViewModel::openFolder,
-                    onNavigateBreadcrumb = driveViewModel::navigateBreadcrumb,
-                    onNavigateUp = { driveViewModel.navigateUp() },
-                    onSearchQueryChange = driveViewModel::setSearchQuery,
-                    onSelectSortOption = driveViewModel::setSortOption,
-                    onCreateFolder = driveViewModel::createFolder,
-                    onUploadPickedUrisToDisk = driveViewModel::uploadPickedUrisToDisk,
-                    onDownloadEntry = { entry ->
-                        driveViewModel.downloadEntryToLocal(entry, currentBrowsedPath)
-                    },
-                    onOpenEntryInViewer = driveViewModel::openEntryInFolioViewer,
-                    onRenameEntry = driveViewModel::renameEntry,
-                    onToggleStar = driveViewModel::toggleStar,
-                    onTrashEntry = driveViewModel::trashEntry,
-                    onRestoreEntry = driveViewModel::restoreEntry,
-                    onDeleteEntryPermanently = driveViewModel::deleteEntryPermanently,
-                    onOpenDriveApp = driveViewModel::openDriveApp,
-                    onSendPickedUris = driveViewModel::sendPickedUrisToDrive,
-                    onSendCurrentFolderAsZip = { folder ->
-                        driveViewModel.sendLocalTargetsAsZip(listOf(folder), onGetShareUri)
-                    },
-                    onSendCurrentFolderFiles = { folder ->
-                        driveViewModel.sendLocalTargetsAsFiles(listOf(folder), onGetShareUri)
-                    },
-                    onImportFromDrive = { uris ->
-                        driveViewModel.importFromGoogleDrive(uris, currentBrowsedPath)
-                    },
-                    onClearRecent = driveViewModel::clearRecentTransfers,
-                )
-
                 NetworkToolTab.WIFI_ANALYZER -> WifiAnalyzerPanel(
                     hasLocationPermission = state.hasLocationPermission,
                     snapshot = state.wifiSnapshot,
@@ -287,6 +237,5 @@ private fun toolIcon(tool: NetworkToolTab): ImageVector = when (tool) {
     NetworkToolTab.WIFI_TRANSFER -> Icons.Rounded.WifiTethering
     NetworkToolTab.FTP -> Icons.Rounded.Dns
     NetworkToolTab.SMB -> Icons.Rounded.Lan
-    NetworkToolTab.GOOGLE_DRIVE -> Icons.Rounded.AddToDrive
     NetworkToolTab.WIFI_ANALYZER -> Icons.Rounded.Analytics
 }

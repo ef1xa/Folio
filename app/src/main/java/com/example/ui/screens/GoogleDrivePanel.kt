@@ -2,13 +2,13 @@ package com.example.ui.screens
 
 import android.content.Intent
 import android.net.Uri
-import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -34,6 +34,7 @@ import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.rounded.AddToDrive
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.CloudDone
@@ -116,7 +117,11 @@ fun GoogleDrivePanel(
     onSelectSortOption: (DriveSortOption) -> Unit,
     onCreateFolder: (String) -> Unit,
     onUploadPickedUrisToDisk: (List<Uri>) -> Unit,
+    onToggleEntrySelect: (String) -> Unit,
+    onCopyEntry: (DriveDiskEntry) -> Unit,
+    onCutEntry: (DriveDiskEntry) -> Unit,
     onDownloadEntry: (DriveDiskEntry) -> Unit,
+    onMoveEntryToLocal: (DriveDiskEntry) -> Unit,
     onOpenEntryInViewer: (DriveDiskEntry) -> Unit,
     onRenameEntry: (DriveDiskEntry, String) -> Unit,
     onToggleStar: (DriveDiskEntry) -> Unit,
@@ -146,10 +151,6 @@ fun GoogleDrivePanel(
         val req = state.pendingConsentRequest ?: return@LaunchedEffect
         onConsumePendingConsent()
         consentLauncher.launch(req)
-    }
-
-    BackHandler(enabled = state.isConnected && state.canNavigateUp) {
-        onNavigateUp()
     }
 
     val currentFolder = remember(currentBrowsedPath) { File(currentBrowsedPath) }
@@ -531,13 +532,25 @@ fun GoogleDrivePanel(
                     }
                 } else {
                     items(state.entries, key = { it.id }) { entry ->
+                        val isSelected = entry.id in state.selectedEntryIds
                         DriveDiskEntryRow(
                             entry = entry,
+                            isSelected = isSelected,
+                            isMultiSelectMode = state.isMultiSelectMode,
                             onClick = {
-                                if (entry.isFolder && !entry.trashed) {
+                                if (state.isMultiSelectMode) {
+                                    onToggleEntrySelect(entry.id)
+                                } else if (entry.isFolder && !entry.trashed) {
                                     onOpenFolder(entry)
                                 } else if (!entry.trashed) {
                                     onOpenEntryInViewer(entry)
+                                } else {
+                                    optionsEntry = entry
+                                }
+                            },
+                            onLongClick = {
+                                if (!entry.trashed) {
+                                    onToggleEntrySelect(entry.id)
                                 } else {
                                     optionsEntry = entry
                                 }
@@ -573,7 +586,7 @@ fun GoogleDrivePanel(
                 }
 
                 item(key = "gdrive_bottom_spacer") {
-                    Spacer(Modifier.height(16.dp))
+                    Spacer(Modifier.height(84.dp))
                 }
             }
         }
@@ -588,7 +601,10 @@ fun GoogleDrivePanel(
             onOpenOrPreview = {
                 if (entry.isFolder) onOpenFolder(entry) else onOpenEntryInViewer(entry)
             },
+            onCopy = { onCopyEntry(entry) },
+            onCut = { onCutEntry(entry) },
             onDownload = { onDownloadEntry(entry) },
+            onMoveToLocal = { onMoveEntryToLocal(entry) },
             onRename = { renameEntry = entry },
             onToggleStar = { onToggleStar(entry) },
             onTrash = { onTrashEntry(entry) },
@@ -751,10 +767,14 @@ private fun MountedDriveHeaderCard(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun DriveDiskEntryRow(
     entry: DriveDiskEntry,
+    isSelected: Boolean,
+    isMultiSelectMode: Boolean,
     onClick: () -> Unit,
+    onLongClick: () -> Unit,
     onOpenOptions: () -> Unit,
 ) {
     val dateLabel = remember(entry.modifiedTimeMs) {
@@ -771,13 +791,27 @@ private fun DriveDiskEntryRow(
     }
 
     Surface(
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        color = if (isSelected) {
+            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerLow
+        },
         shape = RoundedCornerShape(16.dp),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+        border = BorderStroke(
+            width = if (isSelected) 1.5.dp else 1.dp,
+            color = if (isSelected) {
+                MaterialTheme.colorScheme.primary
+            } else {
+                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+            },
+        ),
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
-            .clickable(onClick = onClick)
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick,
+            )
             .testTag("gdrive_entry_${entry.id}"),
     ) {
         Row(
@@ -791,13 +825,21 @@ private fun DriveDiskEntryRow(
                 modifier = Modifier
                     .size(42.dp)
                     .clip(RoundedCornerShape(12.dp))
-                    .background(tint.copy(alpha = 0.14f)),
+                    .background(
+                        if (isSelected) MaterialTheme.colorScheme.primary else tint.copy(alpha = 0.14f),
+                    ),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
-                    imageVector = if (entry.isFolder) Icons.Rounded.Folder else fileTypeIcon(entry.fileType),
-                    contentDescription = entry.fileType.label,
-                    tint = tint,
+                    imageVector = if (isSelected) {
+                        Icons.Rounded.CheckCircle
+                    } else if (entry.isFolder) {
+                        Icons.Rounded.Folder
+                    } else {
+                        fileTypeIcon(entry.fileType)
+                    },
+                    contentDescription = if (isSelected) "Selected" else entry.fileType.label,
+                    tint = if (isSelected) MaterialTheme.colorScheme.onPrimary else tint,
                     modifier = Modifier.size(22.dp),
                 )
             }

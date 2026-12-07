@@ -12,6 +12,7 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.AppLogCategory
 import com.example.data.AppLogLevel
 import com.example.data.AppLogger
+import com.example.model.ClipboardMode
 import com.example.model.FileItem
 import com.example.model.FileType
 import com.example.model.formatFileSize
@@ -55,6 +56,14 @@ data class DriveTransferRecord(
     val timestampMs: Long,
 )
 
+data class DriveClipboard(
+    val items: List<DriveDiskEntry>,
+    val mode: ClipboardMode,
+) {
+    val totalBytes: Long
+        get() = items.sumOf { if (it.isFolder) 0L else it.sizeBytes }
+}
+
 data class GoogleDriveUiState(
     // Online Storage Disk state (Google Drive REST API v3 via OAuth)
     val isConnected: Boolean = false,
@@ -64,6 +73,8 @@ data class GoogleDriveUiState(
     val activeSection: DriveSection = DriveSection.MY_DRIVE,
     val breadcrumbs: List<DriveBreadcrumb> = listOf(DriveBreadcrumb("root", "My Drive")),
     val entries: List<DriveDiskEntry> = emptyList(),
+    val selectedEntryIds: Set<String> = emptySet(),
+    val clipboard: DriveClipboard? = null,
     val searchQuery: String = "",
     val sortOption: DriveSortOption = DriveSortOption.NAME_ASC,
     val isLoadingList: Boolean = false,
@@ -90,6 +101,12 @@ data class GoogleDriveUiState(
 
     val canNavigateUp: Boolean
         get() = breadcrumbs.size > 1
+
+    val isMultiSelectMode: Boolean
+        get() = selectedEntryIds.isNotEmpty()
+
+    val selectedEntries: List<DriveDiskEntry>
+        get() = entries.filter { it.id in selectedEntryIds }
 }
 
 /**
@@ -272,6 +289,8 @@ class GoogleDriveViewModel(application: Application) : AndroidViewModel(applicat
                 activeSection = DriveSection.MY_DRIVE,
                 breadcrumbs = listOf(DriveBreadcrumb("root", "My Drive")),
                 entries = emptyList(),
+                selectedEntryIds = emptySet(),
+                clipboard = null,
                 searchQuery = "",
                 error = null,
                 isAuthConfigError = false,
@@ -332,6 +351,7 @@ class GoogleDriveViewModel(application: Application) : AndroidViewModel(applicat
             it.copy(
                 activeSection = section,
                 breadcrumbs = listOf(DriveBreadcrumb("root", section.label)),
+                selectedEntryIds = emptySet(),
                 searchQuery = "",
                 error = null,
             )
@@ -349,6 +369,7 @@ class GoogleDriveViewModel(application: Application) : AndroidViewModel(applicat
             }
             st.copy(
                 breadcrumbs = updatedCrumbs,
+                selectedEntryIds = emptySet(),
                 searchQuery = "",
                 error = null,
             )
@@ -362,6 +383,7 @@ class GoogleDriveViewModel(application: Application) : AndroidViewModel(applicat
         _uiState.update {
             it.copy(
                 breadcrumbs = crumbs.take(index + 1),
+                selectedEntryIds = emptySet(),
                 searchQuery = "",
                 error = null,
             )
@@ -377,7 +399,7 @@ class GoogleDriveViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun setSearchQuery(query: String) {
-        _uiState.update { it.copy(searchQuery = query) }
+        _uiState.update { it.copy(searchQuery = query, selectedEntryIds = emptySet()) }
         searchDebounceJob?.cancel()
         searchDebounceJob = viewModelScope.launch {
             delay(320L)
@@ -389,6 +411,144 @@ class GoogleDriveViewModel(application: Application) : AndroidViewModel(applicat
         if (_uiState.value.sortOption == option) return
         _uiState.update { it.copy(sortOption = option) }
         refreshCurrentFolder(refreshQuota = false)
+    }
+
+    // -------------------------------------------------------------------------
+    // 2B. SELECTION & CROSS-STORAGE CLIPBOARD (DRIVE <-> LOCAL & DRIVE <-> DRIVE)
+    // -------------------------------------------------------------------------
+
+    fun toggleEntrySelection(entryId: String) {
+        _uiState.update { st ->
+            val next = st.selectedEntryIds.toMutableSet()
+            if (!next.add(entryId)) {
+                next.remove(entryId)
+            }
+            st.copy(selectedEntryIds = next)
+        }
+    }
+
+    fun selectAllEntries() {
+        _uiState.update { st ->
+            st.copy(selectedEntryIds = st.entries.map { it.id }.toSet())
+        }
+    }
+
+    fun clearSelection() {
+        _uiState.update { it.copy(selectedEntryIds = emptySet()) }
+    }
+
+    fun stageDriveClipboard(items: List<DriveDiskEntry>, mode: ClipboardMode) {
+        val valid = items.filterNot { it.trashed }
+        if (valid.isEmpty()) return
+        _uiState.update {
+            it.copy(
+                clipboard = DriveClipboard(items = valid, mode = mode),
+                selectedEntryIds = emptySet(),
+            )
+        }
+        val verb = if (mode == ClipboardMode.CUT) "Cut" else "Copied"
+        val label = if (valid.size == 1) "\"${valid.first().name}\"" else "${valid.size} items"
+        notify("$verb $label from Google Drive — open any local or Drive folder and tap Paste")
+    }
+
+    fun clearDriveClipboard() {
+        _uiState.update { it.copy(clipboard = null) }
+    }
+
+    fun pasteDriveClipboardToLocal(destinationDirPath: String) {
+        val clip = _uiState.value.clipboard ?: return
+        downloadEntriesToLocal(
+            entries = clip.items,
+            destinationDirPath = destinationDirPath,
+            moveFromDrive = clip.mode == ClipboardMode.CUT,
+            clearClipboardOnSuccess = true,
+        )
+    }
+
+    fun pasteDriveClipboardInDrive() {
+        val clip = _uiState.value.clipboard ?: return
+        if (!_uiState.value.isConnected || _uiState.value.isBusy) return
+        if (_uiState.value.activeSection == DriveSection.TRASH) {
+            notify("Cannot paste into Google Drive Trash")
+            return
+        }
+        val targetFolderId = resolveUploadParentId()
+        val targetFolderLabel = _uiState.value.currentFolderName
+        val isCut = clip.mode == ClipboardMode.CUT
+
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isBusy = true,
+                    busyLabel = if (isCut) {
+                        "Moving ${clip.items.size} item(s) to $targetFolderLabel…"
+                    } else {
+                        "Copying ${clip.items.size} item(s) to $targetFolderLabel…"
+                    },
+                    transferProgress = null,
+                    error = null,
+                )
+            }
+            runWithToken(
+                onError = { msg ->
+                    _uiState.update { it.copy(isBusy = false, busyLabel = null, transferProgress = null, error = msg) }
+                    notify(msg)
+                },
+            ) { token ->
+                var processedCount = 0
+
+                suspend fun copyRecursivelyInDrive(entry: DriveDiskEntry, destParentId: String) {
+                    if (entry.isFolder) {
+                        require(entry.id != destParentId) { "Cannot copy folder \"${entry.name}\" into itself." }
+                        _uiState.update { it.copy(busyLabel = "Creating folder \"${entry.name}\"…") }
+                        val created = diskClient.createFolder(token, destParentId, entry.name)
+                        processedCount++
+                        val children = diskClient.listFolderChildren(token, entry.id)
+                        for (child in children) {
+                            copyRecursivelyInDrive(child, created.id)
+                        }
+                    } else {
+                        _uiState.update { it.copy(busyLabel = "Copying \"${entry.name}\"…") }
+                        diskClient.copyFile(token, entry.id, destParentId)
+                        processedCount++
+                    }
+                }
+
+                clip.items.forEach { entry ->
+                    if (isCut) {
+                        if (entry.id == targetFolderId) {
+                            error("Cannot move \"${entry.name}\" into itself.")
+                        }
+                        if (entry.parentId != targetFolderId) {
+                            _uiState.update { it.copy(busyLabel = "Moving \"${entry.name}\"…") }
+                            diskClient.moveFile(token, entry.id, entry.parentId, targetFolderId)
+                        }
+                        processedCount++
+                    } else {
+                        copyRecursivelyInDrive(entry, targetFolderId)
+                    }
+                }
+
+                val summary = if (isCut) {
+                    if (clip.items.size == 1) "Moved \"${clip.items.first().name}\" to $targetFolderLabel"
+                    else "Moved $processedCount items to $targetFolderLabel"
+                } else {
+                    if (clip.items.size == 1 && !clip.items.first().isFolder) "Copied \"${clip.items.first().name}\" to $targetFolderLabel"
+                    else "Copied $processedCount item(s) to $targetFolderLabel"
+                }
+                appLogger.log(AppLogCategory.DRIVE, summary)
+                _uiState.update {
+                    it.copy(
+                        isBusy = false,
+                        busyLabel = null,
+                        transferProgress = null,
+                        clipboard = null,
+                    )
+                }
+                notify(summary)
+                refreshCurrentFolder(refreshQuota = !isCut)
+            }
+        }
     }
 
     // -------------------------------------------------------------------------
@@ -489,15 +649,21 @@ class GoogleDriveViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     /**
-     * Uploads local files or entire local folder trees straight into the mounted Google Drive
-     * online disk (recreating subfolders on Drive automatically).
+     * Uploads (or moves, when [deleteLocalAfterUpload] is true) local files or entire local folder
+     * trees straight into the mounted Google Drive online disk (recreating subfolders automatically).
+     * Local source files are only deleted after their cloud upload completes with zero errors.
      */
     fun uploadLocalFileItemsToDisk(
         items: List<FileItem>,
+        deleteLocalAfterUpload: Boolean = false,
         onFinished: (() -> Unit)? = null,
     ) {
         val localFiles = items.map { File(it.path) }.filter { it.exists() }
         if (localFiles.isEmpty() || _uiState.value.isBusy) return
+        if (!_uiState.value.isConnected) {
+            notify("Connect Google Drive first to transfer files to your cloud disk.")
+            return
+        }
         val targetFolderId = resolveUploadParentId()
         val targetFolderLabel = _uiState.value.currentFolderName
 
@@ -505,7 +671,11 @@ class GoogleDriveViewModel(application: Application) : AndroidViewModel(applicat
             _uiState.update {
                 it.copy(
                     isBusy = true,
-                    busyLabel = "Preparing upload to Google Drive…",
+                    busyLabel = if (deleteLocalAfterUpload) {
+                        "Moving to Google Drive ($targetFolderLabel)…"
+                    } else {
+                        "Preparing upload to Google Drive…"
+                    },
                     transferProgress = 0f,
                     error = null,
                 )
@@ -518,6 +688,7 @@ class GoogleDriveViewModel(application: Application) : AndroidViewModel(applicat
             ) { token ->
                 var uploadedFileCount = 0
                 var createdFolderCount = 0
+                var localRemoved = false
 
                 suspend fun uploadRecursively(file: File, parentDriveId: String) {
                     if (file.isDirectory) {
@@ -528,7 +699,12 @@ class GoogleDriveViewModel(application: Application) : AndroidViewModel(applicat
                             uploadRecursively(child, created.id)
                         }
                     } else if (file.isFile) {
-                        _uiState.update { it.copy(busyLabel = "Uploading \"${file.name}\"…", transferProgress = 0f) }
+                        _uiState.update {
+                            it.copy(
+                                busyLabel = "${if (deleteLocalAfterUpload) "Moving" else "Uploading"} \"${file.name}\"…",
+                                transferProgress = 0f,
+                            )
+                        }
                         FileInputStream(file).use { stream ->
                             diskClient.uploadFile(
                                 accessToken = token,
@@ -548,20 +724,39 @@ class GoogleDriveViewModel(application: Application) : AndroidViewModel(applicat
 
                 localFiles.forEach { file ->
                     uploadRecursively(file, targetFolderId)
+                    if (deleteLocalAfterUpload) {
+                        withContext(Dispatchers.IO) {
+                            if (file.deleteRecursively()) {
+                                localRemoved = true
+                            }
+                        }
+                    }
                 }
 
+                val verb = if (deleteLocalAfterUpload) "Moved" else "Uploaded"
                 val summary = when {
-                    createdFolderCount > 0 -> "Uploaded $uploadedFileCount file(s) & $createdFolderCount folder(s) to $targetFolderLabel"
-                    uploadedFileCount == 1 -> "Uploaded \"${localFiles.first().name}\" to $targetFolderLabel"
-                    else -> "Uploaded $uploadedFileCount files to $targetFolderLabel"
+                    createdFolderCount > 0 -> "$verb $uploadedFileCount file(s) & $createdFolderCount folder(s) to $targetFolderLabel"
+                    uploadedFileCount == 1 -> "$verb \"${localFiles.first().name}\" to $targetFolderLabel"
+                    else -> "$verb $uploadedFileCount files to $targetFolderLabel"
                 }
                 recordTransfer(
                     title = summary,
-                    subtitle = "Direct upload to mounted Google Drive disk",
+                    subtitle = if (deleteLocalAfterUpload) {
+                        "Moved from local storage to Google Drive"
+                    } else {
+                        "Direct upload to mounted Google Drive disk"
+                    },
                     direction = DriveTransferDirection.SENT,
                 )
                 appLogger.log(AppLogCategory.DRIVE, summary)
-                _uiState.update { it.copy(isBusy = false, busyLabel = null, transferProgress = null) }
+                _uiState.update {
+                    it.copy(
+                        isBusy = false,
+                        busyLabel = null,
+                        transferProgress = null,
+                        localFilesChangedNonce = if (localRemoved) it.localFilesChangedNonce + 1L else it.localFilesChangedNonce,
+                    )
+                }
                 notify(summary)
                 onFinished?.invoke()
                 refreshCurrentFolder(refreshQuota = true)
@@ -569,13 +764,41 @@ class GoogleDriveViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
-    fun downloadEntryToLocal(entry: DriveDiskEntry, destinationDirPath: String) {
-        if (entry.isFolder || _uiState.value.isBusy) return
+    fun downloadEntryToLocal(
+        entry: DriveDiskEntry,
+        destinationDirPath: String,
+        moveFromDrive: Boolean = false,
+    ) {
+        downloadEntriesToLocal(
+            entries = listOf(entry),
+            destinationDirPath = destinationDirPath,
+            moveFromDrive = moveFromDrive,
+            clearClipboardOnSuccess = false,
+        )
+    }
+
+    /**
+     * Downloads (or moves, when [moveFromDrive] is true) one or more Google Drive files or entire
+     * folder trees into [destinationDirPath]. When [moveFromDrive] is enabled, each Drive source
+     * item is moved to Drive Trash only after its local copy finishes cleanly.
+     */
+    fun downloadEntriesToLocal(
+        entries: List<DriveDiskEntry>,
+        destinationDirPath: String,
+        moveFromDrive: Boolean = false,
+        clearClipboardOnSuccess: Boolean = false,
+    ) {
+        val valid = entries.filterNot { it.trashed }
+        if (valid.isEmpty() || _uiState.value.isBusy) return
         viewModelScope.launch {
             _uiState.update {
                 it.copy(
                     isBusy = true,
-                    busyLabel = "Downloading \"${entry.name}\"…",
+                    busyLabel = if (moveFromDrive) {
+                        "Moving ${valid.size} item(s) from Google Drive…"
+                    } else {
+                        "Downloading ${valid.size} item(s) from Google Drive…"
+                    },
                     transferProgress = 0f,
                     error = null,
                 )
@@ -587,23 +810,63 @@ class GoogleDriveViewModel(application: Application) : AndroidViewModel(applicat
                 },
             ) { token ->
                 val destDir = resolveWritableDestinationDir(destinationDirPath)
-                val savedFile = diskClient.downloadFileToDir(
-                    accessToken = token,
-                    entry = entry,
-                    destDir = destDir,
-                    overwrite = false,
-                    onProgress = { frac ->
-                        _uiState.update { st -> st.copy(transferProgress = frac) }
-                    },
-                )
+                var downloadedFileCount = 0
+                var createdFolderCount = 0
+                var lastSavedName = valid.first().name
+
+                suspend fun downloadRecursively(entry: DriveDiskEntry, targetLocalDir: File) {
+                    if (entry.isFolder) {
+                        val safeName = entry.name.replace(Regex("[\\\\/:*?\"<>|]"), "_").ifBlank { "Drive Folder" }
+                        val subDir = resolveUniqueDirectory(targetLocalDir, safeName)
+                        withContext(Dispatchers.IO) { subDir.mkdirs() }
+                        createdFolderCount++
+                        lastSavedName = subDir.name
+                        _uiState.update { it.copy(busyLabel = "Fetching folder \"${entry.name}\"…", transferProgress = null) }
+                        val children = diskClient.listFolderChildren(token, entry.id)
+                        for (child in children) {
+                            downloadRecursively(child, subDir)
+                        }
+                    } else {
+                        _uiState.update {
+                            it.copy(
+                                busyLabel = "${if (moveFromDrive) "Moving" else "Downloading"} \"${entry.name}\"…",
+                                transferProgress = 0f,
+                            )
+                        }
+                        val savedFile = diskClient.downloadFileToDir(
+                            accessToken = token,
+                            entry = entry,
+                            destDir = targetLocalDir,
+                            overwrite = false,
+                            onProgress = { frac ->
+                                _uiState.update { st -> st.copy(transferProgress = frac) }
+                            },
+                        )
+                        downloadedFileCount++
+                        lastSavedName = savedFile.name
+                    }
+                }
+
+                valid.forEach { entry ->
+                    downloadRecursively(entry, destDir)
+                    if (moveFromDrive) {
+                        diskClient.setTrashed(token, entry.id, trashed = true)
+                    }
+                }
+
                 val destLabel = when (destDir.absolutePath.trimEnd('/')) {
                     "/storage/emulated/0", "/sdcard" -> "Internal Storage"
                     else -> destDir.name.ifBlank { "Internal Storage" }
                 }
-                val summary = "Downloaded \"${savedFile.name}\" to $destLabel"
+                val verb = if (moveFromDrive) "Moved" else "Downloaded"
+                val summary = when {
+                    createdFolderCount > 0 -> "$verb $downloadedFileCount file(s) & $createdFolderCount folder(s) to $destLabel"
+                    downloadedFileCount == 1 -> "$verb \"$lastSavedName\" to $destLabel"
+                    else -> "$verb $downloadedFileCount files to $destLabel"
+                }
                 recordTransfer(
-                    title = "Downloaded \"${savedFile.name}\"",
-                    subtitle = "Saved to $destLabel",
+                    title = summary,
+                    subtitle = if (moveFromDrive) "Moved from Drive to $destLabel" else "Saved to $destLabel",
                     direction = DriveTransferDirection.IMPORTED,
                 )
                 appLogger.log(AppLogCategory.DRIVE, summary)
@@ -612,10 +875,15 @@ class GoogleDriveViewModel(application: Application) : AndroidViewModel(applicat
                         isBusy = false,
                         busyLabel = null,
                         transferProgress = null,
+                        selectedEntryIds = emptySet(),
+                        clipboard = if (clearClipboardOnSuccess) null else it.clipboard,
                         localFilesChangedNonce = it.localFilesChangedNonce + 1L,
                     )
                 }
                 notify(summary)
+                if (moveFromDrive) {
+                    refreshCurrentFolder(refreshQuota = true)
+                }
             }
         }
     }
@@ -723,19 +991,26 @@ class GoogleDriveViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun trashEntry(entry: DriveDiskEntry) {
-        if (_uiState.value.isBusy) return
+        trashEntries(listOf(entry))
+    }
+
+    fun trashEntries(entries: List<DriveDiskEntry>) {
+        if (entries.isEmpty() || _uiState.value.isBusy) return
+        val label = if (entries.size == 1) "\"${entries.first().name}\"" else "${entries.size} items"
         viewModelScope.launch {
-            _uiState.update { it.copy(isBusy = true, busyLabel = "Moving \"${entry.name}\" to Drive Trash…", error = null) }
+            _uiState.update { it.copy(isBusy = true, busyLabel = "Moving $label to Drive Trash…", error = null) }
             runWithToken(
                 onError = { msg ->
                     _uiState.update { it.copy(isBusy = false, busyLabel = null, error = msg) }
                     notify(msg)
                 },
             ) { token ->
-                diskClient.setTrashed(token, entry.id, trashed = true)
-                appLogger.log(AppLogCategory.DRIVE, "Moved \"${entry.name}\" to Google Drive Trash")
-                _uiState.update { it.copy(isBusy = false, busyLabel = null) }
-                notify("Moved \"${entry.name}\" to Drive Trash")
+                entries.forEach { entry ->
+                    diskClient.setTrashed(token, entry.id, trashed = true)
+                }
+                appLogger.log(AppLogCategory.DRIVE, "Moved $label to Google Drive Trash")
+                _uiState.update { it.copy(isBusy = false, busyLabel = null, selectedEntryIds = emptySet()) }
+                notify("Moved $label to Drive Trash")
                 refreshCurrentFolder(refreshQuota = true)
             }
         }
@@ -1101,6 +1376,17 @@ class GoogleDriveViewModel(application: Application) : AndroidViewModel(applicat
         var index = 1
         while (candidate.exists()) {
             candidate = File(dir, "$stem ($index)$ext")
+            index++
+        }
+        return candidate
+    }
+
+    private fun resolveUniqueDirectory(parentDir: File, desiredName: String): File {
+        var candidate = File(parentDir, desiredName)
+        if (!candidate.exists()) return candidate
+        var index = 1
+        while (candidate.exists()) {
+            candidate = File(parentDir, "$desiredName ($index)")
             index++
         }
         return candidate
