@@ -165,6 +165,19 @@ fun Modifier.folioThemeBackdrop(
             )
         }
 
+        ThemeStyle.IOS -> {
+            val alpha = if (darkTheme) 0.14f else 0.10f
+            drawRect(
+                brush = Brush.verticalGradient(
+                    colors = listOf(
+                        primary.copy(alpha = alpha * 0.5f),
+                        Color.Transparent,
+                        secondary.copy(alpha = alpha * 0.35f),
+                    ),
+                ),
+            )
+        }
+
         ThemeStyle.MATERIAL, ThemeStyle.NORDIC, ThemeStyle.OBSIDIAN -> Unit
     }
 }
@@ -341,6 +354,24 @@ private fun applyTextAndStyleOverrides(
                 outlineVariant = lerp(result.outlineVariant, result.primary, 0.22f),
             )
         }
+    } else if (config.themeStyle == ThemeStyle.IOS) {
+        result = if (darkTheme) {
+            result.copy(
+                surface = result.surface.copy(alpha = 0.88f),
+                surfaceContainerLow = result.surfaceContainerLow.copy(alpha = 0.86f),
+                surfaceContainer = result.surfaceContainer.copy(alpha = 0.90f),
+                outline = Color(0xFF48484A),
+                outlineVariant = Color(0xFF38383A),
+            )
+        } else {
+            result.copy(
+                surface = Color.White.copy(alpha = 0.92f),
+                surfaceContainerLow = Color.White.copy(alpha = 0.94f),
+                surfaceContainer = Color(0xFFE9E9EE).copy(alpha = 0.92f),
+                outline = Color(0xFFC6C6C8),
+                outlineVariant = Color(0xFFD1D1D6),
+            )
+        }
     } else if (config.themeStyle == ThemeStyle.NEON && darkTheme) {
         result = result.copy(
             outline = lerp(result.outline, result.primary, 0.45f),
@@ -424,6 +455,17 @@ private fun buildCustomColorScheme(
                 outline = lerp(Color(0xFF3B487E), seedPrimary, 0.35f),
                 outlineVar = lerp(Color(0xFF242D54), seedPrimary, 0.24f),
                 onSurfVar = Color(0xFFAEBCE0),
+            )
+            config.themeStyle == ThemeStyle.IOS -> SurfaceTokens(
+                bg = Color(0xFF000000),
+                surf = Color(0xFF1C1C1E),
+                surfLow = Color(0xFF1C1C1E),
+                surfCont = Color(0xFF2C2C2E),
+                surfHigh = Color(0xFF3A3A3C),
+                surfHighest = Color(0xFF48484A),
+                outline = Color(0xFF545458),
+                outlineVar = Color(0xFF38383A),
+                onSurfVar = Color(0xFF98989F),
             )
             config.surfaceStyle == SurfaceStyle.CRISP_NEUTRAL || config.themeStyle == ThemeStyle.NORDIC -> SurfaceTokens(
                 bg = Color(0xFF0F131A),
@@ -543,6 +585,17 @@ private fun buildCustomColorScheme(
                 outline = Color(0xFFDAB6A1),
                 outlineVar = Color(0xFFF0D8C8),
                 onSurfVar = Color(0xFF6B5347),
+            )
+            config.themeStyle == ThemeStyle.IOS -> SurfaceTokens(
+                bg = Color(0xFFF2F2F7),
+                surf = Color(0xFFFFFFFF),
+                surfLow = Color(0xFFFFFFFF),
+                surfCont = Color(0xFFE5E5EA),
+                surfHigh = Color(0xFFD1D1D6),
+                surfHighest = Color(0xFFC7C7CC),
+                outline = Color(0xFFC6C6C8),
+                outlineVar = Color(0xFFD1D1D6),
+                onSurfVar = Color(0xFF636366),
             )
             config.surfaceStyle == SurfaceStyle.CRISP_NEUTRAL || config.themeStyle == ThemeStyle.NORDIC -> SurfaceTokens(
                 bg = Color(0xFFF4F7FA),
