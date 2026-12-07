@@ -879,22 +879,23 @@ private fun SmbProfileDialog(
                     OutlinedTextField(
                         value = domain,
                         onValueChange = { domain = it },
-                        label = { Text("Domain / Workgroup (Optional)") },
-                        placeholder = { Text("WORKGROUP") },
+                        label = { Text("Domain (Optional)") },
+                        placeholder = { Text("Leave blank for Windows / Microsoft Account") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
                     OutlinedTextField(
                         value = username,
                         onValueChange = { username = it },
-                        label = { Text("Windows Username") },
+                        label = { Text("Windows Username or Microsoft Email") },
+                        placeholder = { Text("name@outlook.com or local user") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
                     OutlinedTextField(
                         value = password,
                         onValueChange = { password = it },
-                        label = { Text("Password") },
+                        label = { Text("Account Password (Not PIN)") },
                         singleLine = true,
                         visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
                         trailingIcon = {
@@ -906,6 +907,11 @@ private fun SmbProfileDialog(
                             }
                         },
                         modifier = Modifier.fillMaxWidth(),
+                    )
+                    Text(
+                        text = "Tip: For a Windows PC signed into a Microsoft Account, use your full email and Microsoft account password (not your Windows Hello PIN or 5-letter user folder name).",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
 

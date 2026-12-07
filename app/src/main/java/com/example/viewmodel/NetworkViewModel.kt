@@ -808,7 +808,14 @@ class NetworkViewModel(application: Application) : AndroidViewModel(application)
     fun connectSmb(profile: SmbServerProfile) {
         viewModelScope.launch {
             _uiState.update { it.copy(isSmbBusy = true, smbError = null) }
-            appLogger.log(AppLogCategory.NETWORK, "SMB connecting to \\\\${profile.host}\\${profile.shareName}")
+            val authSummary = if (profile.guest) {
+                "guest"
+            } else {
+                val dom = profile.domain.trim().ifBlank { "<blank>" }
+                val usr = profile.username.trim().ifBlank { "<anonymous>" }
+                "user=$usr, domain=$dom"
+            }
+            appLogger.log(AppLogCategory.NETWORK, "SMB connecting to \\\\${profile.host}\\${profile.shareName} ($authSummary)")
             val connRes = smbManager.connect(profile)
             connRes.onSuccess { initialPath ->
                 smbManager.listDirectory(initialPath).onSuccess { (pwd, entries) ->
@@ -825,14 +832,14 @@ class NetworkViewModel(application: Application) : AndroidViewModel(application)
                     emitFeedback("Connected to \\\\${profile.host}\\${profile.shareName}")
                 }.onFailure { err ->
                     smbManager.disconnect()
-                    val msg = err.message ?: "Failed to browse SMB share"
-                    appLogger.logError(AppLogCategory.NETWORK, "SMB list failed", err)
+                    val msg = SmbClientManager.formatSmbError(err, profile)
+                    appLogger.logError(AppLogCategory.NETWORK, "SMB list failed ($msg)", err)
                     _uiState.update { it.copy(isSmbBusy = false, smbError = msg) }
                     emitFeedback(msg)
                 }
             }.onFailure { err ->
-                val msg = err.message ?: "SMB connection failed"
-                appLogger.logError(AppLogCategory.NETWORK, "SMB connect failed (\\\\${profile.host}\\${profile.shareName})", err)
+                val msg = SmbClientManager.formatSmbError(err, profile)
+                appLogger.logError(AppLogCategory.NETWORK, "SMB connect failed (\\\\${profile.host}\\${profile.shareName}): $msg", err)
                 _uiState.update { it.copy(isSmbBusy = false, smbError = msg) }
                 emitFeedback(msg)
             }

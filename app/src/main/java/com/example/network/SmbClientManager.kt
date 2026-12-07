@@ -6,6 +6,7 @@ import com.hierynomus.msdtyp.AccessMask
 import com.hierynomus.msfscc.FileAttributes
 import com.hierynomus.mssmb2.SMB2CreateDisposition
 import com.hierynomus.mssmb2.SMB2ShareAccess
+import com.hierynomus.security.bc.BCSecurityProvider
 import com.hierynomus.smbj.SMBClient
 import com.hierynomus.smbj.SmbConfig
 import com.hierynomus.smbj.auth.AuthenticationContext
@@ -47,21 +48,24 @@ class SmbClientManager {
                 require(profile.shareName.isNotBlank()) { "Share name is required (e.g. Users, Public, Media)" }
 
                 val config = SmbConfig.builder()
+                    .withSecurityProvider(BCSecurityProvider())
+                    .withMultiProtocolNegotiate(true)
                     .withTimeout(12, TimeUnit.SECONDS)
                     .withSoTimeout(15, TimeUnit.SECONDS)
                     .build()
                 val client = SMBClient(config)
                 val conn = client.connect(profile.host.trim(), profile.port.coerceIn(1, 65535))
-                val auth = when {
-                    profile.guest -> AuthenticationContext.guest()
-                    profile.username.isBlank() -> AuthenticationContext.anonymous()
-                    else -> AuthenticationContext(
-                        profile.username.trim(),
-                        profile.password.toCharArray(),
-                        profile.domain.trim().ifBlank { null },
-                    )
+                val primaryAuth = buildAuthContext(profile)
+                val sess = try {
+                    conn.authenticate(primaryAuth)
+                } catch (primaryErr: Throwable) {
+                    val fallbackAuth = buildFallbackAuthContext(profile, primaryAuth, primaryErr)
+                    if (fallbackAuth != null) {
+                        conn.authenticate(fallbackAuth)
+                    } else {
+                        throw primaryErr
+                    }
                 }
-                val sess = conn.authenticate(auth)
                 val share = sess.connectShare(profile.shareName.trim()) as? DiskShare
                     ?: throw IllegalStateException("\"${profile.shareName}\" is not a file share")
 
@@ -228,6 +232,83 @@ class SmbClientManager {
     }
 
     companion object {
+        internal fun buildAuthContext(profile: SmbServerProfile): AuthenticationContext {
+            if (profile.guest) return AuthenticationContext.guest()
+            val rawUser = profile.username.trim()
+            if (rawUser.isBlank()) return AuthenticationContext.anonymous()
+
+            val explicitDomain = profile.domain.trim()
+            val (parsedUser, parsedDomain) = if (rawUser.contains('\\')) {
+                val dom = rawUser.substringBefore('\\').trim()
+                val usr = rawUser.substringAfter('\\').trim()
+                usr to explicitDomain.ifBlank { dom }
+            } else if (rawUser.contains('@')) {
+                // Microsoft Account / UPN logins fail if domain is set to WORKGROUP.
+                val dom = if (explicitDomain.equals("WORKGROUP", ignoreCase = true)) "" else explicitDomain
+                rawUser to dom
+            } else {
+                rawUser to explicitDomain
+            }
+
+            return AuthenticationContext(
+                parsedUser,
+                profile.password.toCharArray(),
+                parsedDomain,
+            )
+        }
+
+        private fun buildFallbackAuthContext(
+            profile: SmbServerProfile,
+            primary: AuthenticationContext,
+            err: Throwable,
+        ): AuthenticationContext? {
+            if (profile.guest || primary.username.isNullOrBlank()) return null
+            val raw = generateSequence(err) { it.cause }
+                .mapNotNull { it.message }
+                .joinToString(" | ")
+                .lowercase(Locale.ROOT)
+            // Only attempt a single domain normalization retry on STATUS_LOGON_FAILURE (never on lockout 0xc0000234).
+            val isLogonFailure = "0xc000006d" in raw || "status_logon_failure" in raw
+            if (!isLogonFailure) return null
+
+            val user = primary.username
+            val dom = primary.domain.orEmpty()
+            return when {
+                user.contains('@') && dom.isBlank() ->
+                    AuthenticationContext(user, profile.password.toCharArray(), "MicrosoftAccount")
+                user.contains('@') && dom.equals("MicrosoftAccount", ignoreCase = true) ->
+                    AuthenticationContext(user, profile.password.toCharArray(), "")
+                !user.contains('@') && dom.equals("WORKGROUP", ignoreCase = true) ->
+                    AuthenticationContext(user, profile.password.toCharArray(), "")
+                else -> null
+            }
+        }
+
+        fun formatSmbError(err: Throwable, profile: SmbServerProfile? = null): String {
+            val raw = generateSequence(err) { it.cause }
+                .mapNotNull { it.message }
+                .joinToString(" | ")
+            val lower = raw.lowercase(Locale.ROOT)
+            val shareHint = profile?.shareName?.takeIf { it.isNotBlank() }?.let { "\"$it\"" } ?: "the share"
+            return when {
+                "0xc0000234" in lower || "status_account_locked_out" in lower ->
+                    "Windows account is temporarily locked after too many failed sign-ins (0xc0000234). Wait ~10 minutes, then sign in with your full Microsoft Account email & account password (not your PIN), or a local Windows account."
+                "0xc000006d" in lower || "status_logon_failure" in lower ->
+                    "Windows rejected the credentials (STATUS_LOGON_FAILURE / 0xc000006d). For a Windows Microsoft Account, use your full email address and Microsoft account password — not your Windows Hello PIN or 5-letter C:\\Users folder name — and leave Domain blank."
+                "0xc00000cc" in lower || "status_bad_network_name" in lower ->
+                    "Share $shareHint was not found on ${profile?.host ?: "the host"} (STATUS_BAD_NETWORK_NAME). Verify the exact share name in Windows folder Sharing settings."
+                "0xc0000022" in lower || "status_access_denied" in lower ->
+                    "Access denied to $shareHint (STATUS_ACCESS_DENIED). Make sure your Windows user has Read/Change permissions in both the Sharing and Security tabs."
+                "0xc0000072" in lower || "status_account_disabled" in lower ->
+                    "This Windows account is disabled (0xc0000072). Enable the account on Windows or use another user."
+                "0xc0000071" in lower || "0xc0000224" in lower || "password_expired" in lower ->
+                    "Windows requires a password update for this account before SMB sign-in (0xc0000071)."
+                "0xc000015b" in lower || "logon_type_not_granted" in lower ->
+                    "This user is not allowed to sign in over the network (0xc000015b). Check Windows local security policy or share permissions."
+                else -> err.message ?: "SMB connection failed"
+            }
+        }
+
         fun normalizeSmbPath(raw: String): String {
             return raw.trim()
                 .replace('/', '\\')
@@ -254,7 +335,7 @@ class SmbClientManager {
             val prefix = "${parts[0]}.${parts[1]}.${parts[2]}"
             val selfLastOctet = parts[3].toIntOrNull() ?: -1
 
-            val semaphore = Semaphore(36)
+            val semaphore = Semaphore(48)
             val found = mutableListOf<DiscoveredLanHost>()
             val listLock = Mutex()
 
@@ -266,8 +347,8 @@ class SmbClientManager {
                             semaphore.withPermit {
                                 val targetIp = "$prefix.$octet"
                                 val startNs = System.nanoTime()
-                                val smbOpen = probeTcpPort(targetIp, 445, timeoutMs = 240)
-                                val ftpOpen = probeTcpPort(targetIp, 21, timeoutMs = 180)
+                                val smbOpen = probeTcpPort(targetIp, 445, timeoutMs = 480)
+                                val ftpOpen = probeTcpPort(targetIp, 21, timeoutMs = 260)
                                 if (smbOpen || ftpOpen) {
                                     val elapsedMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(1L)
                                     val hostName = runCatching {
