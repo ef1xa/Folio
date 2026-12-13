@@ -23,6 +23,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.DriveFileMove
 import androidx.compose.material.icons.rounded.AddCircleOutline
 import androidx.compose.material.icons.rounded.AddToDrive
+import androidx.compose.material.icons.rounded.AdminPanelSettings
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ContentCut
@@ -283,10 +284,12 @@ fun FileOptionsSheet(
     pinnedFoldersEnabled: Boolean = true,
     isPinned: Boolean = false,
     fileInspectorEnabled: Boolean = true,
+    showRootPermissions: Boolean = false,
     onDismiss: () -> Unit,
     onOpen: () -> Unit,
     onTogglePin: () -> Unit = {},
     onInspectDetails: () -> Unit = {},
+    onEditPermissions: () -> Unit = {},
     onMoveTo: () -> Unit,
     onCopyTo: () -> Unit,
     onCutTo: () -> Unit,
@@ -498,6 +501,20 @@ fun FileOptionsSheet(
                         modifier = Modifier.testTag("sheet_toggle_pin_folder"),
                     ) {
                         onDismiss(); onTogglePin()
+                    }
+                }
+                if (showRootPermissions) {
+                    SheetActionRow(
+                        icon = Icons.Rounded.AdminPanelSettings,
+                        label = "Permissions (chmod / chown)",
+                        subtitle = listOfNotNull(item.permissions, item.ownerGroup)
+                            .joinToString(" · ")
+                            .ifBlank { "Change POSIX mode & ownership via su" },
+                        accent = MaterialTheme.colorScheme.error,
+                        showDivider = true,
+                        modifier = Modifier.testTag("sheet_root_permissions"),
+                    ) {
+                        onDismiss(); onEditPermissions()
                     }
                 }
                 if (fileInspectorEnabled) {

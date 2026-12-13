@@ -48,6 +48,7 @@ data class UserPrefsState(
     val showHiddenFiles: Boolean = false,
     val showFolderSizes: Boolean = true,
     val showFileTimestamps: Boolean = false,
+    val rootModeEnabled: Boolean = false,
     val themeConfig: ThemeConfig = ThemeConfig(),
     val filesTabConfig: FilesTabConfig = FilesTabConfig(),
     val settingsLastSavedAt: Long = 0L,
@@ -76,6 +77,7 @@ class WorkspacePreferences(private val context: Context) {
         val SHOW_HIDDEN_FILES = booleanPreferencesKey("show_hidden_files")
         val SHOW_FOLDER_SIZES = booleanPreferencesKey("show_folder_sizes")
         val SHOW_FILE_TIMESTAMPS = booleanPreferencesKey("show_file_timestamps")
+        val ROOT_MODE_ENABLED = booleanPreferencesKey("root_mode_enabled")
 
         // Theme customization keys
         val THEME_MODE = stringPreferencesKey("theme_mode")
@@ -224,6 +226,7 @@ class WorkspacePreferences(private val context: Context) {
             showHiddenFiles = prefs[Keys.SHOW_HIDDEN_FILES] ?: false,
             showFolderSizes = prefs[Keys.SHOW_FOLDER_SIZES] ?: true,
             showFileTimestamps = prefs[Keys.SHOW_FILE_TIMESTAMPS] ?: false,
+            rootModeEnabled = prefs[Keys.ROOT_MODE_ENABLED] ?: false,
             themeConfig = themeConfig,
             filesTabConfig = filesTabConfig,
             settingsLastSavedAt = prefs[Keys.SETTINGS_LAST_SAVED_AT] ?: 0L,
@@ -358,6 +361,10 @@ class WorkspacePreferences(private val context: Context) {
         context.folioDataStore.edit { it[Keys.SHOW_FILE_TIMESTAMPS] = show }
     }
 
+    suspend fun setRootModeEnabled(enabled: Boolean) {
+        context.folioDataStore.edit { it[Keys.ROOT_MODE_ENABLED] = enabled }
+    }
+
     suspend fun saveThemeConfig(config: ThemeConfig) {
         context.folioDataStore.edit { prefs ->
             prefs[Keys.THEME_MODE] = config.themeMode.name
@@ -428,6 +435,7 @@ class WorkspacePreferences(private val context: Context) {
             prefs[Keys.SHOW_HIDDEN_FILES] = state.showHiddenFiles
             prefs[Keys.SHOW_FOLDER_SIZES] = state.showFolderSizes
             prefs[Keys.SHOW_FILE_TIMESTAMPS] = state.showFileTimestamps
+            prefs[Keys.ROOT_MODE_ENABLED] = state.rootModeEnabled
 
             val theme = state.themeConfig
             prefs[Keys.THEME_MODE] = theme.themeMode.name

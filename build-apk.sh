@@ -26,7 +26,19 @@ else
   exit 1
 fi
 
-GRADLE_FLAGS=(--no-daemon --stacktrace -Dorg.gradle.jvmargs="-Xmx3g -Dfile.encoding=UTF-8")
+# Compute a strictly increasing monotonic versionCode (10-second UTC ticks since 2025-01-01)
+# matching app/build.gradle.kts so every build updates cleanly over the previous one.
+if [ -z "${VERSION_CODE:-}" ]; then
+  NOW_UTC="$(date -u +%s)"
+  COMPUTED_CODE=$(( (NOW_UTC - 1735689600) / 10 ))
+  if [ "$COMPUTED_CODE" -lt 3 ]; then
+    COMPUTED_CODE=3
+  fi
+  VERSION_CODE="$COMPUTED_CODE"
+fi
+export VERSION_CODE
+
+GRADLE_FLAGS=(--no-daemon --stacktrace -Dorg.gradle.jvmargs="-Xmx3g -Dfile.encoding=UTF-8" "-PVERSION_CODE=${VERSION_CODE}")
 
 ensure_debug_keystore() {
   if [ ! -f "$SCRIPT_DIR/debug.keystore" ]; then

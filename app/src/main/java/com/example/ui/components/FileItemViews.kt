@@ -302,7 +302,15 @@ fun DraggableFileListRow(
                     }
                 }
 
-                val subtitle = if (item.isDirectory) {
+                val subtitle = if (item.isRootItem) {
+                    buildList {
+                        if (!item.permissions.isNullOrBlank()) add(item.permissions)
+                        if (!item.ownerGroup.isNullOrBlank()) add(item.ownerGroup)
+                        if (!item.isDirectory && filesTabConfig.showFileSizes) add(formatFileSize(item.sizeBytes))
+                        if (!item.symlinkTarget.isNullOrBlank()) add("→ ${item.symlinkTarget}")
+                        if (showTimestamp && item.lastModified > 0L) add(formatTimestamp(item.lastModified))
+                    }.joinToString(" · ")
+                } else if (item.isDirectory) {
                     val countText = if (item.childCount == 1) "1 item" else "${item.childCount} items"
                     val sizePart = if (filesTabConfig.showFileSizes) {
                         when {

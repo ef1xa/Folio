@@ -10,8 +10,15 @@ import com.example.data.AppLogCategory
 import com.example.data.AppLogEntry
 import com.example.data.AppLogLevel
 import com.example.data.AppLogger
+import com.example.data.AppUpdateController
+import com.example.data.AppUpdateUiState
 import com.example.data.ArchiveManager
 import com.example.data.FileRepository
+import com.example.data.RootAvailability
+import com.example.data.RootFilePermissions
+import com.example.data.RootMountInfo
+import com.example.data.RootShellManager
+import com.example.data.RootStatus
 import com.example.data.SafUsbRepository
 import com.example.data.SettingsBackupManager
 import com.example.data.StorageCleaner
@@ -32,6 +39,7 @@ import com.example.model.FilesQuickFilter
 import com.example.model.FilesTabConfig
 import com.example.model.FolioNotificationClassifier
 import com.example.model.FolioNotificationItem
+import com.example.model.ROOT_DRIVE_ID
 import com.example.model.SortOption
 import com.example.model.StorageCategoryStats
 import com.example.model.StorageDrive
@@ -139,6 +147,11 @@ data class FileManagerUiState(
     val showHiddenFiles: Boolean = false,
     val showFolderSizes: Boolean = true,
     val showFileTimestamps: Boolean = false,
+    val rootModeEnabled: Boolean = false,
+    val rootStatus: RootStatus = RootStatus(),
+    val isCheckingRoot: Boolean = false,
+    val currentRootMountInfo: RootMountInfo? = null,
+    val isRemountingRoot: Boolean = false,
     val themeConfig: ThemeConfig = ThemeConfig(),
     val filesTabConfig: FilesTabConfig = FilesTabConfig(),
     val filesQuickFilter: FilesQuickFilter = FilesQuickFilter.ALL,
@@ -153,6 +166,8 @@ data class FileManagerUiState(
     val unreadNotificationCount: Int get() = notifications.count { !it.isRead }
     val activeDrive: StorageDrive?
         get() = drives.firstOrNull { it.id == activeDriveId } ?: drives.firstOrNull()
+    val isRootDriveActive: Boolean
+        get() = activeDrive?.isRoot == true
     val activeRootLabel: String
         get() = activeDrive?.label ?: "Internal Storage"
 }
@@ -161,7 +176,10 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
 
     val repository = FileRepository(application)
     val safUsb = SafUsbRepository(application)
+    val rootShell = RootShellManager(application)
     val appLogger = AppLogger.getInstance(application)
+    val appUpdateController = AppUpdateController(application, appLogger)
+    val appUpdateState: StateFlow<AppUpdateUiState> = appUpdateController.uiState
     private val preferences = WorkspacePreferences(application)
     private val settingsBackup = SettingsBackupManager(application)
 
@@ -178,7 +196,9 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     private var transferJob: Job? = null
     private var conflictDeferred: CompletableDeferred<ConflictResolution>? = null
     private var viewingSafOrigin: Pair<String, String>? = null // (localCachePath, safDocUri)
+    private var viewingRootOrigin: Pair<String, String>? = null // (localCachePath, rootPath)
     private var hasInitializedOnce = false
+    private var hasAutoVerifiedRoot = false
 
     private val _uiState = MutableStateFlow(
         run {
@@ -224,12 +244,17 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                         showHiddenFiles = prefs.showHiddenFiles,
                         showFolderSizes = prefs.showFolderSizes,
                         showFileTimestamps = prefs.showFileTimestamps,
+                        rootModeEnabled = prefs.rootModeEnabled,
                         themeConfig = prefs.themeConfig,
                         filesTabConfig = prefs.filesTabConfig,
                         filesQuickFilter = if (prefs.filesTabConfig.showCategoryFilterBar) it.filesQuickFilter else FilesQuickFilter.ALL,
                         settingsLastSavedAt = prefs.settingsLastSavedAt,
                         hasSavedSettingsSnapshot = settingsBackup.hasSavedSnapshot(),
                     )
+                }
+                if (prefs.rootModeEnabled && !hasAutoVerifiedRoot) {
+                    hasAutoVerifiedRoot = true
+                    recheckRootAccess(silent = true)
                 }
                 val needsFullReload = !hasInitializedOnce ||
                     prev.sortOption != prefs.sortOption ||
@@ -248,6 +273,11 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                 _uiState.update { it.copy(appLogEntries = entries) }
             }
         }
+    }
+
+    override fun onCleared() {
+        appUpdateController.dispose()
+        super.onCleared()
     }
 
     fun setQuickShelfHeightDp(heightDp: Float) {
@@ -321,6 +351,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
             showHiddenFiles = current.showHiddenFiles,
             showFolderSizes = current.showFolderSizes,
             showFileTimestamps = current.showFileTimestamps,
+            rootModeEnabled = current.rootModeEnabled,
             themeConfig = current.themeConfig,
             filesTabConfig = current.filesTabConfig,
             settingsLastSavedAt = current.settingsLastSavedAt,
@@ -689,8 +720,190 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         )
     }
 
+    private fun listAllDrives(
+        rootEnabled: Boolean = _uiState.value.rootModeEnabled,
+        rootStatus: RootStatus = _uiState.value.rootStatus,
+    ): List<StorageDrive> {
+        val base = repository.listStorageDrives()
+        return if (rootEnabled && rootStatus.isGranted) {
+            base + rootShell.buildRootDrive()
+        } else {
+            base
+        }
+    }
+
+    fun setRootModeEnabled(enabled: Boolean) {
+        if (!enabled) {
+            viewModelScope.launch { preferences.setRootModeEnabled(false) }
+            val leavingRoot = _uiState.value.activeDriveId == ROOT_DRIVE_ID
+            val baseDrives = repository.listStorageDrives()
+            val fallback = baseDrives.firstOrNull()
+            val fallbackRoot = File(fallback?.rootPath ?: repository.internalStorageRoot.absolutePath)
+            _uiState.update { state ->
+                if (leavingRoot) {
+                    state.copy(
+                        rootModeEnabled = false,
+                        currentRootMountInfo = null,
+                        drives = baseDrives,
+                        activeDriveId = fallback?.id ?: "internal_primary",
+                        currentDirPath = fallbackRoot.absolutePath,
+                        canNavigateUp = false,
+                        breadcrumbs = repository.buildBreadcrumbs(fallbackRoot, fallbackRoot, fallback?.label ?: "Internal Storage"),
+                        selectedPaths = emptySet(),
+                    )
+                } else {
+                    state.copy(
+                        rootModeEnabled = false,
+                        currentRootMountInfo = null,
+                        drives = baseDrives,
+                    )
+                }
+            }
+            appLogger.log(AppLogCategory.APP, "Root Mode disabled")
+            showFeedback("Root Explorer disabled")
+            if (leavingRoot) refreshAll()
+            return
+        }
+
+        // Enabling Root Mode: verify su access first
+        viewModelScope.launch {
+            _uiState.update { it.copy(isCheckingRoot = true) }
+            val status = rootShell.checkRootStatus()
+            if (status.isGranted) {
+                preferences.setRootModeEnabled(true)
+                val updatedDrives = listAllDrives(rootEnabled = true, rootStatus = status)
+                _uiState.update {
+                    it.copy(
+                        rootModeEnabled = true,
+                        rootStatus = status,
+                        isCheckingRoot = false,
+                        drives = updatedDrives,
+                    )
+                }
+                val mgr = status.managerName ?: "Superuser"
+                appLogger.log(AppLogCategory.APP, "Root access granted via $mgr (${status.suVersion ?: status.suBinaryPath})")
+                showFeedback("Root Explorer enabled ($mgr)")
+            } else {
+                preferences.setRootModeEnabled(false)
+                _uiState.update {
+                    it.copy(
+                        rootModeEnabled = false,
+                        rootStatus = status,
+                        isCheckingRoot = false,
+                        drives = repository.listStorageDrives(),
+                    )
+                }
+                appLogger.log(
+                    AppLogCategory.APP,
+                    "Root check failed (${status.availability}): ${status.errorMessage}",
+                    AppLogLevel.WARN,
+                )
+                showFeedback(status.errorMessage ?: "Root access unavailable")
+            }
+        }
+    }
+
+    fun recheckRootAccess(silent: Boolean = false) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isCheckingRoot = true) }
+            val status = rootShell.checkRootStatus()
+            val keepEnabled = _uiState.value.rootModeEnabled && status.isGranted
+            if (_uiState.value.rootModeEnabled && !status.isGranted) {
+                preferences.setRootModeEnabled(false)
+            }
+            val updatedDrives = listAllDrives(rootEnabled = keepEnabled, rootStatus = status)
+            _uiState.update {
+                it.copy(
+                    rootModeEnabled = keepEnabled,
+                    rootStatus = status,
+                    isCheckingRoot = false,
+                    drives = updatedDrives,
+                )
+            }
+            if (!silent) {
+                if (status.isGranted) {
+                    val mgr = status.managerName ?: "Superuser"
+                    appLogger.log(AppLogCategory.APP, "Root test succeeded: uid=0 via $mgr")
+                    showFeedback("Root access verified ($mgr · uid=0)")
+                } else {
+                    appLogger.log(
+                        AppLogCategory.APP,
+                        "Root test failed (${status.availability}): ${status.errorMessage}",
+                        AppLogLevel.WARN,
+                    )
+                    showFeedback(status.errorMessage ?: "Device is not rooted or permission was denied")
+                }
+            } else if (status.isGranted) {
+                refreshAll()
+            }
+        }
+    }
+
+    fun openRootDrive() {
+        val state = _uiState.value
+        if (!state.rootModeEnabled || !state.rootStatus.isGranted) {
+            showFeedback("Enable Root Mode in Settings first")
+            return
+        }
+        val drives = listAllDrives()
+        val rootDrive = drives.firstOrNull { it.isRoot } ?: rootShell.buildRootDrive()
+        openMountedDrive(rootDrive, drives)
+    }
+
+    fun remountCurrentRootPartition(readWrite: Boolean) {
+        val mountInfo = _uiState.value.currentRootMountInfo ?: return
+        if (_uiState.value.isRemountingRoot) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isRemountingRoot = true) }
+            rootShell.remount(mountInfo.mountPoint, readWrite)
+                .onSuccess { updated ->
+                    val label = if (readWrite) "R/W" else "R/O"
+                    appLogger.log(AppLogCategory.APP, "Remounted ${mountInfo.mountPoint} as $label")
+                    _uiState.update {
+                        it.copy(
+                            isRemountingRoot = false,
+                            currentRootMountInfo = updated ?: mountInfo.copy(isReadWrite = readWrite),
+                        )
+                    }
+                    showFeedback("Mounted ${mountInfo.mountPoint} as $label")
+                }
+                .onFailure { err ->
+                    appLogger.logError(AppLogCategory.APP, "Remount ${mountInfo.mountPoint} failed", err)
+                    _uiState.update { it.copy(isRemountingRoot = false) }
+                    showFeedback(err.message ?: "Remount failed")
+                }
+        }
+    }
+
+    suspend fun loadRootPermissions(path: String): Result<RootFilePermissions> {
+        return rootShell.getPermissions(path)
+    }
+
+    fun applyRootPermissions(
+        item: FileItem,
+        octalMode: String,
+        owner: String,
+        group: String,
+        recursive: Boolean,
+    ) {
+        viewModelScope.launch {
+            rootShell.applyPermissions(item.path, octalMode, owner, group, recursive)
+                .onSuccess {
+                    val recSuffix = if (recursive) " (recursive)" else ""
+                    appLogger.log(AppLogCategory.FILES, "Updated permissions on ${item.path}: $octalMode $owner:$group$recSuffix")
+                    showFeedback("Updated permissions on \"${item.name}\" ($octalMode)")
+                    refreshAll()
+                }
+                .onFailure { err ->
+                    appLogger.logError(AppLogCategory.FILES, "chmod/chown failed on ${item.path}", err)
+                    showFeedback(err.message ?: "Failed to update permissions")
+                }
+        }
+    }
+
     fun activeRootPath(): String {
         val drive = _uiState.value.activeDrive
+        if (drive?.isRoot == true) return "/"
         if (drive?.isSafDrive == true && !drive.safTreeUri.isNullOrBlank()) {
             return safUsb.rootDocUriString(Uri.parse(drive.safTreeUri))
         }
@@ -773,7 +986,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun refreshDrives(notify: Boolean = false) {
-        val drives = repository.listStorageDrives()
+        val drives = listAllDrives()
         val currentActiveId = _uiState.value.activeDriveId
         val activeStillMounted = drives.any { it.id == currentActiveId && it.isMounted && it.isDirectlyAccessible }
 
@@ -933,7 +1146,16 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
 
     fun selectDrive(drive: StorageDrive) {
         appLogger.log(AppLogCategory.NAV, "Select drive: ${drive.label} (id=${drive.id}, state=${drive.stateLabel}, mounted=${drive.isMounted})")
-        val latestDrives = repository.listStorageDrives()
+        val latestDrives = listAllDrives()
+        if (drive.isRoot) {
+            val rootDrive = latestDrives.firstOrNull { it.isRoot }
+            if (rootDrive != null) {
+                openMountedDrive(rootDrive, latestDrives)
+            } else {
+                showFeedback("Enable Root Mode in Settings to browse /")
+            }
+            return
+        }
         val resolved = latestDrives.firstOrNull { it.id == drive.id && it.isMounted && it.isDirectlyAccessible }
             ?: latestDrives.firstOrNull { !drive.rootPath.isNullOrBlank() && it.rootPath == drive.rootPath && it.isMounted }
             ?: if (drive.isRemovable) {
@@ -961,7 +1183,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         usbPollJob = viewModelScope.launch {
             repeat(4) {
                 delay(800L)
-                val refreshed = repository.listStorageDrives()
+                val refreshed = listAllDrives()
                 val ready = refreshed.firstOrNull { it.id == resolved.id && it.isMounted && it.isDirectlyAccessible }
                     ?: refreshed.firstOrNull { it.isRemovable && it.isMounted && it.isDirectlyAccessible }
                 if (ready != null) {
@@ -980,6 +1202,25 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     private fun openMountedDrive(drive: StorageDrive, latestDrives: List<StorageDrive>) {
+        if (drive.isRoot) {
+            _uiState.update {
+                it.copy(
+                    currentTab = AppTab.FILES,
+                    drives = latestDrives,
+                    activeDriveId = drive.id,
+                    currentDirPath = "/",
+                    canNavigateUp = false,
+                    breadcrumbs = rootShell.buildBreadcrumbs("/"),
+                    selectedPaths = emptySet(),
+                    isSearchActive = false,
+                    searchQuery = "",
+                    isLoading = true,
+                )
+            }
+            refreshAll()
+            return
+        }
+
         if (drive.isSafDrive && !drive.safTreeUri.isNullOrBlank()) {
             val treeUri = Uri.parse(drive.safTreeUri)
             val rootDocUri = safUsb.rootDocUriString(treeUri)
@@ -991,6 +1232,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                     currentDirPath = rootDocUri,
                     canNavigateUp = false,
                     breadcrumbs = safUsb.buildBreadcrumbs(treeUri, rootDocUri, drive.label),
+                    currentRootMountInfo = null,
                     selectedPaths = emptySet(),
                     isSearchActive = false,
                     searchQuery = "",
@@ -1011,6 +1253,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                 currentDirPath = root.absolutePath,
                 canNavigateUp = false,
                 breadcrumbs = repository.buildBreadcrumbs(root, root, drive.label),
+                currentRootMountInfo = null,
                 selectedPaths = emptySet(),
                 isSearchActive = false,
                 searchQuery = "",
@@ -1242,8 +1485,28 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun navigateToDirectory(path: String) {
+        if (_uiState.value.isRootDriveActive && !path.startsWith("content://")) {
+            val norm = rootShell.normalizePath(path)
+            appLogger.log(AppLogCategory.NAV, "Opened root folder: $norm")
+            _uiState.update {
+                it.copy(
+                    currentTab = AppTab.FILES,
+                    activeDriveId = ROOT_DRIVE_ID,
+                    currentDirPath = norm,
+                    canNavigateUp = norm != "/",
+                    breadcrumbs = rootShell.buildBreadcrumbs(norm),
+                    selectedPaths = emptySet(),
+                    isSearchActive = false,
+                    searchQuery = "",
+                    isLoading = true,
+                )
+            }
+            refreshAll()
+            return
+        }
+
         if (path.startsWith("content://")) {
-            val drives = _uiState.value.drives.ifEmpty { repository.listStorageDrives() }
+            val drives = _uiState.value.drives.ifEmpty { listAllDrives() }
             val matchingDrive = drives.firstOrNull { it.id == _uiState.value.activeDriveId && it.isSafDrive }
                 ?: drives.firstOrNull { drive ->
                     drive.isSafDrive && !drive.volumeUuid.isNullOrBlank() &&
@@ -1274,8 +1537,9 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         val canonicalDir = runCatching { dir.canonicalPath }.getOrDefault(dir.absolutePath)
 
         // Match which drive contains this directory
-        val drives = _uiState.value.drives.ifEmpty { repository.listStorageDrives() }
+        val drives = _uiState.value.drives.ifEmpty { listAllDrives() }
         val matchingDrive = drives.firstOrNull { drive ->
+            if (drive.isRoot) return@firstOrNull false
             val rp = drive.rootPath ?: return@firstOrNull false
             repository.isInsideRoot(dir, File(rp))
         }
@@ -1301,6 +1565,11 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
 
     fun navigateUp(): Boolean {
         val currentPath = _uiState.value.currentDirPath
+        if (_uiState.value.isRootDriveActive) {
+            val parent = rootShell.parentPath(currentPath) ?: return false
+            navigateToDirectory(parent)
+            return true
+        }
         if (currentPath.startsWith("content://")) {
             val safTree = _uiState.value.activeDrive?.safTreeUri ?: return false
             val parent = safUsb.parentDocUriString(Uri.parse(safTree), currentPath) ?: return false
@@ -1322,6 +1591,37 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
             return
         }
 
+        if (item.isRootItem) {
+            viewModelScope.launch {
+                showFeedback("Opening \"${item.name}\" as root…")
+                rootShell.materializeToCache(item)
+                    .onSuccess { cachedFile ->
+                        val localPreviewItem = item.copy(
+                            path = cachedFile.absolutePath,
+                            sizeBytes = cachedFile.length(),
+                        )
+                        viewingSafOrigin = null
+                        viewingRootOrigin = cachedFile.absolutePath to item.path
+                        notificationAutoDismissJob?.cancel()
+                        appLogger.log(AppLogCategory.VIEWER, "Opened root file: ${item.path}")
+                        _uiState.update {
+                            it.copy(
+                                viewingFile = localPreviewItem,
+                                viewerSiblingImages = if (item.type == FileType.IMAGE) listOf(localPreviewItem) else emptyList(),
+                                viewerSiblingAudio = if (item.type == FileType.AUDIO) listOf(localPreviewItem) else emptyList(),
+                                activeNotification = null,
+                                feedback = null,
+                            )
+                        }
+                    }
+                    .onFailure { err ->
+                        appLogger.logError(AppLogCategory.VIEWER, "Failed to open root file ${item.path}", err)
+                        showFeedback(err.message ?: "Could not open \"${item.name}\" as root")
+                    }
+            }
+            return
+        }
+
         if (item.isSafUri) {
             viewModelScope.launch {
                 showFeedback("Opening \"${item.name}\" from USB…")
@@ -1331,6 +1631,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                             path = cachedFile.absolutePath,
                             sizeBytes = cachedFile.length(),
                         )
+                        viewingRootOrigin = null
                         viewingSafOrigin = cachedFile.absolutePath to item.path
                         notificationAutoDismissJob?.cancel()
                         _uiState.update {
@@ -1351,6 +1652,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         }
 
         viewingSafOrigin = null
+        viewingRootOrigin = null
         appLogger.log(AppLogCategory.VIEWER, "Opened file: ${item.name} (${item.type.label}, ${formatFileSize(item.sizeBytes)})")
         // Open viewer IMMEDIATELY on single tap — no async delay, cannot be clobbered by DataStore refresh!
         val immediateSiblings = if (item.type == FileType.IMAGE) {
@@ -1568,6 +1870,22 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun onViewerFileModified() {
+        val rootOrigin = viewingRootOrigin
+        if (rootOrigin != null) {
+            val (localCachePath, rootFilePath) = rootOrigin
+            viewModelScope.launch {
+                rootShell.writeCacheBackToRoot(File(localCachePath), rootFilePath)
+                    .onSuccess {
+                        appLogger.log(AppLogCategory.FILES, "Saved root file edits to $rootFilePath")
+                    }
+                    .onFailure { err ->
+                        appLogger.logError(AppLogCategory.FILES, "Failed to save root edits to $rootFilePath", err)
+                        showFeedback(err.message ?: "Could not save edits back to root filesystem")
+                    }
+                refreshAll()
+            }
+            return
+        }
         val origin = viewingSafOrigin
         if (origin != null) {
             val (localCachePath, safDocUri) = origin
@@ -1584,6 +1902,19 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     fun createFolder(name: String) {
         viewModelScope.launch {
             val currentPath = _uiState.value.currentDirPath
+            if (_uiState.value.isRootDriveActive) {
+                rootShell.createDirectory(currentPath, name)
+                    .onSuccess { createdName ->
+                        appLogger.log(AppLogCategory.FILES, "Created root folder \"$createdName\" in $currentPath")
+                        showFeedback("Created folder \"$createdName\"")
+                        refreshAll()
+                    }
+                    .onFailure { err ->
+                        appLogger.logError(AppLogCategory.FILES, "Create root folder failed", err)
+                        showFeedback(err.message ?: "Could not create folder as root")
+                    }
+                return@launch
+            }
             val safTree = _uiState.value.activeDrive?.safTreeUri
             if (currentPath.startsWith("content://") && !safTree.isNullOrBlank()) {
                 safUsb.createFolder(Uri.parse(safTree), currentPath, name)
@@ -1620,8 +1951,47 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         transferJob = viewModelScope.launch {
             try {
                 val currentPath = _uiState.value.currentDirPath
-                val safTree = _uiState.value.activeDrive?.safTreeUri
                 val contentBytes = content.toByteArray(Charsets.UTF_8).size.toLong()
+                if (_uiState.value.isRootDriveActive) {
+                    val cleanName = rootShell.sanitizeName(name)
+                    if (cleanName.isBlank()) {
+                        showFeedback("File name cannot be empty")
+                        return@launch
+                    }
+                    val targetPath = rootShell.joinPath(currentPath, cleanName)
+                    val existing = rootShell.statPath(targetPath)
+                    if (existing != null) {
+                        val choice = awaitConflict(
+                            TransferConflict(
+                                fileName = cleanName,
+                                sourcePath = cleanName,
+                                destPath = targetPath,
+                                sourceSizeBytes = contentBytes,
+                                destSizeBytes = existing.sizeBytes,
+                                sourceLastModified = System.currentTimeMillis(),
+                                destLastModified = existing.lastModified,
+                                isDirectory = existing.isDirectory,
+                            )
+                        )
+                        if (choice == ConflictResolution.SKIP || choice == ConflictResolution.SKIP_ALL) {
+                            showFeedback("Skipped \"$cleanName\"")
+                            return@launch
+                        }
+                    }
+                    rootShell.createTextFile(currentPath, cleanName, content)
+                        .onSuccess { createdName ->
+                            val verb = if (existing != null) "Replaced" else "Created"
+                            appLogger.log(AppLogCategory.FILES, "$verb root file \"$createdName\" in $currentPath")
+                            showFeedback("$verb \"$createdName\"")
+                            refreshAll()
+                        }
+                        .onFailure { err ->
+                            appLogger.logError(AppLogCategory.FILES, "Create root file failed", err)
+                            showFeedback(err.message ?: "Could not create file as root")
+                        }
+                    return@launch
+                }
+                val safTree = _uiState.value.activeDrive?.safTreeUri
                 if (currentPath.startsWith("content://") && !safTree.isNullOrBlank()) {
                     val treeUri = Uri.parse(safTree)
                     val cleanName = safUsb.sanitizeName(name)
@@ -1708,6 +2078,19 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
 
     fun renameItem(item: FileItem, newName: String) {
         viewModelScope.launch {
+            if (item.isRootItem) {
+                rootShell.rename(item.path, newName)
+                    .onSuccess {
+                        appLogger.log(AppLogCategory.FILES, "Renamed root item \"${item.name}\" to \"$newName\"")
+                        showFeedback("Renamed to \"$newName\"")
+                        refreshAll()
+                    }
+                    .onFailure { err ->
+                        appLogger.logError(AppLogCategory.FILES, "Root rename failed", err)
+                        showFeedback(err.message ?: "Rename failed")
+                    }
+                return@launch
+            }
             if (item.isSafUri) {
                 safUsb.renameItem(item.path, newName)
                     .onSuccess {
@@ -1737,6 +2120,19 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
 
     fun duplicateItem(item: FileItem) {
         viewModelScope.launch {
+            if (item.isRootItem) {
+                rootShell.duplicate(item)
+                    .onSuccess { copyName ->
+                        appLogger.log(AppLogCategory.FILES, "Duplicated root item \"${item.name}\" as \"$copyName\"")
+                        showFeedback("Duplicated as \"$copyName\"")
+                        refreshAll()
+                    }
+                    .onFailure { err ->
+                        appLogger.logError(AppLogCategory.FILES, "Root duplicate failed", err)
+                        showFeedback(err.message ?: "Duplicate failed")
+                    }
+                return@launch
+            }
             repository.duplicateFile(item.file)
                 .onSuccess { copy ->
                     appLogger.log(AppLogCategory.FILES, "Duplicated \"${item.name}\" as \"${copy.name}\"")
@@ -1810,6 +2206,8 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         transferJob = viewModelScope.launch {
             val targetIsSaf = targetFolderPath.startsWith("content://")
             val anySourceIsSaf = items.any { it.isSafUri }
+            val anySourceIsRoot = items.any { it.isRootItem }
+            val targetIsRoot = !targetIsSaf && (_uiState.value.isRootDriveActive || !repository.isInsideAllowedStorage(File(targetFolderPath)))
 
             val reportProgress: (TransferProgressState) -> Unit = { progress ->
                 _uiState.update { it.copy(transferProgress = progress) }
@@ -1824,7 +2222,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
 
             val result = if (targetIsSaf || anySourceIsSaf) {
                 val targetSafTree = if (targetIsSaf) {
-                    val drives = _uiState.value.drives.ifEmpty { repository.listStorageDrives() }
+                    val drives = _uiState.value.drives.ifEmpty { listAllDrives() }
                     val matched = drives.firstOrNull { it.id == _uiState.value.activeDriveId && it.isSafDrive }
                         ?: drives.firstOrNull { d ->
                             d.isSafDrive && !d.volumeUuid.isNullOrBlank() &&
@@ -1839,6 +2237,16 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                     sources = items,
                     targetDirPath = targetFolderPath,
                     targetSafTreeUri = targetSafTree,
+                    isMove = isMove,
+                    operationLabel = operationLabel,
+                    destinationName = targetFolderName,
+                    onProgress = reportProgress,
+                    onConflict = ::awaitConflict,
+                )
+            } else if ((targetIsRoot || anySourceIsRoot) && _uiState.value.rootStatus.isGranted) {
+                rootShell.transferFiles(
+                    sources = items,
+                    targetDirPath = targetFolderPath,
                     isMove = isMove,
                     operationLabel = operationLabel,
                     destinationName = targetFolderName,
@@ -2069,6 +2477,16 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     fun moveItemsToParent(items: List<FileItem>) {
         val currentPath = _uiState.value.currentDirPath
         val rootLabel = _uiState.value.activeRootLabel
+        if (_uiState.value.isRootDriveActive) {
+            val parent = rootShell.parentPath(currentPath)
+            if (parent == null) {
+                showFeedback("Already at /")
+                return
+            }
+            val parentName = if (parent == "/") "/" else parent.substringAfterLast('/')
+            moveItemsToFolder(items, parent, parentName)
+            return
+        }
         if (currentPath.startsWith("content://")) {
             val safTree = _uiState.value.activeDrive?.safTreeUri ?: return
             val parent = safUsb.parentDocUriString(Uri.parse(safTree), currentPath)
@@ -2095,11 +2513,38 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
 
     fun deleteItems(items: List<FileItem>, forcePermanent: Boolean = false) {
         if (items.isEmpty()) return
-        val safItems = items.filter { it.isSafUri }
-        val localItems = items.filterNot { it.isSafUri }
+        val rootItems = items.filter { it.isRootItem }
+        val safItems = items.filter { it.isSafUri && !it.isRootItem }
+        val localItems = items.filterNot { it.isSafUri || it.isRootItem }
         val useRecycleBin = _uiState.value.recycleBinEnabled && !forcePermanent
 
         viewModelScope.launch {
+            if (rootItems.isNotEmpty() && localItems.isEmpty() && safItems.isEmpty()) {
+                rootShell.deleteItems(rootItems)
+                    .onSuccess { deleted ->
+                        val label = if (deleted == 1 && rootItems.size == 1) {
+                            "Deleted \"${rootItems.first().name}\" permanently as root"
+                        } else {
+                            "Deleted $deleted item(s) permanently as root"
+                        }
+                        appLogger.log(AppLogCategory.FILES, label)
+                        _uiState.update { state ->
+                            val closeViewer = state.viewingFile?.path in items.map { it.path }
+                            state.copy(
+                                selectedPaths = emptySet(),
+                                viewingFile = if (closeViewer) null else state.viewingFile,
+                            )
+                        }
+                        showFeedback(label)
+                        refreshAll()
+                    }
+                    .onFailure { err ->
+                        appLogger.logError(AppLogCategory.FILES, "Root delete failed", err)
+                        showFeedback(err.message ?: "Could not delete items as root")
+                    }
+                return@launch
+            }
+
             if (safItems.isNotEmpty() && localItems.isEmpty()) {
                 safUsb.deleteItems(safItems)
                     .onSuccess { deleted ->
@@ -2501,7 +2946,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
             val showFolderSizes = latestPrefs.showFolderSizes
             val pinnedPaths = latestPrefs.pinnedFolderPaths
             val allFilesGranted = repository.hasAllFilesAccess()
-            val drives = repository.listStorageDrives()
+            val drives = listAllDrives(snapshot.rootModeEnabled, snapshot.rootStatus)
 
             val activeDrive = drives.firstOrNull { it.id == snapshot.activeDriveId && it.isMounted && it.isDirectlyAccessible }
                 ?: drives.firstOrNull()
@@ -2513,8 +2958,44 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
             val dirItems: List<FileItem>
             val topFolders: List<FileItem>
             val activeRootForPins: File
+            var resolvedMountInfo: RootMountInfo? = null
 
-            if (activeDrive?.isSafDrive == true && !activeDrive.safTreeUri.isNullOrBlank()) {
+            if (activeDrive?.isRoot == true) {
+                activeRootForPins = repository.internalStorageRoot
+                val currentRootPath = if (snapshot.currentDirPath.startsWith("/") && !snapshot.currentDirPath.startsWith("content://")) {
+                    rootShell.normalizePath(snapshot.currentDirPath)
+                } else {
+                    "/"
+                }
+                resolvedCurrentPath = currentRootPath
+                resolvedCanNavigateUp = currentRootPath != "/"
+                resolvedBreadcrumbs = rootShell.buildBreadcrumbs(currentRootPath)
+                resolvedMountInfo = rootShell.getMountInfo(currentRootPath)
+                dirItems = if (snapshot.isSearchActive && snapshot.searchQuery.isNotBlank()) {
+                    rootShell.searchDirectory(currentRootPath, snapshot.searchQuery, sort, showHiddenFiles = true)
+                } else {
+                    rootShell.listDirectory(currentRootPath, sort, showHiddenFiles = showHidden || currentRootPath == "/")
+                }
+                topFolders = listOf(
+                    "/data",
+                    "/system",
+                    "/vendor",
+                    "/etc",
+                    "/sdcard",
+                    "/mnt",
+                ).map { quickPath ->
+                    FileItem(
+                        path = quickPath,
+                        relativePath = quickPath.trimStart('/'),
+                        name = quickPath.substringAfterLast('/'),
+                        isDirectory = true,
+                        sizeBytes = 0L,
+                        lastModified = 0L,
+                        type = FileType.FOLDER,
+                        isRootItem = true,
+                    )
+                }
+            } else if (activeDrive?.isSafDrive == true && !activeDrive.safTreeUri.isNullOrBlank()) {
                 activeRootForPins = repository.internalStorageRoot
                 val treeUri = Uri.parse(activeDrive.safTreeUri)
                 val rootUriStr = safUsb.rootDocUriString(treeUri)
@@ -2617,6 +3098,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                     currentDirPath = resolvedCurrentPath,
                     canNavigateUp = resolvedCanNavigateUp,
                     breadcrumbs = resolvedBreadcrumbs,
+                    currentRootMountInfo = resolvedMountInfo,
                     items = orderedDirItems,
                     allFolders = topFolders,
                     pinnedFolders = resolvedPinnedFolders,
@@ -2631,8 +3113,8 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
             }
 
             // Asynchronously populate inline recursive folder sizes when enabled
-            if (showFolderSizes && allFilesGranted) {
-                val localFolders = dirItems.filter { it.isDirectory && !it.isSafUri }
+            if (showFolderSizes && allFilesGranted && activeDrive?.isRoot != true) {
+                val localFolders = dirItems.filter { it.isDirectory && !it.isSafUri && !it.isRootItem }
                 if (localFolders.isNotEmpty()) {
                     folderSizeJob = viewModelScope.launch {
                         val sizes = repository.computeFolderSizes(localFolders, showHiddenFiles = showHidden)

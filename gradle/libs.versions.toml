@@ -48,6 +48,7 @@ commonsNet = "3.11.1"
 smbj = "0.13.0"
 zxingCore = "3.5.3"
 playServicesAuth = "21.3.0"
+playAppUpdate = "2.1.0"
 
 
 [libraries]
@@ -111,6 +112,8 @@ commons-net = { group = "commons-net", name = "commons-net", version.ref = "comm
 smbj = { group = "com.hierynomus", name = "smbj", version.ref = "smbj" }
 zxing-core = { group = "com.google.zxing", name = "core", version.ref = "zxingCore" }
 play-services-auth = { group = "com.google.android.gms", name = "play-services-auth", version.ref = "playServicesAuth" }
+play-app-update = { group = "com.google.android.play", name = "app-update", version.ref = "playAppUpdate" }
+play-app-update-ktx = { group = "com.google.android.play", name = "app-update-ktx", version.ref = "playAppUpdate" }
 
 
 [plugins]

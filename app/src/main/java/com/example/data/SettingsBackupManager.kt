@@ -102,6 +102,7 @@ class SettingsBackupManager(private val context: Context) {
                 put("showHiddenFiles", state.showHiddenFiles)
                 put("showFolderSizes", state.showFolderSizes)
                 put("showFileTimestamps", state.showFileTimestamps)
+                put("rootModeEnabled", state.rootModeEnabled)
             })
 
             val theme = state.themeConfig
@@ -231,6 +232,7 @@ class SettingsBackupManager(private val context: Context) {
             showHiddenFiles = general.optBoolean("showHiddenFiles", defaults.showHiddenFiles),
             showFolderSizes = general.optBoolean("showFolderSizes", defaults.showFolderSizes),
             showFileTimestamps = general.optBoolean("showFileTimestamps", defaults.showFileTimestamps),
+            rootModeEnabled = general.optBoolean("rootModeEnabled", defaults.rootModeEnabled),
             themeConfig = themeConfig,
             filesTabConfig = filesTabConfig,
             settingsLastSavedAt = root.optLong("savedAtMs", System.currentTimeMillis()),

@@ -67,6 +67,7 @@ import androidx.compose.material.icons.rounded.RestoreFromTrash
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Usb
 import androidx.compose.material.icons.rounded.ViewCarousel
 import androidx.compose.material.icons.rounded.Wifi
@@ -78,6 +79,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -90,6 +92,7 @@ import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -101,6 +104,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -118,6 +122,10 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.R
+import com.example.data.ApkInstallEvent
+import com.example.data.ApkStageResult
+import com.example.data.AppUpdateStatus
+import com.example.data.LocalApkInstaller
 import com.example.model.AppTab
 import com.example.model.ClipboardMode
 import com.example.model.FileItem
@@ -146,6 +154,7 @@ import com.example.ui.components.FolioNotificationCenterSheet
 import com.example.ui.components.FolioOperationDialog
 import com.example.ui.components.FormatUsbDriveDialog
 import com.example.ui.components.RenameItemDialog
+import com.example.ui.components.RootPermissionsDialog
 import com.example.ui.components.TransferProgressDialog
 import com.example.ui.components.TransferToFolderDialog
 import com.example.ui.dragdrop.DragDropOverlay
@@ -174,6 +183,7 @@ import com.example.viewmodel.FileManagerViewModel
 import com.example.viewmodel.GoogleDriveViewModel
 import com.example.viewmodel.NetworkViewModel
 import com.example.viewmodel.StorageSpeedTestViewModel
+import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -243,6 +253,7 @@ fun FolioApp(
     val networkState by networkViewModel.uiState.collectAsStateWithLifecycle()
     val driveState by driveViewModel.uiState.collectAsStateWithLifecycle()
     val speedTestState by speedTestViewModel.uiState.collectAsStateWithLifecycle()
+    val appUpdateState by viewModel.appUpdateState.collectAsStateWithLifecycle()
     val dragController = rememberDragDropController()
 
     // Sheet & Dialog state
@@ -253,6 +264,7 @@ fun FolioApp(
     var isNavRailLayout by remember { mutableStateOf(false) }
     var optionsSheetItem by remember { mutableStateOf<FileItem?>(null) }
     var inspectingItem by remember { mutableStateOf<FileItem?>(null) }
+    var permissionsDialogItem by remember { mutableStateOf<FileItem?>(null) }
     var renameDialogItem by remember { mutableStateOf<FileItem?>(null) }
     var transferRequest by remember { mutableStateOf<PendingTransferRequest?>(null) }
     var pendingFolderDrop by remember { mutableStateOf<PendingFolderDrop?>(null) }
@@ -426,9 +438,36 @@ fun FolioApp(
         },
     )
 
-    // Automatically re-check permission & drives whenever the user returns from Android Settings
+    val playUpdateLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartIntentSenderForResult(),
+        onResult = { result ->
+            viewModel.appUpdateController.onUpdateFlowActivityResult(
+                resultCode = result.resultCode,
+                onFeedback = viewModel::notifyFeedback,
+            )
+        },
+    )
+
+    // Check Google Play for updates once on startup
+    LaunchedEffect(Unit) {
+        viewModel.appUpdateController.checkForUpdate(userInitiated = false)
+    }
+
+    // Automatically resume any stalled Play immediate update
+    LaunchedEffect(appUpdateState.isDeveloperTriggeredInProgress) {
+        if (appUpdateState.isDeveloperTriggeredInProgress) {
+            viewModel.appUpdateController.startUpdateFlow(
+                launcher = playUpdateLauncher,
+                preferImmediate = true,
+                onFeedback = viewModel::notifyFeedback,
+            )
+        }
+    }
+
+    // Automatically re-check permission, drives & pending Play updates whenever returning to Folio
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         viewModel.onCheckAllFilesPermission()
+        viewModel.appUpdateController.checkForUpdate(userInitiated = false)
     }
 
     fun requestAllFilesAccess() {
@@ -503,46 +542,85 @@ fun FolioApp(
         exportDocumentLauncher.launch(item.name)
     }
 
+    val apkInstallScope = rememberCoroutineScope()
     var activeInstallingApkPath by remember { mutableStateOf<String?>(null) }
+    var isStagingApk by remember { mutableStateOf(false) }
 
-    val apkInstallerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.StartActivityForResult(),
-        onResult = { result ->
-            val installedPath = activeInstallingApkPath
-            activeInstallingApkPath = null
-            viewModel.dismissActiveNotification()
-            if (installedPath != null &&
-                state.viewingFile?.path == installedPath &&
-                result.resultCode == Activity.RESULT_OK
-            ) {
-                viewModel.closeViewer()
+    DisposableEffect(Unit) {
+        LocalApkInstaller.isForegroundCollectorActive = true
+        onDispose {
+            LocalApkInstaller.isForegroundCollectorActive = false
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        LocalApkInstaller.events.collect { event ->
+            when (event) {
+                is ApkInstallEvent.RequireUserAction -> {
+                    viewModel.dismissActiveNotification()
+                    runCatching {
+                        context.startActivity(event.confirmIntent)
+                    }.onFailure {
+                        activeInstallingApkPath = null
+                        viewModel.notifyFeedback("Unable to open Android package installer confirmation")
+                    }
+                }
+                is ApkInstallEvent.Completed -> {
+                    val installedPath = event.apkPath.ifBlank { activeInstallingApkPath.orEmpty() }
+                    activeInstallingApkPath = null
+                    viewModel.dismissActiveNotification()
+                    if (event.success &&
+                        installedPath.isNotBlank() &&
+                        state.viewingFile?.path == installedPath
+                    ) {
+                        viewModel.closeViewer()
+                    }
+                    viewModel.notifyFeedback(event.message)
+                }
             }
-        },
-    )
+        }
+    }
 
-    fun launchSystemApkInstaller(item: FileItem) {
-        viewModel.dismissActiveNotification()
+    fun launchFallbackActionViewInstaller(item: FileItem) {
         runCatching {
             val apkUri = viewModel.repository.getShareUri(item.file)
-            val intent = Intent(Intent.ACTION_VIEW).apply {
+            val fallbackIntent = Intent(Intent.ACTION_VIEW).apply {
                 setDataAndType(apkUri, "application/vnd.android.package-archive")
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                putExtra(Intent.EXTRA_RETURN_RESULT, true)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-            activeInstallingApkPath = item.path
-            apkInstallerLauncher.launch(intent)
+            context.startActivity(fallbackIntent)
         }.onFailure {
-            activeInstallingApkPath = null
-            runCatching {
-                val apkUri = viewModel.repository.getShareUri(item.file)
-                val fallbackIntent = Intent(Intent.ACTION_VIEW).apply {
-                    setDataAndType(apkUri, "application/vnd.android.package-archive")
-                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            viewModel.notifyFeedback("Unable to open Android package installer")
+        }
+    }
+
+    fun launchSystemApkInstaller(item: FileItem) {
+        if (isStagingApk) {
+            viewModel.notifyFeedback("Preparing package installer…")
+            return
+        }
+        viewModel.dismissActiveNotification()
+        isStagingApk = true
+        viewModel.notifyFeedback("Preparing installer for ${item.name}…")
+        apkInstallScope.launch {
+            val result = try {
+                LocalApkInstaller.stageAndCommitApk(context, item.file)
+            } finally {
+                isStagingApk = false
+            }
+            when (result) {
+                is ApkStageResult.Staged -> {
+                    activeInstallingApkPath = item.path
                 }
-                context.startActivity(fallbackIntent)
-            }.onFailure {
-                viewModel.notifyFeedback("Unable to open Android package installer")
+                is ApkStageResult.Blocked -> {
+                    activeInstallingApkPath = null
+                    viewModel.notifyFeedback(result.reason)
+                }
+                is ApkStageResult.FallbackRequired -> {
+                    activeInstallingApkPath = null
+                    launchFallbackActionViewInstaller(item)
+                }
             }
         }
     }
@@ -1397,6 +1475,17 @@ fun FolioApp(
                                                                     contentDescription = stringResource(dest.labelRes),
                                                                 )
                                                             }
+                                                        } else if (
+                                                            dest.tab == AppTab.SETTINGS &&
+                                                            (appUpdateState.status == AppUpdateStatus.UPDATE_AVAILABLE ||
+                                                                appUpdateState.status == AppUpdateStatus.DOWNLOADED)
+                                                        ) {
+                                                            BadgedBox(badge = { Badge() }) {
+                                                                Icon(
+                                                                    imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
+                                                                    contentDescription = stringResource(dest.labelRes),
+                                                                )
+                                                            }
                                                         } else {
                                                             Icon(
                                                                 imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
@@ -1424,7 +1513,54 @@ fun FolioApp(
                             .fillMaxSize()
                             .padding(innerPadding)
 
-                        when (state.currentTab) {
+                        Column(modifier = bodyModifier) {
+                            AnimatedVisibility(visible = appUpdateState.status == AppUpdateStatus.DOWNLOADED) {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.tertiaryContainer,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("app_update_ready_banner"),
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.SystemUpdate,
+                                            contentDescription = "Update ready",
+                                            tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                                        )
+                                        Text(
+                                            text = "Folio update downloaded and ready to install",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .padding(horizontal = 10.dp),
+                                        )
+                                        FilledTonalButton(
+                                            onClick = {
+                                                viewModel.appUpdateController.completeFlexibleUpdate(
+                                                    onFeedback = viewModel::notifyFeedback,
+                                                )
+                                            },
+                                            modifier = Modifier.testTag("banner_restart_update_button"),
+                                        ) {
+                                            Text("Restart")
+                                        }
+                                    }
+                                }
+                            }
+
+                            val tabBodyModifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f)
+
+                            when (state.currentTab) {
                             AppTab.FILES -> FilesBrowserTab(
                                 state = state,
                                 activeRootPath = viewModel.activeRootPath(),
@@ -1444,6 +1580,7 @@ fun FolioApp(
                                 onQuickShelfHeightChange = viewModel::setQuickShelfHeightDp,
                                 onToggleQuickShelfSizeLocked = viewModel::toggleQuickShelfSizeLocked,
                                 onSelectQuickFilter = viewModel::setFilesQuickFilter,
+                                onRemountRoot = viewModel::remountCurrentRootPartition,
                                 isViewingGoogleDrive = isViewingGoogleDrive,
                                 isGoogleDriveMounted = driveState.isConnected,
                                 googleDriveFreeBytes = driveState.quota.freeBytes,
@@ -1521,14 +1658,14 @@ fun FolioApp(
                                         onClearRecent = driveViewModel::clearRecentTransfers,
                                     )
                                 },
-                                modifier = bodyModifier,
+                                modifier = tabBodyModifier,
                             )
                             AppTab.NETWORK -> NetworkingTab(
                                 state = networkState,
                                 networkViewModel = networkViewModel,
                                 currentBrowsedPath = currentLocalBrowsedPath,
                                 onNotify = viewModel::notifyFeedback,
-                                modifier = bodyModifier,
+                                modifier = tabBodyModifier,
                             )
                             AppTab.RECYCLE_BIN -> RecycleBinTab(
                                 trashEntries = state.trashEntries,
@@ -1539,7 +1676,7 @@ fun FolioApp(
                                 onEmptyTrash = viewModel::emptyTrash,
                                 onRestoreTrashBatch = viewModel::restoreTrashEntries,
                                 onDeleteForeverBatch = viewModel::deleteTrashEntriesPermanently,
-                                modifier = bodyModifier,
+                                modifier = tabBodyModifier,
                             )
                             AppTab.STORAGE -> StorageAndTrashTab(
                                 totalBytes = state.storageTotalBytes,
@@ -1563,7 +1700,7 @@ fun FolioApp(
                                     }
                                     viewModel.openStorageSpeedTest()
                                 },
-                                modifier = bodyModifier,
+                                modifier = tabBodyModifier,
                             )
                             AppTab.SETTINGS -> SettingsTab(
                                 themeConfig = state.themeConfig,
@@ -1586,6 +1723,10 @@ fun FolioApp(
                                 showHiddenFiles = state.showHiddenFiles,
                                 showFolderSizes = state.showFolderSizes,
                                 showFileTimestamps = state.showFileTimestamps,
+                                rootModeEnabled = state.rootModeEnabled,
+                                rootStatus = state.rootStatus,
+                                isCheckingRoot = state.isCheckingRoot,
+                                appUpdateState = appUpdateState,
                                 onUpdateTheme = viewModel::updateThemeConfig,
                                 onResetTheme = viewModel::resetThemeConfig,
                                 onUpdateFilesTab = viewModel::updateFilesTabConfig,
@@ -1618,9 +1759,40 @@ fun FolioApp(
                                 onToggleShowHiddenFiles = viewModel::setShowHiddenFiles,
                                 onToggleShowFolderSizes = viewModel::setShowFolderSizes,
                                 onToggleShowFileTimestamps = viewModel::setShowFileTimestamps,
+                                onToggleRootMode = viewModel::setRootModeEnabled,
+                                onTestRootAccess = { viewModel.recheckRootAccess(silent = false) },
+                                onOpenRootDrive = {
+                                    isViewingGoogleDrive = false
+                                    viewModel.openRootDrive()
+                                },
+                                onCheckForAppUpdate = {
+                                    viewModel.appUpdateController.checkForUpdate(
+                                        userInitiated = true,
+                                        onResultFeedback = viewModel::notifyFeedback,
+                                    )
+                                },
+                                onStartAppUpdate = {
+                                    viewModel.appUpdateController.startUpdateFlow(
+                                        launcher = playUpdateLauncher,
+                                        preferImmediate = false,
+                                        onFeedback = viewModel::notifyFeedback,
+                                    )
+                                },
+                                onCompleteAppUpdate = {
+                                    viewModel.appUpdateController.completeFlexibleUpdate(
+                                        onFeedback = viewModel::notifyFeedback,
+                                    )
+                                },
+                                onOpenPlayStore = {
+                                    viewModel.appUpdateController.openPlayStoreListing(
+                                        context = context,
+                                        onFeedback = viewModel::notifyFeedback,
+                                    )
+                                },
                                 onNotify = viewModel::notifyFeedback,
-                                modifier = bodyModifier,
+                                modifier = tabBodyModifier,
                             )
+                        }
                         }
                     }
                 }
@@ -1866,14 +2038,16 @@ fun FolioApp(
     optionsSheetItem?.let { item ->
         FileOptionsSheet(
             item = item,
-            recycleBinEnabled = state.recycleBinEnabled,
-            pinnedFoldersEnabled = state.pinnedFoldersEnabled,
+            recycleBinEnabled = state.recycleBinEnabled && !item.isRootItem,
+            pinnedFoldersEnabled = state.pinnedFoldersEnabled && !item.isRootItem,
             isPinned = item.path in state.pinnedFolderPaths,
             fileInspectorEnabled = state.fileInspectorEnabled,
+            showRootPermissions = item.isRootItem || (state.rootModeEnabled && state.rootStatus.isGranted && !item.isSafUri),
             onDismiss = { optionsSheetItem = null },
             onOpen = { viewModel.openItem(item) },
             onTogglePin = { viewModel.togglePinFolder(item) },
             onInspectDetails = { inspectingItem = item },
+            onEditPermissions = { permissionsDialogItem = item },
             onMoveTo = { transferRequest = PendingTransferRequest(listOf(item), FileTransferOperation.MOVE) },
             onCopyTo = {
                 driveViewModel.clearDriveClipboard()
@@ -1893,8 +2067,19 @@ fun FolioApp(
             onShare = { shareFile(item) },
             onSendToGoogleDrive = { pendingDriveSendItems = listOf(item) },
             onExport = { exportFile(item) },
-            onDelete = { pendingDeleteRequest = PendingDeleteRequest(listOf(item), forcePermanent = false) },
+            onDelete = { pendingDeleteRequest = PendingDeleteRequest(listOf(item), forcePermanent = item.isRootItem) },
             onDeletePermanently = { pendingDeleteRequest = PendingDeleteRequest(listOf(item), forcePermanent = true) },
+        )
+    }
+
+    permissionsDialogItem?.let { item ->
+        RootPermissionsDialog(
+            item = item,
+            loadPermissions = viewModel::loadRootPermissions,
+            onDismiss = { permissionsDialogItem = null },
+            onApply = { octalMode, owner, group, recursive ->
+                viewModel.applyRootPermissions(item, octalMode, owner, group, recursive)
+            },
         )
     }
 
@@ -1948,11 +2133,12 @@ fun FolioApp(
     }
 
     pendingDeleteRequest?.let { req ->
+        val hasRootItems = req.items.any { it.isRootItem }
         DeleteConfirmationDialog(
             items = req.items,
-            recycleBinEnabled = state.recycleBinEnabled,
-            initialForcePermanent = req.forcePermanent,
-            onConfirm = { permanent -> viewModel.deleteItems(req.items, forcePermanent = permanent) },
+            recycleBinEnabled = state.recycleBinEnabled && !hasRootItems,
+            initialForcePermanent = req.forcePermanent || hasRootItems,
+            onConfirm = { permanent -> viewModel.deleteItems(req.items, forcePermanent = permanent || hasRootItems) },
             onDismiss = { pendingDeleteRequest = null },
         )
     }

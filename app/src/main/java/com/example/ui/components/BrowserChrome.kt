@@ -32,6 +32,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.AdminPanelSettings
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.CloudDone
@@ -112,7 +113,11 @@ fun DriveSelectorBar(
     ) {
         items(drives, key = { it.id }) { drive ->
             val selected = !isGoogleDriveSelected && drive.id == activeDriveId
-            val accent = if (drive.isRemovable) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary
+            val accent = when {
+                drive.isRoot -> MaterialTheme.colorScheme.error
+                drive.isRemovable -> MaterialTheme.colorScheme.tertiary
+                else -> MaterialTheme.colorScheme.primary
+            }
             val resolvedRootPath = remember(drive.rootPath, drive.safTreeUri) {
                 drive.rootPath ?: drive.safTreeUri?.let { tree ->
                     runCatching {
@@ -188,7 +193,11 @@ fun DriveSelectorBar(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Icon(
-                        imageVector = if (drive.isRemovable) Icons.Rounded.Usb else Icons.Rounded.Storage,
+                        imageVector = when {
+                            drive.isRoot -> Icons.Rounded.AdminPanelSettings
+                            drive.isRemovable -> Icons.Rounded.Usb
+                            else -> Icons.Rounded.Storage
+                        },
                         contentDescription = null,
                         tint = if (highlighted) MaterialTheme.colorScheme.onPrimary else accent,
                         modifier = Modifier.size(16.dp),
@@ -203,6 +212,7 @@ fun DriveSelectorBar(
                         )
                         val subtext = when {
                             isHovered -> "Release to transfer"
+                            drive.isRoot -> "Superuser"
                             drive.totalBytes > 0L -> "${formatFileSize(drive.freeBytes)} free"
                             drive.needsSafGrant || !drive.isMounted -> drive.stateLabel
                             else -> null

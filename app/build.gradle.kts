@@ -16,8 +16,16 @@ android {
     applicationId = "com.aistudio.foliofiles.kxmpzr"
     minSdk = 24
     targetSdk = 36
-    versionCode = 1
-    versionName = "1.0"
+    // Strictly increasing versionCode (10-second UTC ticks since 2025-01-01) so every
+    // subsequent APK/AAB build upgrades cleanly in-place without manual version bumps.
+    val autoVersionCode = (((System.currentTimeMillis() / 10_000L) - 173_568_960L)
+      .coerceIn(3L, 2_000_000_000L)).toInt()
+    versionCode = (providers.gradleProperty("VERSION_CODE").orNull?.toIntOrNull()
+      ?: providers.environmentVariable("VERSION_CODE").orNull?.toIntOrNull()
+      ?: autoVersionCode)
+    versionName = (providers.gradleProperty("VERSION_NAME").orNull?.takeIf { it.isNotBlank() }
+      ?: providers.environmentVariable("VERSION_NAME").orNull?.takeIf { it.isNotBlank() }
+      ?: "1.1.0")
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -141,6 +149,8 @@ dependencies {
   implementation(libs.smbj)
   implementation(libs.zxing.core)
   implementation(libs.play.services.auth)
+  implementation(libs.play.app.update)
+  implementation(libs.play.app.update.ktx)
   // implementation(libs.logging.interceptor)
   // implementation(libs.moshi.kotlin)
   // implementation(libs.okhttp)

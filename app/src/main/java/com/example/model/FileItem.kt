@@ -128,6 +128,8 @@ data class ArchiveEntryInfo(
     val lastModified: Long,
 )
 
+const val ROOT_DRIVE_ID = "root_filesystem"
+
 data class StorageDrive(
     val id: String,
     val label: String,
@@ -140,6 +142,7 @@ data class StorageDrive(
     val stateLabel: String = "Mounted",
     val safTreeUri: String? = null,
     val volumeUuid: String? = null,
+    val isRoot: Boolean = false,
 ) {
     val usedBytes: Long get() = (totalBytes - freeBytes).coerceAtLeast(0L)
     val isSafDrive: Boolean get() = !safTreeUri.isNullOrBlank()
@@ -158,6 +161,10 @@ data class FileItem(
     val childCount: Int = 0,
     val safTreeUri: String? = null,
     val safDocumentId: String? = null,
+    val isRootItem: Boolean = false,
+    val permissions: String? = null,
+    val ownerGroup: String? = null,
+    val symlinkTarget: String? = null,
 ) {
     val isSafUri: Boolean get() = path.startsWith("content://")
     val file: File get() = File(path)
@@ -194,6 +201,19 @@ fun classifyFileType(file: File): FileType {
     return classifyExtension(file.extension)
 }
 
+fun classifyFileType(name: String, isDirectory: Boolean): FileType {
+    if (isDirectory) return FileType.FOLDER
+    val ext = name.substringAfterLast('.', "")
+    if (ext == name) {
+        val lower = name.lowercase(Locale.ROOT)
+        if (lower in setOf("hosts", "fstab", "environ", "cmdline", "version", "mounts", "cpuinfo", "meminfo")) {
+            return FileType.TEXT
+        }
+        return FileType.OTHER
+    }
+    return classifyExtension(ext)
+}
+
 fun classifyExtension(extension: String): FileType {
     return when (extension.lowercase(Locale.ROOT)) {
         "png", "jpg", "jpeg", "webp", "gif", "bmp", "heic" -> FileType.IMAGE
@@ -204,7 +224,7 @@ fun classifyExtension(extension: String): FileType {
         "md", "markdown" -> FileType.MARKDOWN
         "kt", "kts", "java", "json", "xml", "py", "js", "ts", "tsx", "html", "css", "yaml", "yml", "gradle", "sh", "sql" -> FileType.CODE
         "csv", "tsv" -> FileType.CSV
-        "txt", "log", "ini", "cfg", "properties" -> FileType.TEXT
+        "txt", "log", "ini", "cfg", "conf", "prop", "rc", "properties" -> FileType.TEXT
         "mp4", "mkv", "webm", "mov", "avi", "3gp", "m4v", "ts", "flv", "wmv", "mpg", "mpeg" -> FileType.VIDEO
         "wav", "mp3", "m4a", "ogg", "aac", "flac", "opus", "wma", "amr", "mid", "midi", "aiff" -> FileType.AUDIO
         "apk" -> FileType.APK
