@@ -10,8 +10,6 @@ import com.example.data.AppLogCategory
 import com.example.data.AppLogEntry
 import com.example.data.AppLogLevel
 import com.example.data.AppLogger
-import com.example.data.AppUpdateController
-import com.example.data.AppUpdateUiState
 import com.example.data.ArchiveManager
 import com.example.data.FileRepository
 import com.example.data.RootAvailability
@@ -178,14 +176,14 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     val safUsb = SafUsbRepository(application)
     val rootShell = RootShellManager(application)
     val appLogger = AppLogger.getInstance(application)
-    val appUpdateController = AppUpdateController(application, appLogger)
-    val appUpdateState: StateFlow<AppUpdateUiState> = appUpdateController.uiState
     private val preferences = WorkspacePreferences(application)
     private val settingsBackup = SettingsBackupManager(application)
 
     private var latestPrefs = UserPrefsState()
     private var hadAllFilesAccessBefore: Boolean = repository.hasAllFilesAccess()
     private var refreshJob: Job? = null
+    private var secondaryRefreshJob: Job? = null
+    private var lastSecondaryRefreshMs: Long = 0L
     private var folderSizeJob: Job? = null
     private var cleanerScanJob: Job? = null
     private var usbPollJob: Job? = null
@@ -199,6 +197,8 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     private var viewingRootOrigin: Pair<String, String>? = null // (localCachePath, rootPath)
     private var hasInitializedOnce = false
     private var hasAutoVerifiedRoot = false
+    private val lastDirByDrive = LinkedHashMap<String, String>()
+    private var pendingStartupRootPath: String? = null
 
     private val _uiState = MutableStateFlow(
         run {
@@ -252,6 +252,14 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                         hasSavedSettingsSnapshot = settingsBackup.hasSavedSnapshot(),
                     )
                 }
+                if (!hasInitializedOnce) {
+                    prefs.lastDirByDrive.forEach { (driveId, savedPath) ->
+                        if (driveId !in lastDirByDrive) {
+                            lastDirByDrive[driveId] = savedPath
+                        }
+                    }
+                    restoreInitialLocationFromPrefs(prefs)
+                }
                 if (prefs.rootModeEnabled && !hasAutoVerifiedRoot) {
                     hasAutoVerifiedRoot = true
                     recheckRootAccess(silent = true)
@@ -264,7 +272,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                     prev.filesTabConfig.foldersFirst != prefs.filesTabConfig.foldersFirst
                 hasInitializedOnce = true
                 if (needsFullReload) {
-                    refreshAll()
+                    refreshAll(forceMetadata = true)
                 }
             }
         }
@@ -275,8 +283,86 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
+    private fun rememberDriveLocation(driveId: String, path: String, persist: Boolean = true) {
+        val cleanDrive = driveId.trim()
+        val cleanPath = path.trim()
+        if (cleanDrive.isEmpty() || cleanPath.isEmpty()) return
+        lastDirByDrive[cleanDrive] = cleanPath
+        if (persist) {
+            viewModelScope.launch {
+                preferences.saveLastLocation(cleanDrive, cleanPath)
+            }
+        }
+    }
+
+    private fun resolveLocalDirectoryOrNearestAncestor(preferredPath: String?, root: File): File {
+        val rootCanonical = runCatching { root.canonicalFile }.getOrDefault(root)
+        if (preferredPath.isNullOrBlank() || preferredPath.startsWith("content://")) {
+            return rootCanonical
+        }
+        var candidate: File? = File(preferredPath)
+        while (candidate != null) {
+            if (candidate.exists() && candidate.isDirectory && repository.isInsideRoot(candidate, rootCanonical)) {
+                return runCatching { candidate.canonicalFile }.getOrDefault(candidate)
+            }
+            val canonicalCand = runCatching { candidate.canonicalPath }.getOrDefault(candidate.absolutePath)
+            if (canonicalCand == rootCanonical.absolutePath) break
+            candidate = candidate.parentFile
+        }
+        return rootCanonical
+    }
+
+    private fun restoreInitialLocationFromPrefs(prefs: UserPrefsState) {
+        val savedDriveId = prefs.lastActiveDriveId
+        if (savedDriveId == ROOT_DRIVE_ID && prefs.rootModeEnabled) {
+            pendingStartupRootPath = rootShell.normalizePath(prefs.lastDirByDrive[ROOT_DRIVE_ID] ?: "/")
+        }
+
+        val allFilesGranted = repository.hasAllFilesAccess()
+        val drives = repository.listStorageDrives()
+        val targetDrive = drives.firstOrNull {
+            it.id == savedDriveId && it.isMounted && it.isDirectlyAccessible
+        } ?: drives.firstOrNull() ?: return
+
+        if (targetDrive.isSafDrive && !targetDrive.safTreeUri.isNullOrBlank()) {
+            val treeUri = Uri.parse(targetDrive.safTreeUri)
+            val rootDocUri = safUsb.rootDocUriString(treeUri)
+            val restoredUri = lastDirByDrive[targetDrive.id]
+                ?.takeIf { it.startsWith("content://") }
+                ?: rootDocUri
+            _uiState.update {
+                it.copy(
+                    drives = drives,
+                    activeDriveId = targetDrive.id,
+                    currentDirPath = restoredUri,
+                    canNavigateUp = restoredUri != rootDocUri,
+                    breadcrumbs = safUsb.buildBreadcrumbs(treeUri, restoredUri, targetDrive.label),
+                )
+            }
+            return
+        }
+
+        val root = File(targetDrive.rootPath ?: repository.internalStorageRoot.absolutePath)
+        val rootCanonical = runCatching { root.canonicalPath }.getOrDefault(root.absolutePath)
+        val restoredDir = if (allFilesGranted) {
+            resolveLocalDirectoryOrNearestAncestor(lastDirByDrive[targetDrive.id], root)
+        } else {
+            root
+        }
+        val restoredCanonical = runCatching { restoredDir.canonicalPath }.getOrDefault(restoredDir.absolutePath)
+        _uiState.update {
+            it.copy(
+                drives = drives,
+                activeDriveId = targetDrive.id,
+                currentDirPath = restoredCanonical,
+                canNavigateUp = allFilesGranted && restoredCanonical != rootCanonical,
+                breadcrumbs = repository.buildBreadcrumbs(restoredDir, root, targetDrive.label),
+            )
+        }
+    }
+
     override fun onCleared() {
-        appUpdateController.dispose()
+        rootShell.close()
         super.onCleared()
     }
 
@@ -738,17 +824,21 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
             val leavingRoot = _uiState.value.activeDriveId == ROOT_DRIVE_ID
             val baseDrives = repository.listStorageDrives()
             val fallback = baseDrives.firstOrNull()
+            val fallbackId = fallback?.id ?: "internal_primary"
             val fallbackRoot = File(fallback?.rootPath ?: repository.internalStorageRoot.absolutePath)
+            val restoredLocal = resolveLocalDirectoryOrNearestAncestor(lastDirByDrive[fallbackId], fallbackRoot)
+            val fallbackRootCanonical = runCatching { fallbackRoot.canonicalPath }.getOrDefault(fallbackRoot.absolutePath)
+            val restoredCanonical = runCatching { restoredLocal.canonicalPath }.getOrDefault(restoredLocal.absolutePath)
             _uiState.update { state ->
                 if (leavingRoot) {
                     state.copy(
                         rootModeEnabled = false,
                         currentRootMountInfo = null,
                         drives = baseDrives,
-                        activeDriveId = fallback?.id ?: "internal_primary",
-                        currentDirPath = fallbackRoot.absolutePath,
-                        canNavigateUp = false,
-                        breadcrumbs = repository.buildBreadcrumbs(fallbackRoot, fallbackRoot, fallback?.label ?: "Internal Storage"),
+                        activeDriveId = fallbackId,
+                        currentDirPath = restoredCanonical,
+                        canNavigateUp = restoredCanonical != fallbackRootCanonical,
+                        breadcrumbs = repository.buildBreadcrumbs(restoredLocal, fallbackRoot, fallback?.label ?: "Internal Storage"),
                         selectedPaths = emptySet(),
                     )
                 } else {
@@ -758,6 +848,9 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                         drives = baseDrives,
                     )
                 }
+            }
+            if (leavingRoot) {
+                rememberDriveLocation(fallbackId, restoredCanonical)
             }
             appLogger.log(AppLogCategory.APP, "Root Mode disabled")
             showFeedback("Root Explorer disabled")
@@ -812,29 +905,50 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                 preferences.setRootModeEnabled(false)
             }
             val updatedDrives = listAllDrives(rootEnabled = keepEnabled, rootStatus = status)
-            _uiState.update {
-                it.copy(
-                    rootModeEnabled = keepEnabled,
-                    rootStatus = status,
-                    isCheckingRoot = false,
-                    drives = updatedDrives,
-                )
-            }
-            if (!silent) {
-                if (status.isGranted) {
-                    val mgr = status.managerName ?: "Superuser"
-                    appLogger.log(AppLogCategory.APP, "Root test succeeded: uid=0 via $mgr")
-                    showFeedback("Root access verified ($mgr · uid=0)")
-                } else {
-                    appLogger.log(
-                        AppLogCategory.APP,
-                        "Root test failed (${status.availability}): ${status.errorMessage}",
-                        AppLogLevel.WARN,
+            val restoreRootPath = if (keepEnabled) pendingStartupRootPath else null
+            pendingStartupRootPath = null
+            if (restoreRootPath != null) {
+                val verifiedRootPath = rootShell.resolveExistingDirectory(restoreRootPath)
+                lastDirByDrive[ROOT_DRIVE_ID] = verifiedRootPath
+                _uiState.update {
+                    it.copy(
+                        rootModeEnabled = true,
+                        rootStatus = status,
+                        isCheckingRoot = false,
+                        drives = updatedDrives,
+                        activeDriveId = ROOT_DRIVE_ID,
+                        currentDirPath = verifiedRootPath,
+                        canNavigateUp = verifiedRootPath != "/",
+                        breadcrumbs = rootShell.buildBreadcrumbs(verifiedRootPath),
+                        isLoading = true,
                     )
-                    showFeedback(status.errorMessage ?: "Device is not rooted or permission was denied")
                 }
-            } else if (status.isGranted) {
                 refreshAll()
+            } else {
+                _uiState.update {
+                    it.copy(
+                        rootModeEnabled = keepEnabled,
+                        rootStatus = status,
+                        isCheckingRoot = false,
+                        drives = updatedDrives,
+                    )
+                }
+                if (!silent) {
+                    if (status.isGranted) {
+                        val mgr = status.managerName ?: "Superuser"
+                        appLogger.log(AppLogCategory.APP, "Root test succeeded: uid=0 via $mgr")
+                        showFeedback("Root access verified ($mgr · uid=0)")
+                    } else {
+                        appLogger.log(
+                            AppLogCategory.APP,
+                            "Root test failed (${status.availability}): ${status.errorMessage}",
+                            AppLogLevel.WARN,
+                        )
+                        showFeedback(status.errorMessage ?: "Device is not rooted or permission was denied")
+                    }
+                } else if (status.isGranted) {
+                    refreshAll()
+                }
             }
         }
     }
@@ -963,26 +1077,33 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         hadAllFilesAccessBefore = granted
 
         if (newlyGranted) {
-            val drives = repository.listStorageDrives()
-            val root = repository.internalStorageRoot
-            val rootPath = runCatching { root.canonicalPath }.getOrDefault(root.absolutePath)
+            val drives = listAllDrives()
+            val primaryDrive = drives.firstOrNull { !it.isRoot } ?: drives.firstOrNull()
+            val primaryId = primaryDrive?.id ?: "internal_primary"
+            val root = File(primaryDrive?.rootPath ?: repository.internalStorageRoot.absolutePath)
+            val rootCanonical = runCatching { root.canonicalPath }.getOrDefault(root.absolutePath)
+            val restoredDir = resolveLocalDirectoryOrNearestAncestor(lastDirByDrive[primaryId], root)
+            val restoredPath = runCatching { restoredDir.canonicalPath }.getOrDefault(restoredDir.absolutePath)
             _uiState.update {
                 it.copy(
                     hasAllFilesAccess = true,
                     drives = drives,
-                    activeDriveId = drives.firstOrNull()?.id ?: "internal_primary",
-                    currentDirPath = rootPath,
-                    canNavigateUp = false,
-                    breadcrumbs = repository.buildBreadcrumbs(root, root, "Internal Storage"),
+                    activeDriveId = primaryId,
+                    currentDirPath = restoredPath,
+                    canNavigateUp = restoredPath != rootCanonical,
+                    breadcrumbs = repository.buildBreadcrumbs(restoredDir, root, primaryDrive?.label ?: "Internal Storage"),
                     isLoading = true,
                 )
             }
             appLogger.log(AppLogCategory.APP, "All Files Access enabled")
             showFeedback("Internal Storage access enabled")
+            refreshAll(forceMetadata = true)
         } else {
             _uiState.update { it.copy(hasAllFilesAccess = granted) }
+            if (hasInitializedOnce) {
+                refreshAll()
+            }
         }
-        refreshAll()
     }
 
     fun refreshDrives(notify: Boolean = false) {
@@ -992,15 +1113,19 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
 
         if (!activeStillMounted) {
             val fallback = drives.firstOrNull()
+            val fallbackId = fallback?.id ?: "internal_primary"
             val root = File(fallback?.rootPath ?: repository.internalStorageRoot.absolutePath)
+            val rootCanonical = runCatching { root.canonicalPath }.getOrDefault(root.absolutePath)
+            val restoredDir = resolveLocalDirectoryOrNearestAncestor(lastDirByDrive[fallbackId], root)
+            val restoredPath = runCatching { restoredDir.canonicalPath }.getOrDefault(restoredDir.absolutePath)
             val label = fallback?.label ?: "Internal Storage"
             _uiState.update {
                 it.copy(
                     drives = drives,
-                    activeDriveId = fallback?.id ?: "internal_primary",
-                    currentDirPath = root.absolutePath,
-                    canNavigateUp = false,
-                    breadcrumbs = repository.buildBreadcrumbs(root, root, label),
+                    activeDriveId = fallbackId,
+                    currentDirPath = restoredPath,
+                    canNavigateUp = restoredPath != rootCanonical,
+                    breadcrumbs = repository.buildBreadcrumbs(restoredDir, root, label),
                     selectedPaths = emptySet(),
                 )
             }
@@ -1201,16 +1326,35 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
-    private fun openMountedDrive(drive: StorageDrive, latestDrives: List<StorageDrive>) {
+    private fun openMountedDrive(
+        drive: StorageDrive,
+        latestDrives: List<StorageDrive>,
+        forceRoot: Boolean = false,
+    ) {
+        // Save the outgoing drive's current folder before switching drives
+        val previous = _uiState.value
+        if (previous.activeDriveId.isNotBlank() && previous.currentDirPath.isNotBlank()) {
+            lastDirByDrive[previous.activeDriveId] = previous.currentDirPath
+        }
+
         if (drive.isRoot) {
+            val targetPath = if (forceRoot) {
+                "/"
+            } else {
+                lastDirByDrive[drive.id]
+                    ?.takeIf { it.startsWith("/") && !it.startsWith("content://") }
+                    ?.let { rootShell.normalizePath(it) }
+                    ?: "/"
+            }
+            rememberDriveLocation(drive.id, targetPath)
             _uiState.update {
                 it.copy(
                     currentTab = AppTab.FILES,
                     drives = latestDrives,
                     activeDriveId = drive.id,
-                    currentDirPath = "/",
-                    canNavigateUp = false,
-                    breadcrumbs = rootShell.buildBreadcrumbs("/"),
+                    currentDirPath = targetPath,
+                    canNavigateUp = targetPath != "/",
+                    breadcrumbs = rootShell.buildBreadcrumbs(targetPath),
                     selectedPaths = emptySet(),
                     isSearchActive = false,
                     searchQuery = "",
@@ -1224,14 +1368,22 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         if (drive.isSafDrive && !drive.safTreeUri.isNullOrBlank()) {
             val treeUri = Uri.parse(drive.safTreeUri)
             val rootDocUri = safUsb.rootDocUriString(treeUri)
+            val targetUri = if (forceRoot) {
+                rootDocUri
+            } else {
+                lastDirByDrive[drive.id]
+                    ?.takeIf { it.startsWith("content://") }
+                    ?: rootDocUri
+            }
+            rememberDriveLocation(drive.id, targetUri)
             _uiState.update {
                 it.copy(
                     currentTab = AppTab.FILES,
                     drives = latestDrives,
                     activeDriveId = drive.id,
-                    currentDirPath = rootDocUri,
-                    canNavigateUp = false,
-                    breadcrumbs = safUsb.buildBreadcrumbs(treeUri, rootDocUri, drive.label),
+                    currentDirPath = targetUri,
+                    canNavigateUp = targetUri != rootDocUri,
+                    breadcrumbs = safUsb.buildBreadcrumbs(treeUri, targetUri, drive.label),
                     currentRootMountInfo = null,
                     selectedPaths = emptySet(),
                     isSearchActive = false,
@@ -1245,14 +1397,22 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
 
         val path = drive.rootPath ?: return
         val root = File(path)
+        val rootCanonical = runCatching { root.canonicalPath }.getOrDefault(root.absolutePath)
+        val targetDir = if (forceRoot) {
+            root
+        } else {
+            resolveLocalDirectoryOrNearestAncestor(lastDirByDrive[drive.id], root)
+        }
+        val targetCanonical = runCatching { targetDir.canonicalPath }.getOrDefault(targetDir.absolutePath)
+        rememberDriveLocation(drive.id, targetCanonical)
         _uiState.update {
             it.copy(
                 currentTab = AppTab.FILES,
                 drives = latestDrives,
                 activeDriveId = drive.id,
-                currentDirPath = root.absolutePath,
-                canNavigateUp = false,
-                breadcrumbs = repository.buildBreadcrumbs(root, root, drive.label),
+                currentDirPath = targetCanonical,
+                canNavigateUp = targetCanonical != rootCanonical,
+                breadcrumbs = repository.buildBreadcrumbs(targetDir, root, drive.label),
                 currentRootMountInfo = null,
                 selectedPaths = emptySet(),
                 isSearchActive = false,
@@ -1274,12 +1434,12 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                 val drives = repository.listStorageDrives()
                 val refreshedDrive = drives.firstOrNull { it.id == drive.id }
                 if (_uiState.value.activeDriveId == drive.id && refreshedDrive != null && refreshedDrive.isDirectlyAccessible) {
-                    openMountedDrive(refreshedDrive, drives)
+                    openMountedDrive(refreshedDrive, drives, forceRoot = true)
                 } else {
                     _uiState.update { it.copy(drives = drives) }
                 }
                 showFeedback("Formatted \"${drive.label}\" ($deletedCount item(s) erased)")
-                refreshAll()
+                refreshAll(forceMetadata = true)
             }.onFailure { err ->
                 showFeedback(err.message ?: "Could not format ${drive.label}")
             }
@@ -1488,6 +1648,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         if (_uiState.value.isRootDriveActive && !path.startsWith("content://")) {
             val norm = rootShell.normalizePath(path)
             appLogger.log(AppLogCategory.NAV, "Opened root folder: $norm")
+            rememberDriveLocation(ROOT_DRIVE_ID, norm)
             _uiState.update {
                 it.copy(
                     currentTab = AppTab.FILES,
@@ -1516,6 +1677,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                 ?: return
             val treeUri = Uri.parse(matchingDrive.safTreeUri!!)
             val rootUriStr = safUsb.rootDocUriString(treeUri)
+            rememberDriveLocation(matchingDrive.id, path)
             _uiState.update {
                 it.copy(
                     currentTab = AppTab.FILES,
@@ -1543,15 +1705,17 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
             val rp = drive.rootPath ?: return@firstOrNull false
             repository.isInsideRoot(dir, File(rp))
         }
+        val targetDriveId = matchingDrive?.id ?: _uiState.value.activeDriveId
         val rootDir = File(matchingDrive?.rootPath ?: activeRootPath())
         val rootPath = runCatching { rootDir.canonicalPath }.getOrDefault(rootDir.absolutePath)
         val rootLabel = matchingDrive?.label ?: _uiState.value.activeRootLabel
 
         appLogger.log(AppLogCategory.NAV, "Opened folder: $canonicalDir")
+        rememberDriveLocation(targetDriveId, canonicalDir)
         _uiState.update {
             it.copy(
                 currentTab = AppTab.FILES,
-                activeDriveId = matchingDrive?.id ?: it.activeDriveId,
+                activeDriveId = targetDriveId,
                 currentDirPath = canonicalDir,
                 canNavigateUp = canonicalDir != rootPath,
                 breadcrumbs = repository.buildBreadcrumbs(dir, rootDir, rootLabel),
@@ -2936,7 +3100,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         performUndo(action)
     }
 
-    fun refreshAll() {
+    fun refreshAll(forceMetadata: Boolean = false) {
         refreshJob?.cancel()
         folderSizeJob?.cancel()
         refreshJob = viewModelScope.launch {
@@ -2965,7 +3129,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                 val currentRootPath = if (snapshot.currentDirPath.startsWith("/") && !snapshot.currentDirPath.startsWith("content://")) {
                     rootShell.normalizePath(snapshot.currentDirPath)
                 } else {
-                    "/"
+                    lastDirByDrive[ROOT_DRIVE_ID]?.takeIf { it.startsWith("/") } ?: "/"
                 }
                 resolvedCurrentPath = currentRootPath
                 resolvedCanNavigateUp = currentRootPath != "/"
@@ -3002,7 +3166,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                 val currentUriStr = if (snapshot.currentDirPath.startsWith("content://")) {
                     snapshot.currentDirPath
                 } else {
-                    rootUriStr
+                    lastDirByDrive[activeDrive.id]?.takeIf { it.startsWith("content://") } ?: rootUriStr
                 }
                 resolvedCurrentPath = currentUriStr
                 resolvedCanNavigateUp = currentUriStr != rootUriStr
@@ -3017,9 +3181,11 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                 val root = File(activeDrive?.rootPath ?: repository.internalStorageRoot.absolutePath)
                 activeRootForPins = root
                 val rootCanonical = runCatching { root.canonicalPath }.getOrDefault(root.absolutePath)
-                val currentDir = File(snapshot.currentDirPath)
-                    .takeIf { allFilesGranted && !snapshot.currentDirPath.startsWith("content://") && it.exists() && it.isDirectory && repository.isInsideRoot(it, root) }
-                    ?: root
+                val currentDir = if (allFilesGranted) {
+                    resolveLocalDirectoryOrNearestAncestor(snapshot.currentDirPath, root)
+                } else {
+                    root
+                }
                 val currentCanonical = runCatching { currentDir.canonicalPath }.getOrDefault(currentDir.absolutePath)
 
                 resolvedCurrentPath = currentCanonical
@@ -3039,41 +3205,15 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                 }
             }
 
-            val resolvedPinnedFolders = if (allFilesGranted && pinnedPaths.isNotEmpty()) {
-                repository.resolvePinnedFolders(pinnedPaths, activeRootForPins, showHiddenFiles = showHidden)
-            } else {
-                emptyList()
+            val resolvedDriveId = activeDrive?.id ?: snapshot.activeDriveId
+            if (resolvedDriveId.isNotBlank() && resolvedCurrentPath.isNotBlank()) {
+                lastDirByDrive[resolvedDriveId] = resolvedCurrentPath
             }
 
-            val recentSourceFiles = if (allFilesGranted) {
-                repository.listRecentFiles()
-            } else {
-                emptyList()
-            }
-            val recentRank = latestPrefs.recentPaths.withIndex().associate { it.value to it.index }
-            val recentOrdered = recentSourceFiles.sortedWith(
-                compareBy<FileItem> { recentRank[it.path] ?: Int.MAX_VALUE }
-                    .thenByDescending { it.lastModified }
-            )
-
-            val autoPurged = repository.purgeExpiredTrash()
-            if (autoPurged > 0) {
-                appLogger.log(
-                    AppLogCategory.FILES,
-                    "Auto-deleted $autoPurged expired item(s) older than ${FileRepository.TRASH_RETENTION_DAYS} days from Recycle Bin",
-                )
-            }
-            val trash = repository.listTrash()
-            val (totalBytes, breakdown) = if (allFilesGranted) {
-                repository.computeStorageBreakdown(repository.internalStorageRoot)
-            } else {
-                0L to emptyList()
-            }
-
-            // Compute updatedViewing and prune any deleted files from an open cleanerReport inside update{}
+            // Stage 1: Publish directory listing immediately so navigation (especially in Root Explorer) is instant
             _uiState.update { current ->
                 val updatedViewing = current.viewingFile?.let { viewing ->
-                    if (viewing.file.exists()) {
+                    if (viewing.isRootItem || viewing.file.exists()) {
                         dirItems.firstOrNull { it.path == viewing.path } ?: viewing
                     } else {
                         null
@@ -3094,22 +3234,69 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                 current.copy(
                     hasAllFilesAccess = allFilesGranted,
                     drives = drives,
-                    activeDriveId = activeDrive?.id ?: current.activeDriveId,
+                    activeDriveId = resolvedDriveId,
                     currentDirPath = resolvedCurrentPath,
                     canNavigateUp = resolvedCanNavigateUp,
                     breadcrumbs = resolvedBreadcrumbs,
                     currentRootMountInfo = resolvedMountInfo,
                     items = orderedDirItems,
                     allFolders = topFolders,
-                    pinnedFolders = resolvedPinnedFolders,
-                    recentFiles = recentOrdered,
-                    trashEntries = trash,
-                    storageTotalBytes = totalBytes,
-                    storageBreakdown = breakdown,
                     viewingFile = updatedViewing,
                     cleanerReport = updatedCleanerReport,
                     isLoading = false,
                 )
+            }
+
+            // Stage 2: Refresh secondary metadata (pinned folders, recent files, trash, storage breakdown)
+            // asynchronously without blocking directory navigation.
+            val nowMs = System.currentTimeMillis()
+            val needsSecondary = forceMetadata ||
+                lastSecondaryRefreshMs == 0L ||
+                snapshot.currentTab == AppTab.STORAGE ||
+                snapshot.currentTab == AppTab.RECYCLE_BIN ||
+                (nowMs - lastSecondaryRefreshMs) > 12_000L
+            if (needsSecondary) {
+                lastSecondaryRefreshMs = nowMs
+                secondaryRefreshJob?.cancel()
+                secondaryRefreshJob = viewModelScope.launch {
+                    val resolvedPinnedFolders = if (allFilesGranted && pinnedPaths.isNotEmpty()) {
+                        repository.resolvePinnedFolders(pinnedPaths, activeRootForPins, showHiddenFiles = showHidden)
+                    } else {
+                        emptyList()
+                    }
+                    val recentSourceFiles = if (allFilesGranted) {
+                        repository.listRecentFiles()
+                    } else {
+                        emptyList()
+                    }
+                    val recentRank = latestPrefs.recentPaths.withIndex().associate { it.value to it.index }
+                    val recentOrdered = recentSourceFiles.sortedWith(
+                        compareBy<FileItem> { recentRank[it.path] ?: Int.MAX_VALUE }
+                            .thenByDescending { it.lastModified }
+                    )
+                    val autoPurged = repository.purgeExpiredTrash()
+                    if (autoPurged > 0) {
+                        appLogger.log(
+                            AppLogCategory.FILES,
+                            "Auto-deleted $autoPurged expired item(s) older than ${FileRepository.TRASH_RETENTION_DAYS} days from Recycle Bin",
+                        )
+                    }
+                    val trash = repository.listTrash()
+                    val (totalBytes, breakdown) = if (allFilesGranted) {
+                        repository.computeStorageBreakdown(repository.internalStorageRoot)
+                    } else {
+                        0L to emptyList()
+                    }
+                    _uiState.update { current ->
+                        current.copy(
+                            pinnedFolders = resolvedPinnedFolders,
+                            recentFiles = recentOrdered,
+                            trashEntries = trash,
+                            storageTotalBytes = totalBytes,
+                            storageBreakdown = breakdown,
+                        )
+                    }
+                }
             }
 
             // Asynchronously populate inline recursive folder sizes when enabled

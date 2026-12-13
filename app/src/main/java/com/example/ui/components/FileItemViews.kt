@@ -268,7 +268,7 @@ fun DraggableFileListRow(
                 item = item,
                 size = badgeSize,
                 cornerRadius = 11.dp,
-                showThumbnail = filesTabConfig.showImageThumbnails,
+                showThumbnail = filesTabConfig.showImageThumbnails && !item.isRootItem,
                 isSelected = isSelected,
                 onIconClick = if (selectionEnabled) onToggleSelect else null,
                 iconClickTag = "file_icon_select_${item.name}",
@@ -481,7 +481,10 @@ fun DraggableFileGridCard(
             .testTag("file_card_${item.name}"),
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
-            val showingImageThumbnail = filesTabConfig.showImageThumbnails && item.type == FileType.IMAGE && item.file.exists()
+            val showingImageThumbnail = filesTabConfig.showImageThumbnails &&
+                !item.isRootItem &&
+                item.type == FileType.IMAGE &&
+                item.file.exists()
             val gridIconBg by animateColorAsState(
                 targetValue = if (isSelected) MaterialTheme.colorScheme.primary else fileTypeAccent(item.type).copy(alpha = 0.16f),
                 label = "grid_icon_bg",

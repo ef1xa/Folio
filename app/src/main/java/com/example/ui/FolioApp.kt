@@ -67,7 +67,6 @@ import androidx.compose.material.icons.rounded.RestoreFromTrash
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Usb
 import androidx.compose.material.icons.rounded.ViewCarousel
 import androidx.compose.material.icons.rounded.Wifi
@@ -124,7 +123,6 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.R
 import com.example.data.ApkInstallEvent
 import com.example.data.ApkStageResult
-import com.example.data.AppUpdateStatus
 import com.example.data.LocalApkInstaller
 import com.example.model.AppTab
 import com.example.model.ClipboardMode
@@ -253,7 +251,6 @@ fun FolioApp(
     val networkState by networkViewModel.uiState.collectAsStateWithLifecycle()
     val driveState by driveViewModel.uiState.collectAsStateWithLifecycle()
     val speedTestState by speedTestViewModel.uiState.collectAsStateWithLifecycle()
-    val appUpdateState by viewModel.appUpdateState.collectAsStateWithLifecycle()
     val dragController = rememberDragDropController()
 
     // Sheet & Dialog state
@@ -438,36 +435,9 @@ fun FolioApp(
         },
     )
 
-    val playUpdateLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.StartIntentSenderForResult(),
-        onResult = { result ->
-            viewModel.appUpdateController.onUpdateFlowActivityResult(
-                resultCode = result.resultCode,
-                onFeedback = viewModel::notifyFeedback,
-            )
-        },
-    )
-
-    // Check Google Play for updates once on startup
-    LaunchedEffect(Unit) {
-        viewModel.appUpdateController.checkForUpdate(userInitiated = false)
-    }
-
-    // Automatically resume any stalled Play immediate update
-    LaunchedEffect(appUpdateState.isDeveloperTriggeredInProgress) {
-        if (appUpdateState.isDeveloperTriggeredInProgress) {
-            viewModel.appUpdateController.startUpdateFlow(
-                launcher = playUpdateLauncher,
-                preferImmediate = true,
-                onFeedback = viewModel::notifyFeedback,
-            )
-        }
-    }
-
-    // Automatically re-check permission, drives & pending Play updates whenever returning to Folio
+    // Automatically re-check permission & drives whenever returning to Folio
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         viewModel.onCheckAllFilesPermission()
-        viewModel.appUpdateController.checkForUpdate(userInitiated = false)
     }
 
     fun requestAllFilesAccess() {
@@ -1475,17 +1445,6 @@ fun FolioApp(
                                                                     contentDescription = stringResource(dest.labelRes),
                                                                 )
                                                             }
-                                                        } else if (
-                                                            dest.tab == AppTab.SETTINGS &&
-                                                            (appUpdateState.status == AppUpdateStatus.UPDATE_AVAILABLE ||
-                                                                appUpdateState.status == AppUpdateStatus.DOWNLOADED)
-                                                        ) {
-                                                            BadgedBox(badge = { Badge() }) {
-                                                                Icon(
-                                                                    imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
-                                                                    contentDescription = stringResource(dest.labelRes),
-                                                                )
-                                                            }
                                                         } else {
                                                             Icon(
                                                                 imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
@@ -1509,58 +1468,11 @@ fun FolioApp(
                             }
                         },
                     ) { innerPadding ->
-                        val bodyModifier = Modifier
+                        val tabBodyModifier = Modifier
                             .fillMaxSize()
                             .padding(innerPadding)
 
-                        Column(modifier = bodyModifier) {
-                            AnimatedVisibility(visible = appUpdateState.status == AppUpdateStatus.DOWNLOADED) {
-                                Surface(
-                                    color = MaterialTheme.colorScheme.tertiaryContainer,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .testTag("app_update_ready_banner"),
-                                ) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 14.dp, vertical = 8.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.SystemUpdate,
-                                            contentDescription = "Update ready",
-                                            tint = MaterialTheme.colorScheme.onTertiaryContainer,
-                                        )
-                                        Text(
-                                            text = "Folio update downloaded and ready to install",
-                                            style = MaterialTheme.typography.labelLarge,
-                                            color = MaterialTheme.colorScheme.onTertiaryContainer,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .padding(horizontal = 10.dp),
-                                        )
-                                        FilledTonalButton(
-                                            onClick = {
-                                                viewModel.appUpdateController.completeFlexibleUpdate(
-                                                    onFeedback = viewModel::notifyFeedback,
-                                                )
-                                            },
-                                            modifier = Modifier.testTag("banner_restart_update_button"),
-                                        ) {
-                                            Text("Restart")
-                                        }
-                                    }
-                                }
-                            }
-
-                            val tabBodyModifier = Modifier
-                                .fillMaxWidth()
-                                .weight(1f)
-
-                            when (state.currentTab) {
+                        when (state.currentTab) {
                             AppTab.FILES -> FilesBrowserTab(
                                 state = state,
                                 activeRootPath = viewModel.activeRootPath(),
@@ -1726,7 +1638,6 @@ fun FolioApp(
                                 rootModeEnabled = state.rootModeEnabled,
                                 rootStatus = state.rootStatus,
                                 isCheckingRoot = state.isCheckingRoot,
-                                appUpdateState = appUpdateState,
                                 onUpdateTheme = viewModel::updateThemeConfig,
                                 onResetTheme = viewModel::resetThemeConfig,
                                 onUpdateFilesTab = viewModel::updateFilesTabConfig,
@@ -1765,34 +1676,9 @@ fun FolioApp(
                                     isViewingGoogleDrive = false
                                     viewModel.openRootDrive()
                                 },
-                                onCheckForAppUpdate = {
-                                    viewModel.appUpdateController.checkForUpdate(
-                                        userInitiated = true,
-                                        onResultFeedback = viewModel::notifyFeedback,
-                                    )
-                                },
-                                onStartAppUpdate = {
-                                    viewModel.appUpdateController.startUpdateFlow(
-                                        launcher = playUpdateLauncher,
-                                        preferImmediate = false,
-                                        onFeedback = viewModel::notifyFeedback,
-                                    )
-                                },
-                                onCompleteAppUpdate = {
-                                    viewModel.appUpdateController.completeFlexibleUpdate(
-                                        onFeedback = viewModel::notifyFeedback,
-                                    )
-                                },
-                                onOpenPlayStore = {
-                                    viewModel.appUpdateController.openPlayStoreListing(
-                                        context = context,
-                                        onFeedback = viewModel::notifyFeedback,
-                                    )
-                                },
                                 onNotify = viewModel::notifyFeedback,
                                 modifier = tabBodyModifier,
                             )
-                        }
                         }
                     }
                 }

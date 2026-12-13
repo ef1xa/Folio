@@ -5,7 +5,6 @@ import android.os.StatFs
 import com.example.model.BreadcrumbSegment
 import com.example.model.ConflictResolution
 import com.example.model.FileItem
-import com.example.model.FileType
 import com.example.model.ROOT_DRIVE_ID
 import com.example.model.SortOption
 import com.example.model.StorageDrive
@@ -15,12 +14,21 @@ import com.example.model.TransferResultSummary
 import com.example.model.classifyFileType
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import java.io.BufferedReader
+import java.io.BufferedWriter
 import java.io.File
-import java.text.SimpleDateFormat
+import java.io.InputStreamReader
+import java.io.OutputStreamWriter
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 
 enum class RootAvailability {
     UNKNOWN,
@@ -65,8 +73,12 @@ data class RootExecResult(
 }
 
 /**
- * Real Android superuser (`su`) shell integration compatible with Magisk, KernelSU,
- * APatch, and SuperSU. Uses strictly quoted POSIX arguments and bounded command timeouts.
+ * High-performance Android superuser (`su`) shell engine compatible with Magisk, KernelSU,
+ * APatch, and SuperSU.
+ *
+ * Uses a persistent interactive `su` session (eliminating per-command process spawn overhead),
+ * single-process batched `find | xargs stat` directory sweeps (eliminating per-file forks),
+ * and cached `/proc/mounts` lookups.
  */
 class RootShellManager(private val context: Context) {
 
@@ -75,6 +87,19 @@ class RootShellManager(private val context: Context) {
 
     @Volatile
     private var supportsMountMaster: Boolean? = null
+
+    private val shellMutex = Mutex()
+    private val commandSeq = AtomicLong(1L)
+    private var shellProcess: Process? = null
+    private var shellStdin: BufferedWriter? = null
+    private var shellStdout: BufferedReader? = null
+    private var shellStderr: BufferedReader? = null
+
+    @Volatile
+    private var cachedMounts: List<RootMountInfo> = emptyList()
+
+    @Volatile
+    private var cachedMountsTimestampMs: Long = 0L
 
     private val rootCacheDir: File
         get() = File(context.cacheDir, "folio_root_cache").apply { mkdirs() }
@@ -122,6 +147,21 @@ class RootShellManager(private val context: Context) {
         return if (idx <= 0) "/" else norm.substring(0, idx)
     }
 
+    fun close() {
+        destroyShellUnlocked()
+    }
+
+    private fun destroyShellUnlocked() {
+        runCatching { shellStdin?.close() }
+        runCatching { shellStdout?.close() }
+        runCatching { shellStderr?.close() }
+        runCatching { shellProcess?.destroyForcibly() }
+        shellStdin = null
+        shellStdout = null
+        shellStderr = null
+        shellProcess = null
+    }
+
     private fun findSuBinary(): String? {
         resolvedSuBinary?.let { cached ->
             if (cached == "su" || File(cached).exists()) return cached
@@ -132,7 +172,6 @@ class RootShellManager(private val context: Context) {
                 return candidate
             }
         }
-        // Check PATH via `which su`
         val fromPath = runCatching {
             val proc = ProcessBuilder("sh", "-c", "command -v su || which su")
                 .redirectErrorStream(false)
@@ -152,6 +191,161 @@ class RootShellManager(private val context: Context) {
         return null
     }
 
+    private fun startPersistentShellUnlocked(): Boolean {
+        val existing = shellProcess
+        if (existing != null && existing.isAlive && shellStdin != null && shellStdout != null && shellStderr != null) {
+            return true
+        }
+        destroyShellUnlocked()
+
+        val suBin = findSuBinary() ?: "su"
+        val attempts: List<Pair<List<String>, Boolean>> = when (supportsMountMaster) {
+            true -> listOf(listOf(suBin, "-mm") to true)
+            false -> listOf(listOf(suBin) to false)
+            null -> listOf(listOf(suBin, "-mm") to true, listOf(suBin) to false)
+        }
+
+        for ((cmd, isMm) in attempts) {
+            val proc = runCatching {
+                ProcessBuilder(cmd)
+                    .redirectErrorStream(false)
+                    .start()
+            }.getOrNull() ?: continue
+
+            val stdin = BufferedWriter(OutputStreamWriter(proc.outputStream, Charsets.UTF_8))
+            val stdout = BufferedReader(InputStreamReader(proc.inputStream, Charsets.UTF_8), 32 * 1024)
+            val stderr = BufferedReader(InputStreamReader(proc.errorStream, Charsets.UTF_8), 8 * 1024)
+
+            val probeToken = "__FOLIO_READY_${commandSeq.incrementAndGet()}__"
+            val probeOk = runCatching {
+                stdin.write("id; printf '\\n$probeToken\\n'; printf '\\n$probeToken\\n' >&2\n")
+                stdin.flush()
+                val errDrain = Thread {
+                    runCatching {
+                        while (true) {
+                            val line = stderr.readLine() ?: break
+                            if (line == probeToken) break
+                        }
+                    }
+                }
+                errDrain.isDaemon = true
+                errDrain.start()
+
+                var hasRoot = false
+                val deadline = System.currentTimeMillis() + 8_000L
+                while (System.currentTimeMillis() < deadline) {
+                    val line = stdout.readLine() ?: break
+                    if (line == probeToken) break
+                    if (line.contains("uid=0")) hasRoot = true
+                }
+                errDrain.join(400)
+                hasRoot && proc.isAlive
+            }.getOrDefault(false)
+
+            if (probeOk) {
+                supportsMountMaster = isMm
+                shellProcess = proc
+                shellStdin = stdin
+                shellStdout = stdout
+                shellStderr = stderr
+                return true
+            } else {
+                runCatching { stdin.close() }
+                runCatching { stdout.close() }
+                runCatching { stderr.close() }
+                runCatching { proc.destroyForcibly() }
+            }
+        }
+        return false
+    }
+
+    private suspend fun execInPersistentShell(script: String, timeoutSec: Long): RootExecResult? {
+        return shellMutex.withLock {
+            if (!startPersistentShellUnlocked()) {
+                return@withLock null
+            }
+            val stdin = shellStdin ?: return@withLock null
+            val stdout = shellStdout ?: return@withLock null
+            val stderr = shellStderr ?: return@withLock null
+            val token = "__FOLIO_END_${commandSeq.incrementAndGet()}_${System.nanoTime()}__"
+
+            val payload = buildString(script.length + 160) {
+                append("(\n")
+                append(script)
+                append("\n)\n")
+                append("__folio_rc=$?\n")
+                append("printf '\\n")
+                append(token)
+                append(":%d\\n' \"${'$'}__folio_rc\"\n")
+                append("printf '\\n")
+                append(token)
+                append("\\n' >&2\n")
+            }
+
+            try {
+                stdin.write(payload)
+                stdin.flush()
+            } catch (_: Exception) {
+                destroyShellUnlocked()
+                return@withLock null
+            }
+
+            val result = withTimeoutOrNull(timeoutSec * 1000L) {
+                coroutineScope {
+                    val errJob = async(Dispatchers.IO) {
+                        val sb = StringBuilder()
+                        while (true) {
+                            val line = stderr.readLine() ?: break
+                            if (line == token) break
+                            if (sb.isNotEmpty()) sb.append('\n')
+                            sb.append(line)
+                        }
+                        sb.toString()
+                    }
+                    val outJob = async(Dispatchers.IO) {
+                        val sb = StringBuilder()
+                        var exitCode = -1
+                        while (true) {
+                            val line = stdout.readLine() ?: break
+                            if (line.startsWith("$token:")) {
+                                exitCode = line.substringAfter("$token:").trim().toIntOrNull() ?: 0
+                                break
+                            }
+                            if (sb.isNotEmpty()) sb.append('\n')
+                            sb.append(line)
+                        }
+                        exitCode to sb.toString()
+                    }
+                    val (exitCode, outText) = outJob.await()
+                    val errText = errJob.await()
+                    if (exitCode == -1 && shellProcess?.isAlive != true) {
+                        destroyShellUnlocked()
+                        null
+                    } else {
+                        RootExecResult(
+                            exitCode = if (exitCode == -1) 0 else exitCode,
+                            stdout = outText,
+                            stderr = errText,
+                            timedOut = false,
+                        )
+                    }
+                }
+            }
+
+            if (result == null) {
+                destroyShellUnlocked()
+                RootExecResult(
+                    exitCode = -1,
+                    stdout = "",
+                    stderr = "Root command timed out after ${timeoutSec}s",
+                    timedOut = true,
+                )
+            } else {
+                result
+            }
+        }
+    }
+
     private fun execDirect(command: List<String>, timeoutSec: Long): RootExecResult {
         var process: Process? = null
         return try {
@@ -162,7 +356,7 @@ class RootShellManager(private val context: Context) {
             val outThread = Thread {
                 runCatching {
                     process.inputStream.bufferedReader().use { reader ->
-                        val buf = CharArray(4096)
+                        val buf = CharArray(8192)
                         var n: Int
                         while (reader.read(buf).also { n = it } != -1) {
                             stdoutBuilder.append(buf, 0, n)
@@ -215,6 +409,13 @@ class RootShellManager(private val context: Context) {
     }
 
     suspend fun runSu(script: String, timeoutSec: Long = 15L): RootExecResult = withContext(Dispatchers.IO) {
+        // Fast path: reuse persistent interactive su shell (~2-15ms, zero process spawn overhead)
+        val persistentResult = execInPersistentShell(script, timeoutSec)
+        if (persistentResult != null && !persistentResult.timedOut) {
+            return@withContext persistentResult
+        }
+
+        // Fallback: one-shot su execution
         val suBin = findSuBinary() ?: "su"
         val useMm = supportsMountMaster
         if (useMm == true) {
@@ -223,7 +424,6 @@ class RootShellManager(private val context: Context) {
         if (useMm == false) {
             return@withContext execDirect(listOf(suBin, "-c", script), timeoutSec)
         }
-        // First time: try -mm (mount master namespace) and fall back to plain -c
         val mmResult = execDirect(listOf(suBin, "-mm", "-c", script), timeoutSec)
         if (mmResult.isSuccess) {
             supportsMountMaster = true
@@ -237,11 +437,13 @@ class RootShellManager(private val context: Context) {
     }
 
     suspend fun checkRootStatus(): RootStatus = withContext(Dispatchers.IO) {
-        supportsMountMaster = null
+        shellMutex.withLock {
+            destroyShellUnlocked()
+            supportsMountMaster = null
+        }
         val foundBin = findSuBinary()
         val suCmd = foundBin ?: "su"
 
-        // Probe `su -mm -c` first, then `su -c`
         val probeScript = "id; echo '---VER---'; su -v 2>/dev/null || su -V 2>/dev/null || true"
         var res = execDirect(listOf(suCmd, "-mm", "-c", probeScript), timeoutSec = 14L)
         if (res.isSuccess && res.stdout.contains("uid=0")) {
@@ -260,6 +462,8 @@ class RootShellManager(private val context: Context) {
             val parts = res.stdout.split("---VER---")
             val versionLine = parts.getOrNull(1)?.trim()?.lineSequence()?.firstOrNull()?.takeIf { it.isNotBlank() }
             val manager = detectManagerName(versionLine, foundBin)
+            // Warm up persistent shell right away so the first folder open is instant
+            shellMutex.withLock { startPersistentShellUnlocked() }
             return@withContext RootStatus(
                 availability = RootAvailability.GRANTED,
                 suBinaryPath = foundBin ?: "su",
@@ -340,8 +544,33 @@ class RootShellManager(private val context: Context) {
     }
 
     /**
-     * Lists a directory as root using a single `su` invocation that emits structured
-     * metadata per entry (mode, owner, group, size, mtime, directory flag, symlink target, name).
+     * Resolves [preferredPath] to the nearest existing root directory (walking up to `/`).
+     */
+    suspend fun resolveExistingDirectory(preferredPath: String): String = withContext(Dispatchers.IO) {
+        val norm = normalizePath(preferredPath)
+        if (norm == "/") return@withContext "/"
+        val qPath = shellQuote(norm)
+        val script = """
+            p=$qPath
+            while [ -n "${'$'}p" ] && [ "${'$'}p" != "/" ]; do
+                if [ -d "${'$'}p" ]; then
+                    printf '%s\n' "${'$'}p"
+                    exit 0
+                fi
+                p=${'$'}{p%/*}
+                [ -z "${'$'}p" ] && p="/"
+            done
+            printf '/\n'
+        """.trimIndent()
+        val res = runSu(script, timeoutSec = 8L)
+        val resolved = res.stdout.lineSequence().firstOrNull { it.startsWith("/") }?.trim()
+        if (!resolved.isNullOrBlank()) normalizePath(resolved) else "/"
+    }
+
+    /**
+     * Lists a directory as root using a single batched `find | xargs stat` C-process sweep
+     * inside the persistent `su` shell (zero per-file forks). Symlinks are resolved in a
+     * lightweight secondary pass touching only symlink entries.
      */
     suspend fun listDirectory(
         dirPath: String,
@@ -351,24 +580,16 @@ class RootShellManager(private val context: Context) {
         val normDir = normalizePath(dirPath)
         val qDir = shellQuote(normDir)
 
-        // Emit tab-delimited lines using POSIX shell + stat (toybox / busybox / gnu compatible).
-        // Fields: TYPE_FLAG \t MODE \t OWNER \t GROUP \t SIZE \t MTIME_SEC \t TARGET \t NAME
         val script = """
             D=$qDir
             if [ ! -d "${'$'}D" ]; then exit 2; fi
             cd "${'$'}D" 2>/dev/null || exit 3
-            for f in * .*; do
-                [ "${'$'}f" = "." ] && continue
-                [ "${'$'}f" = ".." ] && continue
-                [ ! -e "${'$'}f" ] && [ ! -L "${'$'}f" ] && continue
-                if [ -d "${'$'}f" ]; then isd=1; else isd=0; fi
-                if [ -L "${'$'}f" ]; then tgt=${'$'}(readlink "${'$'}f" 2>/dev/null || true); else tgt=""; fi
-                st=${'$'}(stat -c '%A|%U|%G|%s|%Y' "${'$'}f" 2>/dev/null || true)
-                if [ -n "${'$'}st" ]; then
-                    printf '%s\t%s\t%s\t%s\n' "${'$'}isd" "${'$'}st" "${'$'}tgt" "${'$'}f"
-                else
-                    printf '%s\t?|-|-|0|0\t%s\t%s\n' "${'$'}isd" "${'$'}tgt" "${'$'}f"
-                fi
+            find . -maxdepth 1 -mindepth 1 -print0 2>/dev/null | xargs -0 stat -c '%F|%A|%U|%G|%s|%Y|%n' 2>/dev/null
+            printf '%s\n' '---FOLIO_LINKS---'
+            find . -maxdepth 1 -mindepth 1 -type l 2>/dev/null | while IFS= read -r l; do
+                if [ -d "${'$'}l" ]; then isd=1; else isd=0; fi
+                tgt=${'$'}(readlink "${'$'}l" 2>/dev/null || true)
+                printf '%s\t%s\t%s\n' "${'$'}isd" "${'$'}tgt" "${'$'}l"
             done
         """.trimIndent()
 
@@ -377,22 +598,54 @@ class RootShellManager(private val context: Context) {
             return@withContext emptyList()
         }
 
-        val items = mutableListOf<FileItem>()
+        val statLines = mutableListOf<String>()
+        val linkInfoByName = HashMap<String, Pair<Boolean, String?>>()
+        var inLinksSection = false
+
         for (line in result.stdout.lineSequence()) {
+            if (line == "---FOLIO_LINKS---") {
+                inLinksSection = true
+                continue
+            }
             if (line.isBlank()) continue
-            val cols = line.split('\t')
-            if (cols.size < 4) continue
-            val isDir = cols[0] == "1"
-            val statParts = cols[1].split('|')
-            val rawMode = statParts.getOrNull(0)?.takeIf { it != "?" }
-            val owner = statParts.getOrNull(1)?.takeIf { it != "-" }
-            val group = statParts.getOrNull(2)?.takeIf { it != "-" }
-            val sizeBytes = statParts.getOrNull(3)?.toLongOrNull() ?: 0L
-            val mtimeSec = statParts.getOrNull(4)?.toLongOrNull() ?: 0L
-            val symlinkTarget = cols[2].takeIf { it.isNotBlank() }
-            val name = cols.subList(3, cols.size).joinToString("\t")
+            if (inLinksSection) {
+                val cols = line.split('\t', limit = 3)
+                if (cols.size >= 3) {
+                    val isDirTarget = cols[0] == "1"
+                    val target = cols[1].takeIf { it.isNotBlank() }
+                    val cleanName = cols[2].removePrefix("./")
+                    if (cleanName.isNotEmpty()) {
+                        linkInfoByName[cleanName] = isDirTarget to target
+                    }
+                }
+            } else {
+                statLines.add(line)
+            }
+        }
+
+        val items = ArrayList<FileItem>(statLines.size)
+        for (line in statLines) {
+            val cols = line.split('|', limit = 7)
+            if (cols.size < 7) continue
+            val fileTypeDesc = cols[0]
+            val rawMode = cols[1].takeIf { it.isNotBlank() && it != "?" }
+            val owner = cols[2].takeIf { it.isNotBlank() && it != "-" }
+            val group = cols[3].takeIf { it.isNotBlank() && it != "-" }
+            val sizeBytes = cols[4].toLongOrNull() ?: 0L
+            val mtimeSec = cols[5].toLongOrNull() ?: 0L
+            val name = cols[6].removePrefix("./")
             if (name.isEmpty() || name == "." || name == "..") continue
             if (!showHiddenFiles && name.startsWith(".")) continue
+
+            val isSymlink = rawMode?.startsWith("l") == true || fileTypeDesc.contains("link", ignoreCase = true)
+            val linkMeta = if (isSymlink) linkInfoByName[name] else null
+            val isDir = when {
+                isSymlink -> linkMeta?.first ?: false
+                rawMode?.startsWith("d") == true -> true
+                fileTypeDesc.contains("directory", ignoreCase = true) -> true
+                else -> false
+            }
+            val symlinkTarget = linkMeta?.second
 
             val fullPath = joinPath(normDir, name)
             val ownerGroup = if (!owner.isNullOrBlank() && !group.isNullOrBlank()) "$owner:$group" else owner
@@ -414,7 +667,67 @@ class RootShellManager(private val context: Context) {
             )
         }
 
+        // Compatibility fallback if find/xargs -0 wasn't supported on a minimal device
+        if (items.isEmpty() && statLines.isEmpty()) {
+            val fallbackItems = listDirectoryViaLsFallback(normDir, showHiddenFiles)
+            return@withContext sortRootItems(fallbackItems, sortOption)
+        }
+
         sortRootItems(items, sortOption)
+    }
+
+    private suspend fun listDirectoryViaLsFallback(
+        normDir: String,
+        showHiddenFiles: Boolean,
+    ): List<FileItem> {
+        val qDir = shellQuote(normDir)
+        val res = runSu("ls -lA $qDir 2>/dev/null || ls -la $qDir 2>/dev/null", timeoutSec = 15L)
+        if (res.stdout.isBlank()) return emptyList()
+
+        val items = mutableListOf<FileItem>()
+        for (line in res.stdout.lineSequence()) {
+            val trimmed = line.trim()
+            if (trimmed.isEmpty() || trimmed.startsWith("total ")) continue
+            val parts = trimmed.split(Regex("\\s+"), limit = 8)
+            if (parts.size < 8) continue
+            val mode = parts[0]
+            if (mode.length < 4) continue
+            val owner = parts[2]
+            val group = parts[3]
+            val sizeBytes = parts[4].toLongOrNull() ?: 0L
+            val rawNameAndTarget = parts[7]
+            val isSymlink = mode.startsWith('l')
+            val name: String
+            val symlinkTarget: String?
+            if (isSymlink && rawNameAndTarget.contains(" -> ")) {
+                name = rawNameAndTarget.substringBefore(" -> ")
+                symlinkTarget = rawNameAndTarget.substringAfter(" -> ").takeIf { it.isNotBlank() }
+            } else {
+                name = rawNameAndTarget
+                symlinkTarget = null
+            }
+            if (name.isEmpty() || name == "." || name == "..") continue
+            if (!showHiddenFiles && name.startsWith(".")) continue
+            val isDir = mode.startsWith('d')
+            val fullPath = joinPath(normDir, name)
+            items.add(
+                FileItem(
+                    path = fullPath,
+                    relativePath = fullPath.trimStart('/'),
+                    name = name,
+                    isDirectory = isDir,
+                    sizeBytes = if (isDir) 0L else sizeBytes,
+                    lastModified = 0L,
+                    type = classifyFileType(name, isDir),
+                    childCount = 0,
+                    isRootItem = true,
+                    permissions = mode,
+                    ownerGroup = "$owner:$group",
+                    symlinkTarget = symlinkTarget,
+                )
+            )
+        }
+        return items
     }
 
     suspend fun searchDirectory(
@@ -430,29 +743,25 @@ class RootShellManager(private val context: Context) {
         val qBase = shellQuote(normBase)
         val qPat = shellQuote("*$safePattern*")
         val script = """
-            find $qBase -maxdepth 4 -iname $qPat 2>/dev/null | head -n 150 | while IFS= read -r p; do
-                [ "${'$'}p" = $qBase ] && continue
-                if [ -d "${'$'}p" ]; then isd=1; else isd=0; fi
-                st=${'$'}(stat -c '%A|%U|%G|%s|%Y' "${'$'}p" 2>/dev/null || echo '?|-|-|0|0')
-                printf '%s\t%s\t%s\n' "${'$'}isd" "${'$'}st" "${'$'}p"
-            done
+            find $qBase -maxdepth 4 -iname $qPat 2>/dev/null | head -n 150 | tr '\n' '\0' | xargs -0 stat -c '%F|%A|%U|%G|%s|%Y|%n' 2>/dev/null
         """.trimIndent()
         val res = runSu(script, timeoutSec = 25L)
         val items = mutableListOf<FileItem>()
         for (line in res.stdout.lineSequence()) {
-            val cols = line.split('\t')
-            if (cols.size < 3) continue
-            val isDir = cols[0] == "1"
-            val statParts = cols[1].split('|')
-            val rawMode = statParts.getOrNull(0)?.takeIf { it != "?" }
-            val owner = statParts.getOrNull(1)?.takeIf { it != "-" }
-            val group = statParts.getOrNull(2)?.takeIf { it != "-" }
-            val sizeBytes = statParts.getOrNull(3)?.toLongOrNull() ?: 0L
-            val mtimeSec = statParts.getOrNull(4)?.toLongOrNull() ?: 0L
-            val fullPath = normalizePath(cols.subList(2, cols.size).joinToString("\t"))
+            val cols = line.split('|', limit = 7)
+            if (cols.size < 7) continue
+            val fileTypeDesc = cols[0]
+            val rawMode = cols[1].takeIf { it.isNotBlank() && it != "?" }
+            val owner = cols[2].takeIf { it.isNotBlank() && it != "-" }
+            val group = cols[3].takeIf { it.isNotBlank() && it != "-" }
+            val sizeBytes = cols[4].toLongOrNull() ?: 0L
+            val mtimeSec = cols[5].toLongOrNull() ?: 0L
+            val fullPath = normalizePath(cols[6])
+            if (fullPath == normBase) continue
             val name = fullPath.substringAfterLast('/')
             if (name.isEmpty()) continue
             if (!showHiddenFiles && name.startsWith(".")) continue
+            val isDir = rawMode?.startsWith("d") == true || fileTypeDesc.contains("directory", ignoreCase = true)
             val ownerGroup = if (!owner.isNullOrBlank() && !group.isNullOrBlank()) "$owner:$group" else owner
             items.add(
                 FileItem(
@@ -551,7 +860,6 @@ class RootShellManager(private val context: Context) {
         val normTarget = normalizePath(rootTargetPath)
         val qSrc = shellQuote(cacheFile.absolutePath)
         val qDst = shellQuote(normTarget)
-        // Preserve existing mode/ownership if target exists by writing in-place with cat > target
         val script = "cat $qSrc > $qDst"
         val res = runSu(script, timeoutSec = 30L)
         if (res.isSuccess) {
@@ -870,32 +1178,46 @@ class RootShellManager(private val context: Context) {
         }
     }
 
-    suspend fun getMountInfo(path: String): RootMountInfo? = withContext(Dispatchers.IO) {
+    suspend fun getMountInfo(path: String, forceRefresh: Boolean = false): RootMountInfo? = withContext(Dispatchers.IO) {
         val norm = normalizePath(path)
-        val res = runSu("cat /proc/mounts", timeoutSec = 8L)
-        val text = if (res.isSuccess) res.stdout else runCatching { File("/proc/mounts").readText() }.getOrDefault("")
-        if (text.isBlank()) return@withContext null
+        val now = System.currentTimeMillis()
+        var mounts = cachedMounts
+        if (forceRefresh || mounts.isEmpty() || (now - cachedMountsTimestampMs) > MOUNT_CACHE_TTL_MS) {
+            // Direct read of /proc/mounts is sub-millisecond and avoids any su round-trip on most devices
+            val text = runCatching { File("/proc/mounts").readText() }
+                .getOrNull()
+                ?.takeIf { it.isNotBlank() }
+                ?: runSu("cat /proc/mounts", timeoutSec = 8L).takeIf { it.isSuccess }?.stdout
+                ?: ""
+            if (text.isBlank()) return@withContext null
+
+            val parsed = ArrayList<RootMountInfo>(64)
+            for (line in text.lineSequence()) {
+                val cols = line.split(' ')
+                if (cols.size < 4) continue
+                val options = cols[3].split(',')
+                parsed.add(
+                    RootMountInfo(
+                        mountPoint = cols[1],
+                        device = cols[0],
+                        fsType = cols[2],
+                        isReadWrite = options.contains("rw"),
+                    )
+                )
+            }
+            mounts = parsed
+            cachedMounts = parsed
+            cachedMountsTimestampMs = now
+        }
 
         var best: RootMountInfo? = null
         var bestLen = -1
-        for (line in text.lineSequence()) {
-            val cols = line.split(' ')
-            if (cols.size < 4) continue
-            val device = cols[0]
-            val mountPoint = cols[1]
-            val fsType = cols[2]
-            val options = cols[3].split(',')
-            val matches = mountPoint == "/" ||
-                norm == mountPoint ||
-                norm.startsWith("$mountPoint/")
-            if (matches && mountPoint.length > bestLen) {
-                bestLen = mountPoint.length
-                best = RootMountInfo(
-                    mountPoint = mountPoint,
-                    device = device,
-                    fsType = fsType,
-                    isReadWrite = options.contains("rw"),
-                )
+        for (entry in mounts) {
+            val mp = entry.mountPoint
+            val matches = mp == "/" || norm == mp || norm.startsWith("$mp/")
+            if (matches && mp.length > bestLen) {
+                bestLen = mp.length
+                best = entry
             }
         }
         best
@@ -907,7 +1229,8 @@ class RootShellManager(private val context: Context) {
         val qMount = shellQuote(normMount)
         val script = "mount -o $mode,remount $qMount 2>&1 || toybox mount -o $mode,remount $qMount 2>&1"
         val res = runSu(script, timeoutSec = 15L)
-        val updated = getMountInfo(normMount)
+        cachedMountsTimestampMs = 0L
+        val updated = getMountInfo(normMount, forceRefresh = true)
         if (res.isSuccess && (updated == null || updated.isReadWrite == readWrite)) {
             Result.success(updated)
         } else {
@@ -916,5 +1239,9 @@ class RootShellManager(private val context: Context) {
             }
             Result.failure(IllegalStateException(msg))
         }
+    }
+
+    companion object {
+        private const val MOUNT_CACHE_TTL_MS = 30_000L
     }
 }

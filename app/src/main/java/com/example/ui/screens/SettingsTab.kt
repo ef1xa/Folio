@@ -40,16 +40,13 @@ import androidx.compose.material.icons.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Restore
 import androidx.compose.material.icons.rounded.Save
-import androidx.compose.material.icons.rounded.Shop
 import androidx.compose.material.icons.rounded.Storage
-import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -72,8 +69,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
-import com.example.data.AppUpdateStatus
-import com.example.data.AppUpdateUiState
 import com.example.data.DefaultFileManagerHelper
 import com.example.data.RootAvailability
 import com.example.data.RootStatus
@@ -82,7 +77,6 @@ import com.example.model.SortOption
 import com.example.model.ThemeConfig
 import com.example.model.ThemePreset
 import com.example.model.ViewMode
-import com.example.model.formatFileSize
 import com.example.ui.theme.folioIconTint
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -119,7 +113,6 @@ fun SettingsTab(
     rootModeEnabled: Boolean = false,
     rootStatus: RootStatus = RootStatus(),
     isCheckingRoot: Boolean = false,
-    appUpdateState: AppUpdateUiState = AppUpdateUiState(),
     onUpdateTheme: ((ThemeConfig) -> ThemeConfig) -> Unit,
     onResetTheme: () -> Unit,
     onUpdateFilesTab: ((FilesTabConfig) -> FilesTabConfig) -> Unit,
@@ -145,10 +138,6 @@ fun SettingsTab(
     onToggleRootMode: (Boolean) -> Unit = {},
     onTestRootAccess: () -> Unit = {},
     onOpenRootDrive: () -> Unit = {},
-    onCheckForAppUpdate: () -> Unit = {},
-    onStartAppUpdate: () -> Unit = {},
-    onCompleteAppUpdate: () -> Unit = {},
-    onOpenPlayStore: () -> Unit = {},
     onNotify: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
@@ -220,7 +209,6 @@ fun SettingsTab(
                 rootModeEnabled = rootModeEnabled,
                 rootStatus = rootStatus,
                 isCheckingRoot = isCheckingRoot,
-                appUpdateState = appUpdateState,
                 onToggleDragAndDrop = onToggleDragAndDrop,
                 onToggleQuickShelf = onToggleQuickShelf,
                 onToggleRecycleBin = onToggleRecycleBin,
@@ -232,10 +220,6 @@ fun SettingsTab(
                 onToggleRootMode = onToggleRootMode,
                 onTestRootAccess = onTestRootAccess,
                 onOpenRootDrive = onOpenRootDrive,
-                onCheckForAppUpdate = onCheckForAppUpdate,
-                onStartAppUpdate = onStartAppUpdate,
-                onCompleteAppUpdate = onCompleteAppUpdate,
-                onOpenPlayStore = onOpenPlayStore,
                 onNotify = onNotify,
             )
         }
@@ -266,7 +250,6 @@ private fun SettingsMainMenu(
     rootModeEnabled: Boolean,
     rootStatus: RootStatus,
     isCheckingRoot: Boolean,
-    appUpdateState: AppUpdateUiState,
     onToggleDragAndDrop: (Boolean) -> Unit,
     onToggleQuickShelf: () -> Unit,
     onToggleRecycleBin: (Boolean) -> Unit,
@@ -278,10 +261,6 @@ private fun SettingsMainMenu(
     onToggleRootMode: (Boolean) -> Unit,
     onTestRootAccess: () -> Unit,
     onOpenRootDrive: () -> Unit,
-    onCheckForAppUpdate: () -> Unit,
-    onStartAppUpdate: () -> Unit,
-    onCompleteAppUpdate: () -> Unit,
-    onOpenPlayStore: () -> Unit,
     onNotify: (String) -> Unit,
 ) {
     val context = LocalContext.current
@@ -994,172 +973,6 @@ private fun SettingsMainMenu(
                     Icon(Icons.Rounded.ReceiptLong, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(8.dp))
                     Text("Open Activity Logs")
-                }
-            }
-        }
-
-        // 8. App Updates & Version (Google Play In-App Updates)
-        item(key = "app_updates_card") {
-            SettingsSectionCard(
-                icon = Icons.Rounded.SystemUpdate,
-                title = "App Updates & Version",
-                subtitle = "Folio v${appUpdateState.installedVersionName} (Build ${appUpdateState.installedVersionCode})",
-            ) {
-                val (badgeLabel, badgeBg, badgeFg) = when (appUpdateState.status) {
-                    AppUpdateStatus.CHECKING -> Triple(
-                        "Checking Google Play…",
-                        MaterialTheme.colorScheme.secondaryContainer,
-                        MaterialTheme.colorScheme.onSecondaryContainer,
-                    )
-                    AppUpdateStatus.UPDATE_AVAILABLE -> Triple(
-                        "Update Available (Build ${appUpdateState.availableVersionCode ?: "New"})",
-                        MaterialTheme.colorScheme.primaryContainer,
-                        MaterialTheme.colorScheme.onPrimaryContainer,
-                    )
-                    AppUpdateStatus.DOWNLOADING -> Triple(
-                        "Downloading Update…",
-                        MaterialTheme.colorScheme.primaryContainer,
-                        MaterialTheme.colorScheme.onPrimaryContainer,
-                    )
-                    AppUpdateStatus.DOWNLOADED -> Triple(
-                        "Update Ready to Install",
-                        MaterialTheme.colorScheme.tertiaryContainer,
-                        MaterialTheme.colorScheme.onTertiaryContainer,
-                    )
-                    AppUpdateStatus.INSTALLING -> Triple(
-                        "Installing Update…",
-                        MaterialTheme.colorScheme.tertiaryContainer,
-                        MaterialTheme.colorScheme.onTertiaryContainer,
-                    )
-                    AppUpdateStatus.UP_TO_DATE -> Triple(
-                        "Up to Date",
-                        MaterialTheme.colorScheme.primaryContainer,
-                        MaterialTheme.colorScheme.onPrimaryContainer,
-                    )
-                    AppUpdateStatus.UNAVAILABLE -> Triple(
-                        "Sideloaded / Play Unavailable",
-                        MaterialTheme.colorScheme.surfaceContainerHighest,
-                        MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    AppUpdateStatus.ERROR -> Triple(
-                        "Update Check Failed",
-                        MaterialTheme.colorScheme.errorContainer,
-                        MaterialTheme.colorScheme.onErrorContainer,
-                    )
-                    AppUpdateStatus.IDLE -> Triple(
-                        "Google Play Updates Enabled",
-                        MaterialTheme.colorScheme.surfaceContainerHighest,
-                        MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-
-                Surface(
-                    shape = MaterialTheme.shapes.small,
-                    color = badgeBg,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("settings_app_update_status"),
-                ) {
-                    Column(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            if (appUpdateState.status == AppUpdateStatus.CHECKING ||
-                                appUpdateState.status == AppUpdateStatus.INSTALLING
-                            ) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(14.dp),
-                                    strokeWidth = 2.dp,
-                                    color = badgeFg,
-                                )
-                            }
-                            Text(
-                                text = badgeLabel,
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.SemiBold,
-                                color = badgeFg,
-                            )
-                        }
-                        val detailMsg = appUpdateState.statusMessage
-                            ?: "Package: ${appUpdateState.packageName}"
-                        Text(
-                            text = detailMsg,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = badgeFg.copy(alpha = 0.85f),
-                        )
-                        if (appUpdateState.status == AppUpdateStatus.DOWNLOADING) {
-                            if (appUpdateState.totalBytesToDownload > 0L) {
-                                LinearProgressIndicator(
-                                    progress = { appUpdateState.downloadProgress },
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
-                                Text(
-                                    text = "${formatFileSize(appUpdateState.bytesDownloaded)} / ${formatFileSize(appUpdateState.totalBytesToDownload)}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = badgeFg.copy(alpha = 0.85f),
-                                )
-                            } else {
-                                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                            }
-                        }
-                    }
-                }
-
-                if (appUpdateState.status == AppUpdateStatus.DOWNLOADED) {
-                    Button(
-                        onClick = onCompleteAppUpdate,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("settings_complete_update_button"),
-                    ) {
-                        Icon(Icons.Rounded.SystemUpdate, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("Restart & Install Update")
-                    }
-                } else if (appUpdateState.status == AppUpdateStatus.UPDATE_AVAILABLE) {
-                    Button(
-                        onClick = onStartAppUpdate,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("settings_start_update_button"),
-                    ) {
-                        Icon(Icons.Rounded.SystemUpdate, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("Download & Install Update")
-                    }
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    FilledTonalButton(
-                        onClick = onCheckForAppUpdate,
-                        enabled = appUpdateState.status != AppUpdateStatus.CHECKING &&
-                            appUpdateState.status != AppUpdateStatus.DOWNLOADING &&
-                            appUpdateState.status != AppUpdateStatus.INSTALLING,
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("settings_check_updates_button"),
-                    ) {
-                        Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Check Updates", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                    OutlinedButton(
-                        onClick = onOpenPlayStore,
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("settings_open_play_store_button"),
-                    ) {
-                        Icon(Icons.Rounded.Shop, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Google Play", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
                 }
             }
         }

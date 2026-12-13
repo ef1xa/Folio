@@ -49,6 +49,8 @@ data class UserPrefsState(
     val showFolderSizes: Boolean = true,
     val showFileTimestamps: Boolean = false,
     val rootModeEnabled: Boolean = false,
+    val lastActiveDriveId: String = "",
+    val lastDirByDrive: Map<String, String> = emptyMap(),
     val themeConfig: ThemeConfig = ThemeConfig(),
     val filesTabConfig: FilesTabConfig = FilesTabConfig(),
     val settingsLastSavedAt: Long = 0L,
@@ -78,6 +80,8 @@ class WorkspacePreferences(private val context: Context) {
         val SHOW_FOLDER_SIZES = booleanPreferencesKey("show_folder_sizes")
         val SHOW_FILE_TIMESTAMPS = booleanPreferencesKey("show_file_timestamps")
         val ROOT_MODE_ENABLED = booleanPreferencesKey("root_mode_enabled")
+        val LAST_ACTIVE_DRIVE_ID = stringPreferencesKey("last_active_drive_id")
+        val LAST_DIR_BY_DRIVE = stringPreferencesKey("last_dir_by_drive_joined")
 
         // Theme customization keys
         val THEME_MODE = stringPreferencesKey("theme_mode")
@@ -135,6 +139,7 @@ class WorkspacePreferences(private val context: Context) {
             ?.split("\n")
             ?.filter { it.isNotBlank() }
             ?: emptyList()
+        val lastDirs = parseLastDirMap(prefs[Keys.LAST_DIR_BY_DRIVE])
 
         val themeMode = runCatching {
             ThemeMode.valueOf(prefs[Keys.THEME_MODE] ?: ThemeMode.SYSTEM.name)
@@ -227,6 +232,8 @@ class WorkspacePreferences(private val context: Context) {
             showFolderSizes = prefs[Keys.SHOW_FOLDER_SIZES] ?: true,
             showFileTimestamps = prefs[Keys.SHOW_FILE_TIMESTAMPS] ?: false,
             rootModeEnabled = prefs[Keys.ROOT_MODE_ENABLED] ?: false,
+            lastActiveDriveId = prefs[Keys.LAST_ACTIVE_DRIVE_ID].orEmpty(),
+            lastDirByDrive = lastDirs,
             themeConfig = themeConfig,
             filesTabConfig = filesTabConfig,
             settingsLastSavedAt = prefs[Keys.SETTINGS_LAST_SAVED_AT] ?: 0L,
@@ -246,6 +253,46 @@ class WorkspacePreferences(private val context: Context) {
                 .map { old -> remapSinglePath(old, map) }
                 .distinct()
             prefs[Keys.PINNED_FOLDER_PATHS] = updatedPinned.joinToString("\n")
+
+            val updatedLastDirs = parseLastDirMap(prefs[Keys.LAST_DIR_BY_DRIVE])
+                .mapValues { (_, oldPath) -> remapSinglePath(oldPath, map) }
+            if (updatedLastDirs.isNotEmpty()) {
+                prefs[Keys.LAST_DIR_BY_DRIVE] = serializeLastDirMap(updatedLastDirs)
+            }
+        }
+    }
+
+    private fun parseLastDirMap(raw: String?): Map<String, String> {
+        if (raw.isNullOrBlank()) return emptyMap()
+        val result = LinkedHashMap<String, String>()
+        raw.lineSequence().forEach { line ->
+            val tabIdx = line.indexOf('\t')
+            if (tabIdx > 0 && tabIdx < line.lastIndex) {
+                val driveId = line.substring(0, tabIdx).trim()
+                val path = line.substring(tabIdx + 1).trim()
+                if (driveId.isNotEmpty() && path.isNotEmpty()) {
+                    result[driveId] = path
+                }
+            }
+        }
+        return result
+    }
+
+    private fun serializeLastDirMap(map: Map<String, String>): String {
+        return map.entries.joinToString("\n") { (driveId, path) ->
+            "${driveId.replace("\t", "").replace("\n", "")}\t${path.replace("\n", "")}"
+        }
+    }
+
+    suspend fun saveLastLocation(driveId: String, dirPath: String) {
+        val cleanDrive = driveId.trim()
+        val cleanPath = dirPath.trim()
+        if (cleanDrive.isEmpty() || cleanPath.isEmpty()) return
+        context.folioDataStore.edit { prefs ->
+            prefs[Keys.LAST_ACTIVE_DRIVE_ID] = cleanDrive
+            val map = parseLastDirMap(prefs[Keys.LAST_DIR_BY_DRIVE]).toMutableMap()
+            map[cleanDrive] = cleanPath
+            prefs[Keys.LAST_DIR_BY_DRIVE] = serializeLastDirMap(map)
         }
     }
 
