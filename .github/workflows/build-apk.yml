@@ -1,4 +1,5 @@
-name: Build Android APK
+name: Build Folio APK
+run-name: Folio Build (${{ github.ref_name }})
 
 on:
   push:
@@ -14,12 +15,16 @@ on:
         type: boolean
         default: false
 
+concurrency:
+  group: folio-apk-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
 permissions:
   contents: write
 
 jobs:
   build-apk:
-    name: Assemble APK
+    name: Build Folio APK
     runs-on: ubuntu-latest
 
     steps:
@@ -50,18 +55,33 @@ jobs:
         with:
           gradle-version: '9.3.1'
 
-      - name: Build Debug APK via build-apk.sh
-        run: bash build-apk.sh debug
+      - name: Build Debug APK
+        id: debug_build
+        run: |
+          bash build-apk.sh debug
+          DEBUG_APK="$(find dist -maxdepth 1 -name 'Folio-v*.apk' ! -name '*-release.apk' | sort | tail -n 1)"
+          if [ -z "$DEBUG_APK" ] || [ ! -f "$DEBUG_APK" ]; then
+            echo "Error: Versioned Debug APK was not found in dist/." >&2
+            ls -la dist || true
+            exit 1
+          fi
+          APK_BASE="$(basename "$DEBUG_APK" .apk)"
+          APK_SIZE="$(du -h "$DEBUG_APK" | cut -f1)"
+          APK_SHA256="$(sha256sum "$DEBUG_APK" | awk '{print $1}')"
+          echo "path=$DEBUG_APK" >> "$GITHUB_OUTPUT"
+          echo "name=$APK_BASE" >> "$GITHUB_OUTPUT"
+          echo "size=$APK_SIZE" >> "$GITHUB_OUTPUT"
+          echo "sha256=$APK_SHA256" >> "$GITHUB_OUTPUT"
 
-      - name: Upload Debug APK artifact
+      - name: Upload Debug APK
         uses: actions/upload-artifact@v4
         with:
-          name: Folio-debug-apk
-          path: dist/Folio-debug.apk
+          name: ${{ steps.debug_build.outputs.name }}
+          path: ${{ steps.debug_build.outputs.path }}
           if-no-files-found: error
           retention-days: 30
 
-      - name: Build Signed Release APK (if secrets configured)
+      - name: Build Signed Release APK
         id: release_build
         if: startsWith(github.ref, 'refs/tags/v') || github.event.inputs.build_release == 'true'
         env:
@@ -74,20 +94,45 @@ jobs:
             echo "$KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_PATH"
             bash build-apk.sh release
             rm -f "$KEYSTORE_PATH"
+            RELEASE_APK="$(find dist -maxdepth 1 -name 'Folio-v*-release.apk' | sort | tail -n 1)"
+            if [ -z "$RELEASE_APK" ] || [ ! -f "$RELEASE_APK" ]; then
+              echo "Error: Versioned Release APK was not found in dist/." >&2
+              exit 1
+            fi
+            REL_BASE="$(basename "$RELEASE_APK" .apk)"
+            REL_SIZE="$(du -h "$RELEASE_APK" | cut -f1)"
+            REL_SHA256="$(sha256sum "$RELEASE_APK" | awk '{print $1}')"
             echo "built=true" >> "$GITHUB_OUTPUT"
+            echo "path=$RELEASE_APK" >> "$GITHUB_OUTPUT"
+            echo "name=$REL_BASE" >> "$GITHUB_OUTPUT"
+            echo "size=$REL_SIZE" >> "$GITHUB_OUTPUT"
+            echo "sha256=$REL_SHA256" >> "$GITHUB_OUTPUT"
           else
             echo "Skipping signed Release APK: signing secrets are not set."
             echo "built=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Upload Release APK artifact
+      - name: Upload Release APK
         if: steps.release_build.outputs.built == 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: Folio-release-apk
-          path: dist/Folio-release.apk
+          name: ${{ steps.release_build.outputs.name }}
+          path: ${{ steps.release_build.outputs.path }}
           if-no-files-found: error
           retention-days: 90
+
+      - name: Write Build Summary
+        run: |
+          {
+            echo "## Folio Android Build"
+            echo ""
+            echo "| Build | APK File | Size | SHA-256 |"
+            echo "| :--- | :--- | :--- | :--- |"
+            echo "| Debug | \`${{ steps.debug_build.outputs.name }}.apk\` | ${{ steps.debug_build.outputs.size }} | \`${{ steps.debug_build.outputs.sha256 }}\` |"
+            if [ "${{ steps.release_build.outputs.built }}" = "true" ]; then
+              echo "| Release | \`${{ steps.release_build.outputs.name }}.apk\` | ${{ steps.release_build.outputs.size }} | \`${{ steps.release_build.outputs.sha256 }}\` |"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Publish GitHub Release on version tag
         if: startsWith(github.ref, 'refs/tags/v')
