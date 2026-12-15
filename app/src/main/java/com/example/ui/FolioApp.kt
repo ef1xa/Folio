@@ -53,6 +53,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ContentCut
+import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.DeleteForever
 import androidx.compose.material.icons.rounded.DeleteOutline
@@ -276,6 +277,8 @@ fun FolioApp(
     var pendingDriveSendItems by remember { mutableStateOf<List<FileItem>?>(null) }
     var showSortMenu by remember { mutableStateOf(false) }
     var showUsbOptionsMenu by remember { mutableStateOf(false) }
+    var showSelectionMenu by remember { mutableStateOf(false) }
+    var showDriveSelectionMenu by remember { mutableStateOf(false) }
     var settingsSubmenu by remember { mutableStateOf(SettingsSubmenu.NONE) }
     var isViewingGoogleDrive by rememberSaveable { mutableStateOf(false) }
     var createTargetIsGoogleDrive by rememberSaveable { mutableStateOf(false) }
@@ -907,6 +910,8 @@ fun FolioApp(
                                     colors = TopAppBarDefaults.topAppBarColors(
                                         containerColor = MaterialTheme.colorScheme.secondaryContainer,
                                         titleContentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        navigationIconContentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        actionIconContentColor = MaterialTheme.colorScheme.onSecondaryContainer,
                                     ),
                                     navigationIcon = {
                                         IconButton(onClick = driveViewModel::clearSelection) {
@@ -921,72 +926,160 @@ fun FolioApp(
                                     },
                                     actions = {
                                         val selectedDriveEntries = driveState.selectedEntries
+                                        val canPasteInDrive = driveState.clipboard != null || state.clipboard != null
                                         IconButton(onClick = driveViewModel::selectAllEntries) {
                                             Icon(Icons.Rounded.SelectAll, contentDescription = "Select all Drive items")
                                         }
-                                        if (driveState.activeSection == DriveSection.TRASH) {
-                                            IconButton(
-                                                onClick = { driveViewModel.restoreEntries(selectedDriveEntries) },
-                                                modifier = Modifier.testTag("drive_multiselect_restore_button"),
-                                            ) {
-                                                Icon(
-                                                    Icons.Rounded.RestoreFromTrash,
-                                                    contentDescription = "Restore selected Drive items",
-                                                    tint = MaterialTheme.colorScheme.primary,
-                                                )
-                                            }
-                                            IconButton(
-                                                onClick = { driveViewModel.deleteEntriesPermanently(selectedDriveEntries) },
-                                                modifier = Modifier.testTag("drive_multiselect_delete_forever_button"),
-                                            ) {
-                                                Icon(
-                                                    Icons.Rounded.DeleteForever,
-                                                    contentDescription = "Delete selected Drive items permanently",
-                                                    tint = MaterialTheme.colorScheme.error,
-                                                )
-                                            }
-                                        } else {
-                                            IconButton(
-                                                onClick = {
-                                                    viewModel.clearClipboard()
-                                                    driveViewModel.stageDriveClipboard(selectedDriveEntries, ClipboardMode.COPY)
+                                        IconButton(
+                                            onClick = {
+                                                if (driveState.activeSection == DriveSection.TRASH) {
+                                                    driveViewModel.deleteEntriesPermanently(selectedDriveEntries)
+                                                } else {
+                                                    driveViewModel.trashEntries(selectedDriveEntries)
+                                                }
+                                            },
+                                            modifier = Modifier.testTag("drive_multiselect_top_delete_button"),
+                                        ) {
+                                            Icon(
+                                                imageVector = if (driveState.activeSection == DriveSection.TRASH) {
+                                                    Icons.Rounded.DeleteForever
+                                                } else {
+                                                    Icons.Rounded.Delete
                                                 },
-                                                modifier = Modifier.testTag("drive_multiselect_copy_button"),
-                                            ) {
-                                                Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy selected Drive items")
-                                            }
-                                            IconButton(
-                                                onClick = {
-                                                    viewModel.clearClipboard()
-                                                    driveViewModel.stageDriveClipboard(selectedDriveEntries, ClipboardMode.CUT)
+                                                contentDescription = if (driveState.activeSection == DriveSection.TRASH) {
+                                                    "Delete selected Drive items permanently"
+                                                } else {
+                                                    "Move selected to Drive Trash"
                                                 },
-                                                modifier = Modifier.testTag("drive_multiselect_cut_button"),
-                                            ) {
-                                                Icon(Icons.Rounded.ContentCut, contentDescription = "Cut selected Drive items")
-                                            }
+                                                tint = MaterialTheme.colorScheme.error,
+                                            )
+                                        }
+                                        Box {
                                             IconButton(
-                                                onClick = {
-                                                    driveViewModel.downloadEntriesToLocal(
-                                                        entries = selectedDriveEntries,
-                                                        destinationDirPath = activeLocalDestPath,
-                                                        moveFromDrive = false,
-                                                        destinationSafTreeUri = activeLocalSafTreeUri,
-                                                        destinationLabelOverride = activeLocalDestLabel,
+                                                onClick = { showDriveSelectionMenu = true },
+                                                modifier = Modifier.testTag("drive_multiselect_more_button"),
+                                            ) {
+                                                Icon(Icons.Rounded.MoreVert, contentDescription = "More Drive actions")
+                                            }
+                                            DropdownMenu(
+                                                expanded = showDriveSelectionMenu,
+                                                onDismissRequest = { showDriveSelectionMenu = false },
+                                            ) {
+                                                if (driveState.activeSection == DriveSection.TRASH) {
+                                                    DropdownMenuItem(
+                                                        text = { Text("Restore") },
+                                                        leadingIcon = {
+                                                            Icon(
+                                                                Icons.Rounded.RestoreFromTrash,
+                                                                contentDescription = null,
+                                                                tint = MaterialTheme.colorScheme.primary,
+                                                            )
+                                                        },
+                                                        onClick = {
+                                                            showDriveSelectionMenu = false
+                                                            driveViewModel.restoreEntries(selectedDriveEntries)
+                                                        },
+                                                        modifier = Modifier.testTag("drive_multiselect_restore_button"),
                                                     )
-                                                },
-                                                modifier = Modifier.testTag("drive_multiselect_download_button"),
-                                            ) {
-                                                Icon(Icons.Rounded.CloudDownload, contentDescription = "Download selected to Files")
-                                            }
-                                            IconButton(
-                                                onClick = { driveViewModel.trashEntries(selectedDriveEntries) },
-                                                modifier = Modifier.testTag("drive_multiselect_trash_button"),
-                                            ) {
-                                                Icon(
-                                                    Icons.Rounded.DeleteOutline,
-                                                    contentDescription = "Move selected to Drive Trash",
-                                                    tint = MaterialTheme.colorScheme.error,
-                                                )
+                                                    HorizontalDivider()
+                                                    DropdownMenuItem(
+                                                        text = {
+                                                            Text(
+                                                                "Delete permanently",
+                                                                color = MaterialTheme.colorScheme.error,
+                                                            )
+                                                        },
+                                                        leadingIcon = {
+                                                            Icon(
+                                                                Icons.Rounded.DeleteForever,
+                                                                contentDescription = null,
+                                                                tint = MaterialTheme.colorScheme.error,
+                                                            )
+                                                        },
+                                                        onClick = {
+                                                            showDriveSelectionMenu = false
+                                                            driveViewModel.deleteEntriesPermanently(selectedDriveEntries)
+                                                        },
+                                                        modifier = Modifier.testTag("drive_multiselect_delete_forever_button"),
+                                                    )
+                                                } else {
+                                                    DropdownMenuItem(
+                                                        text = { Text("Cut") },
+                                                        leadingIcon = { Icon(Icons.Rounded.ContentCut, contentDescription = null) },
+                                                        onClick = {
+                                                            showDriveSelectionMenu = false
+                                                            viewModel.clearClipboard()
+                                                            driveViewModel.stageDriveClipboard(selectedDriveEntries, ClipboardMode.CUT)
+                                                        },
+                                                        modifier = Modifier.testTag("drive_multiselect_cut_button"),
+                                                    )
+                                                    DropdownMenuItem(
+                                                        text = { Text("Copy") },
+                                                        leadingIcon = { Icon(Icons.Rounded.ContentCopy, contentDescription = null) },
+                                                        onClick = {
+                                                            showDriveSelectionMenu = false
+                                                            viewModel.clearClipboard()
+                                                            driveViewModel.stageDriveClipboard(selectedDriveEntries, ClipboardMode.COPY)
+                                                        },
+                                                        modifier = Modifier.testTag("drive_multiselect_copy_button"),
+                                                    )
+                                                    DropdownMenuItem(
+                                                        text = { Text("Paste") },
+                                                        leadingIcon = { Icon(Icons.Rounded.ContentPaste, contentDescription = null) },
+                                                        enabled = canPasteInDrive && !driveState.isBusy,
+                                                        onClick = {
+                                                            showDriveSelectionMenu = false
+                                                            driveViewModel.clearSelection()
+                                                            val localClip = state.clipboard
+                                                            if (driveState.clipboard != null) {
+                                                                driveViewModel.pasteDriveClipboardInDrive()
+                                                            } else if (localClip != null) {
+                                                                driveViewModel.uploadLocalFileItemsToDisk(
+                                                                    items = localClip.items,
+                                                                    deleteLocalAfterUpload = localClip.mode == ClipboardMode.CUT,
+                                                                    onFinished = { viewModel.clearClipboard() },
+                                                                )
+                                                            }
+                                                        },
+                                                        modifier = Modifier.testTag("drive_multiselect_paste_button"),
+                                                    )
+                                                    DropdownMenuItem(
+                                                        text = {
+                                                            Text(
+                                                                "Delete",
+                                                                color = MaterialTheme.colorScheme.error,
+                                                            )
+                                                        },
+                                                        leadingIcon = {
+                                                            Icon(
+                                                                Icons.Rounded.DeleteOutline,
+                                                                contentDescription = null,
+                                                                tint = MaterialTheme.colorScheme.error,
+                                                            )
+                                                        },
+                                                        onClick = {
+                                                            showDriveSelectionMenu = false
+                                                            driveViewModel.trashEntries(selectedDriveEntries)
+                                                        },
+                                                        modifier = Modifier.testTag("drive_multiselect_trash_button"),
+                                                    )
+                                                    HorizontalDivider()
+                                                    DropdownMenuItem(
+                                                        text = { Text("Download to Files") },
+                                                        leadingIcon = { Icon(Icons.Rounded.CloudDownload, contentDescription = null) },
+                                                        onClick = {
+                                                            showDriveSelectionMenu = false
+                                                            driveViewModel.downloadEntriesToLocal(
+                                                                entries = selectedDriveEntries,
+                                                                destinationDirPath = activeLocalDestPath,
+                                                                moveFromDrive = false,
+                                                                destinationSafTreeUri = activeLocalSafTreeUri,
+                                                                destinationLabelOverride = activeLocalDestLabel,
+                                                            )
+                                                        },
+                                                        modifier = Modifier.testTag("drive_multiselect_download_button"),
+                                                    )
+                                                }
                                             }
                                         }
                                     },
@@ -996,6 +1089,8 @@ fun FolioApp(
                                     colors = TopAppBarDefaults.topAppBarColors(
                                         containerColor = MaterialTheme.colorScheme.primaryContainer,
                                         titleContentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        navigationIconContentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        actionIconContentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                                     ),
                                     navigationIcon = {
                                         IconButton(onClick = viewModel::clearSelection) {
@@ -1010,51 +1105,130 @@ fun FolioApp(
                                     },
                                     actions = {
                                         val selectedItems = state.items.filter { it.path in state.selectedPaths }
+                                        val canPasteHere = state.clipboard != null || driveState.clipboard != null
                                         IconButton(onClick = viewModel::selectAllInCurrentView) {
                                             Icon(Icons.Rounded.SelectAll, contentDescription = "Select all")
                                         }
                                         IconButton(
                                             onClick = {
-                                                driveViewModel.clearDriveClipboard()
-                                                viewModel.stageClipboard(selectedItems, ClipboardMode.COPY)
+                                                pendingDeleteRequest = PendingDeleteRequest(
+                                                    items = selectedItems,
+                                                    forcePermanent = selectedItems.any { it.isRootItem },
+                                                )
                                             },
+                                            modifier = Modifier.testTag("multiselect_top_delete_button"),
                                         ) {
-                                            Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy selected")
-                                        }
-                                        IconButton(
-                                            onClick = {
-                                                driveViewModel.clearDriveClipboard()
-                                                viewModel.stageClipboard(selectedItems, ClipboardMode.CUT)
-                                            },
-                                        ) {
-                                            Icon(Icons.Rounded.ContentCut, contentDescription = "Cut selected")
-                                        }
-                                        IconButton(onClick = { transferRequest = PendingTransferRequest(selectedItems, FileTransferOperation.MOVE) }) {
-                                            Icon(Icons.AutoMirrored.Rounded.DriveFileMove, contentDescription = "Move selected")
-                                        }
-                                        IconButton(
-                                            onClick = { compressDialogItems = selectedItems },
-                                            modifier = Modifier.testTag("multiselect_compress_button"),
-                                        ) {
-                                            Icon(Icons.Rounded.FolderZip, contentDescription = "Compress selected")
-                                        }
-                                        if (selectedItems.isNotEmpty()) {
-                                            IconButton(
-                                                onClick = {
-                                                    pendingDriveSendItems = selectedItems
-                                                    viewModel.clearSelection()
-                                                },
-                                                modifier = Modifier.testTag("multiselect_send_drive_button"),
-                                            ) {
-                                                Icon(Icons.Rounded.AddToDrive, contentDescription = "Send selected to Google Drive")
-                                            }
-                                        }
-                                        IconButton(onClick = { pendingDeleteRequest = PendingDeleteRequest(selectedItems) }) {
                                             Icon(
-                                                Icons.Rounded.DeleteOutline,
+                                                Icons.Rounded.Delete,
                                                 contentDescription = "Delete selected",
                                                 tint = MaterialTheme.colorScheme.error,
                                             )
+                                        }
+                                        Box {
+                                            IconButton(
+                                                onClick = { showSelectionMenu = true },
+                                                modifier = Modifier.testTag("multiselect_more_button"),
+                                            ) {
+                                                Icon(Icons.Rounded.MoreVert, contentDescription = "More file actions")
+                                            }
+                                            DropdownMenu(
+                                                expanded = showSelectionMenu,
+                                                onDismissRequest = { showSelectionMenu = false },
+                                            ) {
+                                                DropdownMenuItem(
+                                                    text = { Text("Cut") },
+                                                    leadingIcon = { Icon(Icons.Rounded.ContentCut, contentDescription = null) },
+                                                    onClick = {
+                                                        showSelectionMenu = false
+                                                        driveViewModel.clearDriveClipboard()
+                                                        viewModel.stageClipboard(selectedItems, ClipboardMode.CUT)
+                                                    },
+                                                    modifier = Modifier.testTag("multiselect_cut_button"),
+                                                )
+                                                DropdownMenuItem(
+                                                    text = { Text("Copy") },
+                                                    leadingIcon = { Icon(Icons.Rounded.ContentCopy, contentDescription = null) },
+                                                    onClick = {
+                                                        showSelectionMenu = false
+                                                        driveViewModel.clearDriveClipboard()
+                                                        viewModel.stageClipboard(selectedItems, ClipboardMode.COPY)
+                                                    },
+                                                    modifier = Modifier.testTag("multiselect_copy_button"),
+                                                )
+                                                DropdownMenuItem(
+                                                    text = { Text("Paste") },
+                                                    leadingIcon = { Icon(Icons.Rounded.ContentPaste, contentDescription = null) },
+                                                    enabled = canPasteHere,
+                                                    onClick = {
+                                                        showSelectionMenu = false
+                                                        viewModel.clearSelection()
+                                                        if (state.clipboard != null) {
+                                                            viewModel.pasteClipboardHere()
+                                                        } else if (driveState.clipboard != null) {
+                                                            driveViewModel.pasteDriveClipboardToLocal(
+                                                                destinationDirPath = activeLocalDestPath,
+                                                                destinationSafTreeUri = activeLocalSafTreeUri,
+                                                                destinationLabelOverride = activeLocalDestLabel,
+                                                            )
+                                                        }
+                                                    },
+                                                    modifier = Modifier.testTag("multiselect_paste_button"),
+                                                )
+                                                DropdownMenuItem(
+                                                    text = {
+                                                        Text(
+                                                            "Delete",
+                                                            color = MaterialTheme.colorScheme.error,
+                                                        )
+                                                    },
+                                                    leadingIcon = {
+                                                        Icon(
+                                                            Icons.Rounded.DeleteOutline,
+                                                            contentDescription = null,
+                                                            tint = MaterialTheme.colorScheme.error,
+                                                        )
+                                                    },
+                                                    onClick = {
+                                                        showSelectionMenu = false
+                                                        pendingDeleteRequest = PendingDeleteRequest(
+                                                            items = selectedItems,
+                                                            forcePermanent = selectedItems.any { it.isRootItem },
+                                                        )
+                                                    },
+                                                    modifier = Modifier.testTag("multiselect_delete_button"),
+                                                )
+                                                HorizontalDivider()
+                                                DropdownMenuItem(
+                                                    text = { Text("Move to folder…") },
+                                                    leadingIcon = { Icon(Icons.AutoMirrored.Rounded.DriveFileMove, contentDescription = null) },
+                                                    onClick = {
+                                                        showSelectionMenu = false
+                                                        transferRequest = PendingTransferRequest(selectedItems, FileTransferOperation.MOVE)
+                                                    },
+                                                    modifier = Modifier.testTag("multiselect_move_button"),
+                                                )
+                                                DropdownMenuItem(
+                                                    text = { Text("Compress…") },
+                                                    leadingIcon = { Icon(Icons.Rounded.FolderZip, contentDescription = null) },
+                                                    onClick = {
+                                                        showSelectionMenu = false
+                                                        compressDialogItems = selectedItems
+                                                    },
+                                                    modifier = Modifier.testTag("multiselect_compress_button"),
+                                                )
+                                                if (selectedItems.isNotEmpty()) {
+                                                    DropdownMenuItem(
+                                                        text = { Text("Send to Google Drive") },
+                                                        leadingIcon = { Icon(Icons.Rounded.AddToDrive, contentDescription = null) },
+                                                        onClick = {
+                                                            showSelectionMenu = false
+                                                            pendingDriveSendItems = selectedItems
+                                                            viewModel.clearSelection()
+                                                        },
+                                                        modifier = Modifier.testTag("multiselect_send_drive_button"),
+                                                    )
+                                                }
+                                            }
                                         }
                                     },
                                 )
@@ -1141,6 +1315,7 @@ fun FolioApp(
                                             AppTab.SETTINGS -> when (settingsSubmenu) {
                                                 SettingsSubmenu.THEME -> "Theme Studio"
                                                 SettingsSubmenu.FILES_TAB -> "Files Tab Customization"
+                                                SettingsSubmenu.ROOT -> "Root Explorer"
                                                 SettingsSubmenu.NONE -> stringResource(R.string.nav_settings)
                                             }
                                         }

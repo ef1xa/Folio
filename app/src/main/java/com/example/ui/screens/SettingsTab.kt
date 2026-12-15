@@ -86,6 +86,7 @@ enum class SettingsSubmenu {
     NONE,
     THEME,
     FILES_TAB,
+    ROOT,
 }
 
 @Composable
@@ -186,6 +187,16 @@ fun SettingsTab(
                 onBack = { onSelectSubmenu(SettingsSubmenu.NONE) },
             )
 
+            SettingsSubmenu.ROOT -> RootSettingsSubmenu(
+                rootModeEnabled = rootModeEnabled,
+                rootStatus = rootStatus,
+                isCheckingRoot = isCheckingRoot,
+                onToggleRootMode = onToggleRootMode,
+                onTestRootAccess = onTestRootAccess,
+                onOpenRootDrive = onOpenRootDrive,
+                onBack = { onSelectSubmenu(SettingsSubmenu.NONE) },
+            )
+
             SettingsSubmenu.NONE -> SettingsMainMenu(
                 themeConfig = themeConfig,
                 filesTabConfig = filesTabConfig,
@@ -194,6 +205,7 @@ fun SettingsTab(
                 hasSavedSettingsSnapshot = hasSavedSettingsSnapshot,
                 onOpenThemeSubmenu = { onSelectSubmenu(SettingsSubmenu.THEME) },
                 onOpenFilesTabSubmenu = { onSelectSubmenu(SettingsSubmenu.FILES_TAB) },
+                onOpenRootSubmenu = { onSelectSubmenu(SettingsSubmenu.ROOT) },
                 onSaveAllSettings = onSaveAllSettings,
                 onRestoreSavedSettings = onRestoreSavedSettings,
                 onExportSettings = onExportSettings,
@@ -217,9 +229,6 @@ fun SettingsTab(
                 onOpenAppLogs = onOpenAppLogs,
                 onToggleStorageCleaner = onToggleStorageCleaner,
                 onToggleFileInspector = onToggleFileInspector,
-                onToggleRootMode = onToggleRootMode,
-                onTestRootAccess = onTestRootAccess,
-                onOpenRootDrive = onOpenRootDrive,
                 onNotify = onNotify,
             )
         }
@@ -235,6 +244,7 @@ private fun SettingsMainMenu(
     hasSavedSettingsSnapshot: Boolean,
     onOpenThemeSubmenu: () -> Unit,
     onOpenFilesTabSubmenu: () -> Unit,
+    onOpenRootSubmenu: () -> Unit,
     onSaveAllSettings: () -> Unit,
     onRestoreSavedSettings: () -> Unit,
     onExportSettings: () -> Unit,
@@ -258,9 +268,6 @@ private fun SettingsMainMenu(
     onOpenAppLogs: () -> Unit,
     onToggleStorageCleaner: (Boolean) -> Unit,
     onToggleFileInspector: (Boolean) -> Unit,
-    onToggleRootMode: (Boolean) -> Unit,
-    onTestRootAccess: () -> Unit,
-    onOpenRootDrive: () -> Unit,
     onNotify: (String) -> Unit,
 ) {
     val context = LocalContext.current
@@ -450,6 +457,90 @@ private fun SettingsMainMenu(
                     Icon(
                         imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
                         contentDescription = "Open Files Tab Customization",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+
+        // 3. Root Explorer (Dedicated Submenu with Safety Warning & Instructions)
+        item(key = "root_access_submenu_entry") {
+            val rootSummary = when {
+                isCheckingRoot -> "Checking superuser (su) access…"
+                rootModeEnabled && rootStatus.isGranted ->
+                    "Enabled · ${rootStatus.managerName ?: "Superuser"} (uid=0) · Safety guide & controls"
+                rootStatus.availability == RootAvailability.DENIED ->
+                    "Access denied · Tap to view warning, instructions & retry"
+                rootStatus.availability == RootAvailability.NOT_ROOTED ->
+                    "Not rooted · Tap for superuser requirements & guide"
+                else -> "Disabled · Tap for safety warning, instructions & su controls"
+            }
+
+            Surface(
+                shape = MaterialTheme.shapes.large,
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                tonalElevation = 1.dp,
+                modifier = Modifier
+                    .widthIn(max = 640.dp)
+                    .fillMaxWidth()
+                    .clip(MaterialTheme.shapes.large)
+                    .clickable(onClick = onOpenRootSubmenu)
+                    .testTag("settings_open_root_submenu"),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 18.dp, vertical = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(MaterialTheme.shapes.medium)
+                            .background(
+                                if (rootModeEnabled && rootStatus.isGranted) {
+                                    MaterialTheme.colorScheme.primaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f)
+                                }
+                            ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.AdminPanelSettings,
+                            contentDescription = null,
+                            tint = if (rootModeEnabled && rootStatus.isGranted) {
+                                folioIconTint(MaterialTheme.colorScheme.primary)
+                            } else {
+                                MaterialTheme.colorScheme.error
+                            },
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
+
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        Text(
+                            text = "Root Explorer (Superuser)",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = rootSummary,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                        contentDescription = "Open Root Explorer settings",
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
@@ -805,125 +896,6 @@ private fun SettingsMainMenu(
                     onCheckedChange = onToggleFileInspector,
                     testTagName = "settings_file_inspector_switch",
                 )
-            }
-        }
-
-        // 6. Root Access (Superuser)
-        item(key = "root_access_card") {
-            SettingsSectionCard(
-                icon = Icons.Rounded.AdminPanelSettings,
-                title = "Root Access (Superuser)",
-                subtitle = "Browse /, edit system files, mount R/W, and change chmod / chown via su",
-            ) {
-                val (statusLabel, statusBg, statusFg) = when {
-                    isCheckingRoot -> Triple(
-                        "Checking su…",
-                        MaterialTheme.colorScheme.secondaryContainer,
-                        MaterialTheme.colorScheme.onSecondaryContainer,
-                    )
-                    rootStatus.availability == RootAvailability.GRANTED -> Triple(
-                        "Granted · ${rootStatus.managerName ?: "Superuser"} (uid=0)",
-                        MaterialTheme.colorScheme.primaryContainer,
-                        MaterialTheme.colorScheme.onPrimaryContainer,
-                    )
-                    rootStatus.availability == RootAvailability.DENIED -> Triple(
-                        "Denied by Superuser",
-                        MaterialTheme.colorScheme.errorContainer,
-                        MaterialTheme.colorScheme.onErrorContainer,
-                    )
-                    rootStatus.availability == RootAvailability.NOT_ROOTED -> Triple(
-                        "Not Rooted (no su found)",
-                        MaterialTheme.colorScheme.surfaceContainerHighest,
-                        MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    else -> Triple(
-                        "Not Checked",
-                        MaterialTheme.colorScheme.surfaceContainerHighest,
-                        MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-
-                Surface(
-                    shape = MaterialTheme.shapes.small,
-                    color = statusBg,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("settings_root_status_banner"),
-                ) {
-                    Column(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            if (isCheckingRoot) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(14.dp),
-                                    strokeWidth = 2.dp,
-                                    color = statusFg,
-                                )
-                            }
-                            Text(
-                                text = statusLabel,
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.SemiBold,
-                                color = statusFg,
-                            )
-                        }
-                        val detail = rootStatus.suVersion?.let { "su: $it" }
-                            ?: rootStatus.errorMessage
-                            ?: "Supports Magisk, KernelSU, APatch, and SuperSU"
-                        Text(
-                            text = detail,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = statusFg.copy(alpha = 0.85f),
-                        )
-                    }
-                }
-
-                SettingsSwitchRow(
-                    title = "Enable Root Explorer",
-                    subtitle = if (rootModeEnabled && rootStatus.isGranted) {
-                        "Root (/) drive is active in Files with full su access and chmod/chown tools"
-                    } else {
-                        "Request superuser (su) permission to mount Root (/) in the Files drive bar"
-                    },
-                    checked = rootModeEnabled,
-                    enabled = !isCheckingRoot,
-                    onCheckedChange = onToggleRootMode,
-                    testTagName = "settings_root_mode_switch",
-                )
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    OutlinedButton(
-                        onClick = onTestRootAccess,
-                        enabled = !isCheckingRoot,
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("settings_test_root_button"),
-                    ) {
-                        Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Test Root", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                    if (rootModeEnabled && rootStatus.isGranted) {
-                        FilledTonalButton(
-                            onClick = onOpenRootDrive,
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("settings_open_root_button"),
-                        ) {
-                            Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Browse /", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                    }
-                }
             }
         }
 
