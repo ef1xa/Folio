@@ -216,9 +216,12 @@ class GoogleDriveViewModel(application: Application) : AndroidViewModel(applicat
     val uiState: StateFlow<GoogleDriveUiState> = _uiState.asStateFlow()
 
     init {
-        if (authManager.wasPreviouslyConnected()) {
-            trySilentReconnect()
-        }
+        // Silent Play Services OAuth auto-reconnect is intentionally disabled in the regular-user
+        // SAF/Drive-App build so users never hit Google Cloud OAuth errors on startup.
+        // See backups/pre-saf-drive-oauth/REVERT_TO_OAUTH_BUILD.md to re-enable OAuth mounting.
+        // if (authManager.wasPreviouslyConnected()) {
+        //     trySilentReconnect()
+        // }
     }
 
     // -------------------------------------------------------------------------
@@ -978,6 +981,87 @@ class GoogleDriveViewModel(application: Application) : AndroidViewModel(applicat
                 }
             } catch (_: CancellationException) {
                 _uiState.update { it.copy(isBusy = false, busyLabel = null, activeConflict = null) }
+            } finally {
+                activeTransferJob = null
+            }
+        }
+    }
+
+    /**
+     * Copies a single SAF-picked Google Drive file into Folio's preview cache and opens it
+     * immediately in Folio's built-in viewer (with full zoom, page browsing, and Print support).
+     */
+    fun openPickedDriveFileInViewer(uri: Uri) {
+        if (_uiState.value.isBusy) return
+        activeTransferJob = viewModelScope.launch {
+            try {
+                _uiState.update {
+                    it.copy(
+                        isBusy = true,
+                        busyLabel = "Opening file from Google Drive…",
+                        isTransferBackgrounded = false,
+                        error = null,
+                    )
+                }
+                val fileItem = withContext(Dispatchers.IO) {
+                    val cacheDir = drivePreviewCacheDir()
+                    val cutoff = System.currentTimeMillis() - 60 * 60_000L
+                    cacheDir.listFiles()?.filter { it.lastModified() < cutoff }?.forEach { runCatching { it.delete() } }
+
+                    val rawName = queryDisplayName(uri) ?: "drive_file_${System.currentTimeMillis()}"
+                    val safeName = rawName.replace(Regex("[\\\\/:*?\"<>|]"), "_").ifBlank { "drive_file" }
+                    val cachedFile = File(cacheDir, "${System.currentTimeMillis()}_$safeName")
+                    val tempOut = File(cacheDir, ".folio_prev_${java.util.UUID.randomUUID().toString().take(8)}_$safeName")
+                    try {
+                        appContext.contentResolver.openInputStream(uri)?.use { input ->
+                            BufferedOutputStream(FileOutputStream(tempOut), 64 * 1024).use { output ->
+                                input.copyTo(output, bufferSize = 64 * 1024)
+                            }
+                        } ?: error("Unable to open the selected Google Drive file")
+                        if (!tempOut.renameTo(cachedFile)) {
+                            tempOut.copyTo(cachedFile, overwrite = true)
+                            tempOut.delete()
+                        }
+                    } catch (t: Throwable) {
+                        runCatching { tempOut.delete() }
+                        runCatching { cachedFile.delete() }
+                        throw t
+                    }
+                    val lastMod = queryLastModified(uri).takeIf { it > 0L } ?: cachedFile.lastModified()
+                    FileItem(
+                        path = cachedFile.absolutePath,
+                        relativePath = "Google Drive/$safeName",
+                        name = safeName,
+                        isDirectory = false,
+                        sizeBytes = cachedFile.length(),
+                        lastModified = lastMod,
+                        type = resolveLocalFileType(safeName, FileType.OTHER),
+                        childCount = 0,
+                    )
+                }
+                appLogger.log(
+                    AppLogCategory.DRIVE,
+                    "Opened SAF Google Drive file in viewer (${fileItem.type.label}, ${AppLogSanitizer.describeFileExtension(fileItem.name)}, ${formatFileSize(fileItem.sizeBytes)})",
+                )
+                recordTransfer(
+                    title = "Opened \"${fileItem.name}\"",
+                    subtitle = "Viewed in Folio (${formatFileSize(fileItem.sizeBytes)})",
+                    direction = DriveTransferDirection.IMPORTED,
+                )
+                _uiState.update {
+                    it.copy(
+                        isBusy = false,
+                        busyLabel = null,
+                        previewReadyItem = System.nanoTime() to fileItem,
+                    )
+                }
+            } catch (_: CancellationException) {
+                _uiState.update { it.copy(isBusy = false, busyLabel = null) }
+            } catch (err: Exception) {
+                val msg = err.localizedMessage ?: "Could not open file from Google Drive"
+                appLogger.log(AppLogCategory.DRIVE, "SAF Drive preview failed: $msg", level = AppLogLevel.ERROR)
+                _uiState.update { it.copy(isBusy = false, busyLabel = null, error = msg) }
+                notify(msg)
             } finally {
                 activeTransferJob = null
             }
@@ -2616,7 +2700,7 @@ class GoogleDriveViewModel(application: Application) : AndroidViewModel(applicat
     ) {
         val localTargets = items.filterNot { it.isSafUri }.map { File(it.path) }
         if (localTargets.isEmpty()) {
-            notify("Use Direct Upload to Google Drive for SAF USB folders.")
+            notify("Select individual files from USB storage to send to Google Drive.")
             return
         }
         sendLocalTargetsAsZip(localTargets, getShareUri, onFinished)
@@ -2878,13 +2962,18 @@ class GoogleDriveViewModel(application: Application) : AndroidViewModel(applicat
         val ext = fileName.substringAfterLast('.', "").lowercase(Locale.US)
         return when (ext) {
             "pdf" -> FileType.PDF
+            "doc", "docx", "rtf", "odt" -> FileType.WORD
+            "xls", "xlsx", "ods" -> FileType.EXCEL
+            "ppt", "pptx", "odp" -> FileType.POWERPOINT
             "md", "markdown" -> FileType.MARKDOWN
-            "png", "jpg", "jpeg", "webp", "gif", "bmp" -> FileType.IMAGE
-            "mp4", "mkv", "mov", "webm" -> FileType.VIDEO
-            "mp3", "wav", "flac", "ogg", "m4a" -> FileType.AUDIO
-            "zip", "7z", "rar", "tar", "gz" -> FileType.ARCHIVE
-            "apk" -> FileType.APK
-            "txt", "log", "csv", "json", "xml", "kt", "java", "py", "js", "ts" -> FileType.CODE
+            "csv", "tsv" -> FileType.CSV
+            "txt", "log" -> FileType.TEXT
+            "png", "jpg", "jpeg", "webp", "gif", "bmp", "heic", "heif", "avif", "svg" -> FileType.IMAGE
+            "mp4", "mkv", "mov", "webm", "avi", "m4v" -> FileType.VIDEO
+            "mp3", "wav", "flac", "ogg", "m4a", "aac", "opus" -> FileType.AUDIO
+            "zip", "7z", "rar", "tar", "gz", "tgz", "bz2", "xz" -> FileType.ARCHIVE
+            "apk", "apks", "xapk" -> FileType.APK
+            "json", "xml", "html", "htm", "css", "kt", "java", "py", "js", "ts", "tsx", "jsx", "c", "cpp", "h", "sh", "yaml", "yml", "toml", "ini", "sql" -> FileType.CODE
             else -> fallback
         }
     }

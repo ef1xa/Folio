@@ -174,7 +174,6 @@ class GoogleDriveAuthManager(context: Context) {
 
     companion object {
         const val DRIVE_SCOPE = "https://www.googleapis.com/auth/drive"
-        const val CLOUD_PROJECT_ID = "gen-lang-client-0004265647"
         private const val PREFS_NAME = "folio_gdrive_disk_prefs"
         private const val KEY_WAS_CONNECTED = "was_connected"
     }

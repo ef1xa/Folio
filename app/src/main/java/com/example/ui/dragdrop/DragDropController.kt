@@ -520,7 +520,7 @@ fun DragDropOverlay(
                                 is DropTarget.GoogleDriveChipTarget -> if (hovered.isConnected) {
                                     "Drop to Google Drive · ${hovered.folderName}"
                                 } else {
-                                    "Connect Google Drive to drop here"
+                                    "Drop to send via Google Drive"
                                 }
                                 DropTarget.MoveUpDock -> "Move to Parent Folder"
                                 DropTarget.CutDock -> "Cut to Clipboard"

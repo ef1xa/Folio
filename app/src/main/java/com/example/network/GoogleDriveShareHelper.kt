@@ -177,7 +177,7 @@ object GoogleDriveShareHelper {
             }
             AppLogger.getInstance(context).log(
                 AppLogCategory.DRIVE,
-                "Packed ${valid.size} item(s) into ${zipFile.name} (${zipFile.length()} bytes) and launched Google Drive app",
+                "Packed ${valid.size} item(s) into ZIP (${zipFile.length()} bytes) and launched Google Drive app",
             )
             "Packed \"${zipFile.name}\" and opened Google Drive"
         }

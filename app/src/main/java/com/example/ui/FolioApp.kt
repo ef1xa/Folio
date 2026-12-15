@@ -697,8 +697,7 @@ fun FolioApp(
             }
             is DropTarget.GoogleDriveChipTarget -> {
                 if (!driveState.isConnected) {
-                    isViewingGoogleDrive = true
-                    viewModel.notifyFeedback("Connect Google Drive first to drop files there")
+                    pendingDriveSendItems = items
                 } else {
                     pendingDriveUploadDrop = PendingDriveUploadDrop(
                         items = items,
@@ -1785,6 +1784,7 @@ fun FolioApp(
                                         onImportFromDrive = { uris ->
                                             driveViewModel.importFromGoogleDrive(uris, currentLocalBrowsedPath)
                                         },
+                                        onOpenFileFromDrive = driveViewModel::openPickedDriveFileInViewer,
                                         onClearRecent = driveViewModel::clearRecentTransfers,
                                     )
                                 },
