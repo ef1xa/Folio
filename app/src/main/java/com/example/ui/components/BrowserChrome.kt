@@ -312,10 +312,10 @@ fun DriveSelectorBar(
                             Text(
                                 text = when {
                                     isHovered && isGoogleDriveMounted -> "Upload to $googleDriveFolderName"
-                                    isHovered -> "Send via Drive"
+                                    isHovered -> "Drop to upload / send"
                                     isGoogleDriveMounted && googleDriveFreeBytes > 0L -> "${formatFileSize(googleDriveFreeBytes)} free"
                                     isGoogleDriveMounted -> "Mounted"
-                                    else -> "Cloud Drive"
+                                    else -> "External Drive"
                                 },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = secondaryTextColor,

@@ -37,11 +37,14 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AddToDrive
 import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.CloudDone
+import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.DeleteForever
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DeleteSweep
@@ -60,6 +63,7 @@ import androidx.compose.material.icons.rounded.UnfoldMore
 import androidx.compose.material.icons.rounded.Usb
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import com.example.ui.components.FolioDialogSectionCard
 import com.example.ui.components.FolioOperationDialog
 import androidx.compose.material3.DropdownMenu
@@ -1104,6 +1108,15 @@ fun StorageAndTrashTab(
     onOpenStorageCleaner: () -> Unit = {},
     latestSpeedTestResults: Map<String, StorageSpeedTestResult> = emptyMap(),
     onOpenSpeedTest: (StorageDrive?) -> Unit = {},
+    isGoogleDriveMounted: Boolean = false,
+    isGoogleDriveConnecting: Boolean = false,
+    googleDriveEmail: String = "",
+    googleDriveUsedBytes: Long = 0L,
+    googleDriveTotalBytes: Long = 0L,
+    googleDriveFreeBytes: Long = 0L,
+    onOpenGoogleDrive: () -> Unit = {},
+    onMountGoogleDrive: () -> Unit = {},
+    onUnmountGoogleDrive: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val usbDrives = remember(drives) { drives.filter { it.isRemovable } }
@@ -1427,6 +1440,187 @@ fun StorageAndTrashTab(
                         Icon(Icons.Rounded.Speed, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(stringResource(R.string.action_open_speed_test))
+                    }
+                }
+            }
+        }
+
+        // Google Drive External Drive Card
+        item(key = "google_drive_external_card") {
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(
+                    width = 1.dp,
+                    color = if (isGoogleDriveMounted) {
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
+                    } else {
+                        MaterialTheme.colorScheme.outlineVariant
+                    },
+                ),
+                modifier = Modifier
+                    .widthIn(max = 640.dp)
+                    .fillMaxWidth()
+                    .testTag("google_drive_external_card"),
+            ) {
+                Column(
+                    modifier = Modifier.padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Icon(
+                                imageVector = if (isGoogleDriveMounted) Icons.Rounded.CloudDone else Icons.Rounded.AddToDrive,
+                                contentDescription = "Google Drive external drive",
+                                tint = MaterialTheme.colorScheme.primary,
+                            )
+                            Column {
+                                Text(
+                                    text = "Google Drive",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(
+                                    text = if (isGoogleDriveMounted && googleDriveEmail.isNotBlank()) {
+                                        googleDriveEmail
+                                    } else {
+                                        "Cloud External Drive"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                        Surface(
+                            shape = CircleShape,
+                            color = if (isGoogleDriveMounted) {
+                                MaterialTheme.colorScheme.primaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.surfaceContainerHighest
+                            },
+                        ) {
+                            Text(
+                                text = if (isGoogleDriveMounted) "Mounted" else "Not Mounted",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (isGoogleDriveMounted) {
+                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            )
+                        }
+                    }
+
+                    if (isGoogleDriveMounted) {
+                        if (googleDriveTotalBytes > 0L) {
+                            val ratio = (googleDriveUsedBytes.toFloat() / googleDriveTotalBytes.toFloat()).coerceIn(0f, 1f)
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                LinearProgressIndicator(
+                                    progress = { ratio },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(6.dp)
+                                        .clip(CircleShape),
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Text(
+                                        text = "${formatFileSize(googleDriveUsedBytes)} of ${formatFileSize(googleDriveTotalBytes)} used",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    if (googleDriveFreeBytes > 0L) {
+                                        Text(
+                                            text = "${formatFileSize(googleDriveFreeBytes)} free",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Medium,
+                                            color = MaterialTheme.colorScheme.primary,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Button(
+                                onClick = onOpenGoogleDrive,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .testTag("storage_open_gdrive_button"),
+                            ) {
+                                Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Open Drive", maxLines = 1)
+                            }
+                            OutlinedButton(
+                                onClick = onUnmountGoogleDrive,
+                                modifier = Modifier
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .testTag("storage_unmount_gdrive_button"),
+                            ) {
+                                Icon(Icons.Rounded.CloudOff, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Unmount", maxLines = 1)
+                            }
+                        }
+                    } else {
+                        Text(
+                            text = "Mount your Google Drive as an external drive to browse folders, preview & print, and copy or move files directly between local, USB, and cloud storage.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Button(
+                                onClick = onMountGoogleDrive,
+                                enabled = !isGoogleDriveConnecting,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .testTag("storage_mount_gdrive_button"),
+                            ) {
+                                if (isGoogleDriveConnecting) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(16.dp),
+                                        strokeWidth = 2.dp,
+                                        color = MaterialTheme.colorScheme.onPrimary,
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text("Mounting…", maxLines = 1)
+                                } else {
+                                    Icon(Icons.Rounded.CloudDone, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Mount Drive", maxLines = 1)
+                                }
+                            }
+                            OutlinedButton(
+                                onClick = onOpenGoogleDrive,
+                                modifier = Modifier
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .testTag("storage_open_gdrive_tab_button"),
+                            ) {
+                                Text("Open", maxLines = 1)
+                            }
+                        }
                     }
                 }
             }

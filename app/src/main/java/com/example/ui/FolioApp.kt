@@ -1852,6 +1852,22 @@ fun FolioApp(
                                     }
                                     viewModel.openStorageSpeedTest()
                                 },
+                                isGoogleDriveMounted = driveState.isConnected,
+                                isGoogleDriveConnecting = driveState.isConnecting,
+                                googleDriveEmail = driveState.account.emailAddress,
+                                googleDriveUsedBytes = driveState.quota.usageBytes,
+                                googleDriveTotalBytes = driveState.quota.limitBytes,
+                                googleDriveFreeBytes = driveState.quota.freeBytes,
+                                onOpenGoogleDrive = {
+                                    isViewingGoogleDrive = true
+                                    viewModel.selectTab(AppTab.FILES)
+                                },
+                                onMountGoogleDrive = {
+                                    isViewingGoogleDrive = true
+                                    viewModel.selectTab(AppTab.FILES)
+                                    driveViewModel.connectDriveDisk()
+                                },
+                                onUnmountGoogleDrive = driveViewModel::disconnectDriveDisk,
                                 modifier = tabBodyModifier,
                             )
                             AppTab.SETTINGS -> SettingsTab(

@@ -218,12 +218,9 @@ class GoogleDriveViewModel(application: Application) : AndroidViewModel(applicat
     val uiState: StateFlow<GoogleDriveUiState> = _uiState.asStateFlow()
 
     init {
-        // Silent Play Services OAuth auto-reconnect is intentionally disabled in the regular-user
-        // SAF/Drive-App build so users never hit Google Cloud OAuth errors on startup.
-        // See backups/pre-saf-drive-oauth/REVERT_TO_OAUTH_BUILD.md to re-enable OAuth mounting.
-        // if (authManager.wasPreviouslyConnected()) {
-        //     trySilentReconnect()
-        // }
+        if (authManager.wasPreviouslyConnected()) {
+            trySilentReconnect()
+        }
     }
 
     // -------------------------------------------------------------------------

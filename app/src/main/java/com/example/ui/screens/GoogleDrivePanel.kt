@@ -48,11 +48,13 @@ import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.CloudUpload
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.FolderZip
+import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
@@ -90,8 +92,12 @@ import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -226,10 +232,11 @@ fun GoogleDrivePanel(
         }
 
         if (!state.isConnected) {
-            RegularUserGoogleDriveView(
+            DisconnectedDriveDiskView(
                 state = state,
                 localFolderLabel = localFolderLabel,
                 currentFolder = currentFolder,
+                onConnectDisk = onConnectDisk,
                 onOpenDriveApp = onOpenDriveApp,
                 onPickSendViaApp = { sendViaAppLauncher.launch(arrayOf("*/*")) },
                 onPickImportViaSaf = { importViaSafLauncher.launch(arrayOf("*/*")) },
@@ -1055,10 +1062,11 @@ private fun DriveDiskEntryRow(
 }
 
 @Composable
-private fun RegularUserGoogleDriveView(
+private fun DisconnectedDriveDiskView(
     state: GoogleDriveUiState,
     localFolderLabel: String,
     currentFolder: File,
+    onConnectDisk: () -> Unit,
     onOpenDriveApp: () -> Unit,
     onPickSendViaApp: () -> Unit,
     onPickImportViaSaf: () -> Unit,
@@ -1070,16 +1078,16 @@ private fun RegularUserGoogleDriveView(
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
-            .testTag("gdrive_regular_user_panel"),
+            .testTag("gdrive_disconnected_panel"),
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        // 1. Hero Card: Zero-Setup Google Drive Hub
-        item(key = "gdrive_hero") {
+        // 1. Hero Card: Mount Google Drive as an External Drive
+        item(key = "gdrive_connect_hero") {
             Surface(
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
                 shape = RoundedCornerShape(24.dp),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.24f)),
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Column(
@@ -1100,7 +1108,7 @@ private fun RegularUserGoogleDriveView(
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
                                     imageVector = Icons.Rounded.AddToDrive,
-                                    contentDescription = "Google Drive",
+                                    contentDescription = "Google Drive External Drive",
                                     tint = MaterialTheme.colorScheme.onPrimaryContainer,
                                     modifier = Modifier.size(28.dp),
                                 )
@@ -1123,85 +1131,78 @@ private fun RegularUserGoogleDriveView(
                                     color = MaterialTheme.colorScheme.secondaryContainer,
                                     shape = CircleShape,
                                 ) {
-                                    Row(
+                                    Text(
+                                        text = "External Drive",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
                                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.CheckCircle,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.onSecondaryContainer,
-                                            modifier = Modifier.size(13.dp),
-                                        )
-                                        Text(
-                                            text = if (state.isDriveAppInstalled) "Ready" else "System Picker",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                        )
-                                    }
+                                    )
                                 }
                             }
                             Text(
-                                text = "Uses your phone's Google account automatically — no sign-in or setup needed.",
+                                text = "Mount your Google Drive directly inside Folio like an external drive — browse My Drive, Shared, Starred & Trash, preview & print, copy/move folders across drives, drag & drop, and check duplicates with Skip All or Overwrite All.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
                     }
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    Button(
+                        onClick = onConnectDisk,
+                        enabled = !state.isConnecting && !state.isBusy,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(50.dp)
+                            .testTag("gdrive_mount_disk_button"),
                     ) {
-                        Button(
-                            onClick = onPickImportViaSaf,
-                            enabled = !state.isBusy,
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(50.dp)
-                                .testTag("gdrive_import_button"),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.CloudDownload,
-                                contentDescription = "Import from Google Drive",
+                        if (state.isConnecting) {
+                            CircularProgressIndicator(
                                 modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.onPrimary,
                             )
-                            Spacer(Modifier.width(6.dp))
-                            Text("Import", maxLines = 1, fontWeight = FontWeight.SemiBold)
-                        }
-                        FilledTonalButton(
-                            onClick = onPickSendViaApp,
-                            enabled = !state.isBusy,
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(50.dp)
-                                .testTag("gdrive_send_button"),
-                        ) {
+                            Spacer(Modifier.width(10.dp))
+                            Text("Mounting Google Drive…", fontWeight = FontWeight.SemiBold)
+                        } else {
                             Icon(
-                                imageVector = Icons.Rounded.CloudUpload,
-                                contentDescription = "Send files to Google Drive",
-                                modifier = Modifier.size(18.dp),
+                                imageVector = Icons.Rounded.CloudDone,
+                                contentDescription = "Mount Google Drive as External Drive",
+                                modifier = Modifier.size(19.dp),
                             )
-                            Spacer(Modifier.width(6.dp))
-                            Text("Send Files", maxLines = 1, fontWeight = FontWeight.SemiBold)
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = "Sign in & Mount Google Drive",
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         }
                     }
                 }
             }
         }
 
-        if (!state.error.isNullOrBlank() && !state.isAuthConfigError) {
+        if (!state.error.isNullOrBlank()) {
             item(key = "gdrive_runtime_error") {
                 DriveErrorCard(message = state.error)
             }
         }
 
-        // 2. Open & View directly in Folio + Launch Drive App
-        item(key = "gdrive_quick_open_card") {
+        if (state.isAuthConfigError) {
+            item(key = "gdrive_oauth_setup_guide") {
+                DriveAndroidOAuthSetupCard(
+                    packageName = state.installedPackageName,
+                    sha1Fingerprint = state.installedApkSha1,
+                    isConnecting = state.isConnecting,
+                    onRetryConnect = onConnectDisk,
+                )
+            }
+        }
+
+        // 2. Quick Drive App & System Picker Tools (always available even before mounting)
+        item(key = "gdrive_quick_tools_card") {
             Surface(
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
                 shape = RoundedCornerShape(20.dp),
@@ -1214,13 +1215,41 @@ private fun RegularUserGoogleDriveView(
                         .padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = "Quick Drive Tools",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                            shape = CircleShape,
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.CheckCircle,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(13.dp),
+                                )
+                                Text(
+                                    text = if (state.isDriveAppInstalled) "No Setup" else "System Picker",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
                     Text(
-                        text = "View & Browse Drive",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    Text(
-                        text = "Pick any PDF, photo, or document from Google Drive to open, read, or print right inside Folio.",
+                        text = "Import into \"$localFolderLabel\", open any Drive file in Folio's viewer, or send files using your phone's Google Drive app.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -1229,6 +1258,45 @@ private fun RegularUserGoogleDriveView(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         FilledTonalButton(
+                            onClick = onPickImportViaSaf,
+                            enabled = !state.isBusy,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("gdrive_import_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.CloudDownload,
+                                contentDescription = "Import from Google Drive",
+                                modifier = Modifier.size(17.dp),
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text("Import", maxLines = 1)
+                        }
+                        FilledTonalButton(
+                            onClick = onPickSendViaApp,
+                            enabled = !state.isBusy,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("gdrive_send_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.CloudUpload,
+                                contentDescription = "Send files to Google Drive",
+                                modifier = Modifier.size(17.dp),
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text("Send Files", maxLines = 1)
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedButton(
                             onClick = onPickOpenInViewer,
                             enabled = !state.isBusy,
                             shape = RoundedCornerShape(12.dp),
@@ -1301,7 +1369,7 @@ private fun RegularUserGoogleDriveView(
                             )
                         }
                         Text(
-                            text = "Imported Drive files save into \"$localFolderLabel\". You can also back up this folder to Google Drive in one tap.",
+                            text = "Back up \"$localFolderLabel\" straight to Google Drive as a ZIP archive or individual files.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -1372,6 +1440,210 @@ private fun RegularUserGoogleDriveView(
             }
             items(state.recentTransfers.take(8), key = { it.id }) { record ->
                 DriveTransferHistoryRow(record = record)
+            }
+        }
+    }
+}
+
+@Composable
+private fun DriveAndroidOAuthSetupCard(
+    packageName: String,
+    sha1Fingerprint: String,
+    isConnecting: Boolean,
+    onRetryConnect: () -> Unit,
+) {
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+    var copiedField by remember { mutableStateOf<String?>(null) }
+
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = RoundedCornerShape(20.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("gdrive_oauth_setup_card"),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Key,
+                    contentDescription = "Google Cloud Android OAuth setup",
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(20.dp),
+                )
+                Text(
+                    text = "One-Time Android OAuth Client Setup",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+            Text(
+                text = "To mount Google Drive directly inside Folio, register an Android OAuth 2.0 Client ID in your Google Cloud Console project using this APK's exact values, enable Google Drive API, and add your Google account under OAuth Consent Screen → Test users (or publish the app).",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            OAuthCopyFieldRow(
+                label = "Package Name",
+                value = packageName.ifBlank { "Unavailable" },
+                copied = copiedField == "pkg",
+                onCopy = {
+                    if (packageName.isNotBlank()) {
+                        clipboard.setText(AnnotatedString(packageName))
+                        copiedField = "pkg"
+                    }
+                },
+                testTag = "gdrive_copy_package_button",
+            )
+
+            OAuthCopyFieldRow(
+                label = "APK Signing SHA-1",
+                value = sha1Fingerprint.ifBlank { "Unavailable" },
+                copied = copiedField == "sha1",
+                onCopy = {
+                    if (sha1Fingerprint.isNotBlank()) {
+                        clipboard.setText(AnnotatedString(sha1Fingerprint))
+                        copiedField = "sha1"
+                    }
+                },
+                testTag = "gdrive_copy_sha1_button",
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedButton(
+                    onClick = {
+                        runCatching {
+                            context.startActivity(
+                                Intent(
+                                    Intent.ACTION_VIEW,
+                                    Uri.parse("https://console.cloud.google.com/apis/credentials"),
+                                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                            )
+                        }
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag("gdrive_open_cloud_credentials_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                        contentDescription = "Open Google Cloud Credentials",
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(Modifier.width(5.dp))
+                    Text("Cloud Credentials", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                OutlinedButton(
+                    onClick = {
+                        runCatching {
+                            context.startActivity(
+                                Intent(
+                                    Intent.ACTION_VIEW,
+                                    Uri.parse("https://console.cloud.google.com/apis/library/drive.googleapis.com"),
+                                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                            )
+                        }
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag("gdrive_open_drive_api_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                        contentDescription = "Enable Google Drive API",
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(Modifier.width(5.dp))
+                    Text("Drive API", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+
+            Button(
+                onClick = onRetryConnect,
+                enabled = !isConnecting,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("gdrive_retry_mount_button"),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Refresh,
+                    contentDescription = "Retry mounting Google Drive",
+                    modifier = Modifier.size(17.dp),
+                )
+                Spacer(Modifier.width(8.dp))
+                Text("Retry Sign-In & Mount", fontWeight = FontWeight.SemiBold)
+            }
+        }
+    }
+}
+
+@Composable
+private fun OAuthCopyFieldRow(
+    label: String,
+    value: String,
+    copied: Boolean,
+    onCopy: () -> Unit,
+    testTag: String,
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    text = value,
+                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            FilledTonalButton(
+                onClick = onCopy,
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier
+                    .defaultMinSize(minHeight = 48.dp)
+                    .testTag(testTag),
+            ) {
+                Icon(
+                    imageVector = if (copied) Icons.Rounded.CheckCircle else Icons.Rounded.ContentCopy,
+                    contentDescription = "Copy $label",
+                    modifier = Modifier.size(15.dp),
+                )
+                Spacer(Modifier.width(4.dp))
+                Text(if (copied) "Copied" else "Copy", style = MaterialTheme.typography.labelSmall)
             }
         }
     }

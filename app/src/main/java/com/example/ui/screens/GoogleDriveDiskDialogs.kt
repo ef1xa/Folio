@@ -396,7 +396,7 @@ fun SendToGoogleDriveDialog(
     FolioOperationDialog(
         onDismissRequest = { if (!isBusy) onDismiss() },
         title = "Send to Google Drive",
-        categoryLabel = if (isDriveDiskConnected) "Mounted Online Disk" else "Cloud Upload",
+        categoryLabel = if (isDriveDiskConnected) "Mounted External Drive" else "Cloud Upload",
         subtitle = if (isDriveDiskConnected) {
             "Copy or move directly to your mounted Google Drive ($mountedFolderName), or hand off to the Drive app"
         } else if (hasFolders) {
