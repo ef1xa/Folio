@@ -38,7 +38,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -988,36 +990,75 @@ class GoogleDriveViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     /**
-     * Copies a single SAF-picked Google Drive file into Folio's preview cache and opens it
-     * immediately in Folio's built-in viewer (with full zoom, page browsing, and Print support).
+     * Copies a single SAF-picked Google Drive file into Folio's preview cache with live progress,
+     * dynamic speed, background notification, and cancel support, then opens it in Folio's viewer.
      */
     fun openPickedDriveFileInViewer(uri: Uri) {
         if (_uiState.value.isBusy) return
         activeTransferJob = viewModelScope.launch {
             try {
+                val prepProgress = TransferProgressState(
+                    operationLabel = "Opening",
+                    destinationName = "Folio Viewer",
+                    currentFileName = "Preparing Google Drive file…",
+                    completedFiles = 0,
+                    totalFiles = 1,
+                    bytesTransferred = 0L,
+                    totalBytes = 0L,
+                    speedBytesPerSec = 0L,
+                    isPreparing = true,
+                )
                 _uiState.update {
                     it.copy(
                         isBusy = true,
                         busyLabel = "Opening file from Google Drive…",
+                        transferProgress = 0f,
+                        activeTransfer = prepProgress,
                         isTransferBackgrounded = false,
                         error = null,
                     )
                 }
+                if (backgroundOpsEnabled) {
+                    FolioTransferService.startOrUpdate(appContext, prepProgress, ::cancelActiveTransfer)
+                }
+
+                val (safeName, srcSize, lastMod) = withContext(Dispatchers.IO) {
+                    val rawName = queryDisplayName(uri) ?: "drive_file_${System.currentTimeMillis()}"
+                    val clean = rawName.replace(Regex("[\\\\/:*?\"<>|]"), "_").ifBlank { "drive_file" }
+                    Triple(clean, queryFileSize(uri).coerceAtLeast(0L), queryLastModified(uri))
+                }
+                val meter = DriveTransferMeter(
+                    operationLabel = "Opening",
+                    destinationName = "Folio Viewer",
+                    totalFiles = 1,
+                    totalBytes = srcSize,
+                )
+                meter.onFileStarted(safeName, 0L)
+
                 val fileItem = withContext(Dispatchers.IO) {
+                    val ctx = currentCoroutineContext()
                     val cacheDir = drivePreviewCacheDir()
                     val cutoff = System.currentTimeMillis() - 60 * 60_000L
                     cacheDir.listFiles()?.filter { it.lastModified() < cutoff }?.forEach { runCatching { it.delete() } }
 
-                    val rawName = queryDisplayName(uri) ?: "drive_file_${System.currentTimeMillis()}"
-                    val safeName = rawName.replace(Regex("[\\\\/:*?\"<>|]"), "_").ifBlank { "drive_file" }
                     val cachedFile = File(cacheDir, "${System.currentTimeMillis()}_$safeName")
                     val tempOut = File(cacheDir, ".folio_prev_${java.util.UUID.randomUUID().toString().take(8)}_$safeName")
+                    var copiedBytes = 0L
                     try {
                         appContext.contentResolver.openInputStream(uri)?.use { input ->
                             BufferedOutputStream(FileOutputStream(tempOut), 64 * 1024).use { output ->
-                                input.copyTo(output, bufferSize = 64 * 1024)
+                                val buffer = ByteArray(64 * 1024)
+                                while (true) {
+                                    ctx.ensureActive()
+                                    val read = input.read(buffer)
+                                    if (read <= 0) break
+                                    output.write(buffer, 0, read)
+                                    copiedBytes += read
+                                    meter.onBytes(safeName, copiedBytes)
+                                }
                             }
                         } ?: error("Unable to open the selected Google Drive file")
+                        ctx.ensureActive()
                         if (!tempOut.renameTo(cachedFile)) {
                             tempOut.copyTo(cachedFile, overwrite = true)
                             tempOut.delete()
@@ -1027,14 +1068,14 @@ class GoogleDriveViewModel(application: Application) : AndroidViewModel(applicat
                         runCatching { cachedFile.delete() }
                         throw t
                     }
-                    val lastMod = queryLastModified(uri).takeIf { it > 0L } ?: cachedFile.lastModified()
+                    meter.onFileCompleted(safeName, maxOf(srcSize, cachedFile.length()))
                     FileItem(
                         path = cachedFile.absolutePath,
                         relativePath = "Google Drive/$safeName",
                         name = safeName,
                         isDirectory = false,
                         sizeBytes = cachedFile.length(),
-                        lastModified = lastMod,
+                        lastModified = lastMod.takeIf { it > 0L } ?: cachedFile.lastModified(),
                         type = resolveLocalFileType(safeName, FileType.OTHER),
                         childCount = 0,
                     )
@@ -1052,18 +1093,39 @@ class GoogleDriveViewModel(application: Application) : AndroidViewModel(applicat
                     it.copy(
                         isBusy = false,
                         busyLabel = null,
+                        transferProgress = null,
+                        activeTransfer = null,
+                        isTransferBackgrounded = false,
                         previewReadyItem = System.nanoTime() to fileItem,
                     )
                 }
             } catch (_: CancellationException) {
-                _uiState.update { it.copy(isBusy = false, busyLabel = null) }
+                _uiState.update {
+                    it.copy(
+                        isBusy = false,
+                        busyLabel = null,
+                        transferProgress = null,
+                        activeTransfer = null,
+                        isTransferBackgrounded = false,
+                    )
+                }
             } catch (err: Exception) {
                 val msg = err.localizedMessage ?: "Could not open file from Google Drive"
                 appLogger.log(AppLogCategory.DRIVE, "SAF Drive preview failed: $msg", level = AppLogLevel.ERROR)
-                _uiState.update { it.copy(isBusy = false, busyLabel = null, error = msg) }
+                _uiState.update {
+                    it.copy(
+                        isBusy = false,
+                        busyLabel = null,
+                        transferProgress = null,
+                        activeTransfer = null,
+                        isTransferBackgrounded = false,
+                        error = msg,
+                    )
+                }
                 notify(msg)
             } finally {
                 activeTransferJob = null
+                FolioTransferService.stop(appContext)
             }
         }
     }
@@ -2656,25 +2718,97 @@ class GoogleDriveViewModel(application: Application) : AndroidViewModel(applicat
     ) {
         if (_uiState.value.isBusy) return
         val label = if (targets.size == 1) targets.first().name else "${targets.size} items"
-        viewModelScope.launch {
-            _uiState.update { it.copy(isBusy = true, busyLabel = "Packing \"$label\" as ZIP…", error = null) }
-            GoogleDriveShareHelper.packAndSendAsZipViaDriveApp(appContext, targets, getShareUri)
-                .onSuccess { msg ->
-                    recordTransfer(
-                        title = "Sent \"$label.zip\" to Google Drive",
-                        subtitle = "Full folder tree preserved as ZIP",
-                        direction = DriveTransferDirection.SENT,
+        activeTransferJob = viewModelScope.launch {
+            try {
+                val prepProgress = TransferProgressState(
+                    operationLabel = "Packing ZIP",
+                    destinationName = "Google Drive",
+                    currentFileName = "Scanning \"$label\"…",
+                    completedFiles = 0,
+                    totalFiles = targets.size,
+                    bytesTransferred = 0L,
+                    totalBytes = 0L,
+                    speedBytesPerSec = 0L,
+                    isPreparing = true,
+                )
+                _uiState.update {
+                    it.copy(
+                        isBusy = true,
+                        busyLabel = "Packing \"$label\" as ZIP…",
+                        transferProgress = 0f,
+                        activeTransfer = prepProgress,
+                        isTransferBackgrounded = false,
+                        error = null,
                     )
-                    _uiState.update { it.copy(isBusy = false, busyLabel = null) }
-                    notify(msg)
-                    onFinished?.invoke()
                 }
-                .onFailure { err ->
-                    val msg = err.localizedMessage ?: "Failed to pack folder for Google Drive"
-                    appLogger.log(AppLogCategory.DRIVE, "Pack ZIP failed: $msg", level = AppLogLevel.ERROR)
-                    _uiState.update { it.copy(isBusy = false, busyLabel = null, error = msg) }
-                    notify(msg)
+                if (backgroundOpsEnabled) {
+                    FolioTransferService.startOrUpdate(appContext, prepProgress, ::cancelActiveTransfer)
                 }
+
+                var meter: DriveTransferMeter? = null
+                GoogleDriveShareHelper.packAndSendAsZipViaDriveApp(
+                    context = appContext,
+                    targets = targets,
+                    getShareUri = getShareUri,
+                    onTotalPlanned = { totalFiles, totalBytes ->
+                        meter = DriveTransferMeter(
+                            operationLabel = "Packing ZIP",
+                            destinationName = "Google Drive",
+                            totalFiles = totalFiles,
+                            totalBytes = totalBytes,
+                        )
+                    },
+                    onFileStarted = { name, bytes -> meter?.onFileStarted(name, bytes) },
+                    onBytesProgress = { name, bytes -> meter?.onBytes(name, bytes) },
+                    onFileCompleted = { name, bytes -> meter?.onFileCompleted(name, bytes) },
+                )
+                    .onSuccess { msg ->
+                        recordTransfer(
+                            title = "Sent \"$label.zip\" to Google Drive",
+                            subtitle = "Full folder tree preserved as ZIP",
+                            direction = DriveTransferDirection.SENT,
+                        )
+                        _uiState.update {
+                            it.copy(
+                                isBusy = false,
+                                busyLabel = null,
+                                transferProgress = null,
+                                activeTransfer = null,
+                                isTransferBackgrounded = false,
+                            )
+                        }
+                        notify(msg)
+                        onFinished?.invoke()
+                    }
+                    .onFailure { err ->
+                        val msg = err.localizedMessage ?: "Failed to pack folder for Google Drive"
+                        appLogger.log(AppLogCategory.DRIVE, "Pack ZIP failed: $msg", level = AppLogLevel.ERROR)
+                        _uiState.update {
+                            it.copy(
+                                isBusy = false,
+                                busyLabel = null,
+                                transferProgress = null,
+                                activeTransfer = null,
+                                isTransferBackgrounded = false,
+                                error = msg,
+                            )
+                        }
+                        notify(msg)
+                    }
+            } catch (_: CancellationException) {
+                _uiState.update {
+                    it.copy(
+                        isBusy = false,
+                        busyLabel = null,
+                        transferProgress = null,
+                        activeTransfer = null,
+                        isTransferBackgrounded = false,
+                    )
+                }
+            } finally {
+                activeTransferJob = null
+                FolioTransferService.stop(appContext)
+            }
         }
     }
 
@@ -2710,54 +2844,106 @@ class GoogleDriveViewModel(application: Application) : AndroidViewModel(applicat
         if (uris.isEmpty() || _uiState.value.isBusy) return
         activeTransferJob = viewModelScope.launch {
             try {
+                val destDir = withContext(Dispatchers.IO) { resolveWritableDestinationDir(destinationDirPath) }
+                val destLabel = when (destDir.absolutePath.trimEnd('/')) {
+                    "/storage/emulated/0", "/sdcard" -> "Internal Storage"
+                    else -> destDir.name.ifBlank { "Internal Storage" }
+                }
+                val prepProgress = TransferProgressState(
+                    operationLabel = "Importing",
+                    destinationName = destLabel,
+                    currentFileName = "Preparing ${uris.size} file${if (uris.size == 1) "" else "s"}…",
+                    completedFiles = 0,
+                    totalFiles = uris.size,
+                    bytesTransferred = 0L,
+                    totalBytes = 0L,
+                    speedBytesPerSec = 0L,
+                    isPreparing = true,
+                )
                 _uiState.update {
                     it.copy(
                         isBusy = true,
                         busyLabel = "Importing ${uris.size} file${if (uris.size == 1) "" else "s"} from Google Drive…",
+                        transferProgress = 0f,
+                        activeTransfer = prepProgress,
                         isTransferBackgrounded = false,
                         error = null,
                     )
                 }
-                val conflictSession = DriveConflictSession()
-                val destDir = withContext(Dispatchers.IO) { resolveWritableDestinationDir(destinationDirPath) }
+                if (backgroundOpsEnabled) {
+                    FolioTransferService.startOrUpdate(appContext, prepProgress, ::cancelActiveTransfer)
+                }
+
+                data class PlannedImport(val uri: Uri, val safeName: String, val size: Long, val lastMod: Long)
+                val planned = withContext(Dispatchers.IO) {
+                    uris.map { uri ->
+                        val rawName = queryDisplayName(uri) ?: "drive_file_${System.currentTimeMillis()}"
+                        val clean = rawName.replace(Regex("[\\\\/:*?\"<>|]"), "_").ifBlank { "drive_file" }
+                        PlannedImport(uri, clean, queryFileSize(uri).coerceAtLeast(0L), queryLastModified(uri))
+                    }
+                }
+                val totalBytes = planned.sumOf { it.size }
+                val meter = DriveTransferMeter(
+                    operationLabel = "Importing",
+                    destinationName = destLabel,
+                    totalFiles = planned.size,
+                    totalBytes = totalBytes,
+                )
+                val conflictSession = DriveConflictSession(
+                    onPauseClock = meter::pauseClock,
+                    onResumeClock = meter::resumeClock,
+                )
                 val importedNames = mutableListOf<String>()
+                var committedBytes = 0L
                 var replacedCount = 0
                 var skippedCount = 0
 
-                for (uri in uris) {
-                    val (safeName, srcSize, srcMod) = withContext(Dispatchers.IO) {
-                        val rawName = queryDisplayName(uri) ?: "drive_file_${System.currentTimeMillis()}"
-                        val clean = rawName.replace(Regex("[\\\\/:*?\"<>|]"), "_").ifBlank { "drive_file" }
-                        Triple(clean, queryFileSize(uri).coerceAtLeast(0L), queryLastModified(uri))
-                    }
+                for (item in planned) {
+                    currentCoroutineContext().ensureActive()
+                    val safeName = item.safeName
                     val target = File(destDir, safeName)
                     if (target.exists()) {
                         val shouldReplace = conflictSession.shouldReplace(
                             TransferConflict(
                                 fileName = safeName,
-                                sourcePath = uri.toString(),
+                                sourcePath = item.uri.toString(),
                                 destPath = target.absolutePath,
-                                sourceSizeBytes = srcSize,
+                                sourceSizeBytes = item.size,
                                 destSizeBytes = if (target.isDirectory) 0L else target.length().coerceAtLeast(0L),
-                                sourceLastModified = srcMod,
+                                sourceLastModified = item.lastMod,
                                 destLastModified = target.lastModified(),
                                 isDirectory = target.isDirectory,
                             )
                         )
                         if (!shouldReplace) {
                             skippedCount++
+                            committedBytes += item.size
+                            meter.onFileCompleted(safeName, committedBytes)
                             continue
                         }
                         replacedCount++
                     }
-                    withContext(Dispatchers.IO) {
+
+                    meter.onFileStarted(safeName, committedBytes)
+                    val copiedFileBytes = withContext(Dispatchers.IO) {
+                        val ctx = currentCoroutineContext()
                         val tempOut = File(destDir, ".folio_imp_${java.util.UUID.randomUUID().toString().take(8)}_$safeName")
+                        var fileBytes = 0L
                         try {
-                            appContext.contentResolver.openInputStream(uri)?.use { input ->
+                            appContext.contentResolver.openInputStream(item.uri)?.use { input ->
                                 BufferedOutputStream(FileOutputStream(tempOut), 64 * 1024).use { output ->
-                                    input.copyTo(output, bufferSize = 64 * 1024)
+                                    val buffer = ByteArray(64 * 1024)
+                                    while (true) {
+                                        ctx.ensureActive()
+                                        val read = input.read(buffer)
+                                        if (read <= 0) break
+                                        output.write(buffer, 0, read)
+                                        fileBytes += read
+                                        meter.onBytes(safeName, committedBytes + fileBytes)
+                                    }
                                 }
                             } ?: error("Unable to read selected Drive file \"$safeName\"")
+                            ctx.ensureActive()
                             if (target.exists()) {
                                 if (target.isDirectory) target.deleteRecursively() else target.delete()
                             }
@@ -2765,30 +2951,29 @@ class GoogleDriveViewModel(application: Application) : AndroidViewModel(applicat
                                 tempOut.copyTo(target, overwrite = true)
                                 tempOut.delete()
                             }
+                            fileBytes
                         } catch (t: Throwable) {
                             runCatching { tempOut.delete() }
                             throw t
                         }
                     }
+                    committedBytes += if (item.size > 0L) item.size else copiedFileBytes
+                    meter.onFileCompleted(safeName, committedBytes)
                     importedNames.add(target.name)
                 }
 
                 val count = importedNames.size
-                val destLabel = when (destDir.absolutePath.trimEnd('/')) {
-                    "/storage/emulated/0", "/sdcard" -> "Internal Storage"
-                    else -> destDir.name.ifBlank { "Internal Storage" }
-                }
                 val summary = buildString {
                     when {
                         count == 0 && skippedCount > 0 -> append("Skipped $skippedCount conflicting file(s)")
                         count == 1 -> {
                             append("Imported \"${importedNames.first()}\" into $destLabel")
-                            if (replacedCount > 0) append(" (replaced)")
+                            if (replacedCount > 0) append(" (overwritten)")
                             if (skippedCount > 0) append(", $skippedCount skipped")
                         }
                         else -> {
                             append("Imported $count files into $destLabel")
-                            if (replacedCount > 0) append(" ($replacedCount replaced)")
+                            if (replacedCount > 0) append(" ($replacedCount overwritten)")
                             if (skippedCount > 0) append(", $skippedCount skipped")
                         }
                     }
@@ -2808,20 +2993,43 @@ class GoogleDriveViewModel(application: Application) : AndroidViewModel(applicat
                     it.copy(
                         isBusy = false,
                         busyLabel = null,
+                        transferProgress = null,
+                        activeTransfer = null,
+                        isTransferBackgrounded = false,
                         activeConflict = null,
                         localFilesChangedNonce = if (count > 0) it.localFilesChangedNonce + 1L else it.localFilesChangedNonce,
                     )
                 }
                 notify(summary)
             } catch (_: CancellationException) {
-                _uiState.update { it.copy(isBusy = false, busyLabel = null, activeConflict = null) }
+                _uiState.update {
+                    it.copy(
+                        isBusy = false,
+                        busyLabel = null,
+                        transferProgress = null,
+                        activeTransfer = null,
+                        isTransferBackgrounded = false,
+                        activeConflict = null,
+                    )
+                }
             } catch (err: Exception) {
                 val msg = err.localizedMessage ?: "Failed to import from Google Drive"
                 appLogger.log(AppLogCategory.DRIVE, "Drive import failed: $msg", level = AppLogLevel.ERROR)
-                _uiState.update { it.copy(isBusy = false, busyLabel = null, activeConflict = null, error = msg) }
+                _uiState.update {
+                    it.copy(
+                        isBusy = false,
+                        busyLabel = null,
+                        transferProgress = null,
+                        activeTransfer = null,
+                        isTransferBackgrounded = false,
+                        activeConflict = null,
+                        error = msg,
+                    )
+                }
                 notify(msg)
             } finally {
                 activeTransferJob = null
+                FolioTransferService.stop(appContext)
             }
         }
     }

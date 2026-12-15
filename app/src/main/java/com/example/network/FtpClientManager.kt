@@ -2,7 +2,10 @@ package com.example.network
 
 import com.example.model.FileType
 import com.example.model.classifyExtension
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -13,6 +16,8 @@ import org.apache.commons.net.ftp.FTPSClient
 import org.apache.commons.net.util.TrustManagerUtils
 import java.io.File
 import java.io.FileOutputStream
+import java.io.FilterInputStream
+import java.io.FilterOutputStream
 import java.io.InputStream
 import java.util.Locale
 
@@ -128,34 +133,92 @@ class FtpClientManager {
         }
     }
 
-    suspend fun downloadFile(remotePath: String, destinationFile: File): Result<File> = withContext(Dispatchers.IO) {
+    suspend fun downloadFile(
+        remotePath: String,
+        destinationFile: File,
+        onBytesProgress: ((Long) -> Unit)? = null,
+    ): Result<File> = withContext(Dispatchers.IO) {
+        val ctx = currentCoroutineContext()
         mutex.withLock {
-            runCatching {
+            try {
                 val ftp = ensureConnected()
                 destinationFile.parentFile?.mkdirs()
-                FileOutputStream(destinationFile).use { fos ->
+                var total = 0L
+                val countingOut = object : FilterOutputStream(FileOutputStream(destinationFile)) {
+                    override fun write(b: Int) {
+                        ctx.ensureActive()
+                        out.write(b)
+                        total++
+                        onBytesProgress?.invoke(total)
+                    }
+                    override fun write(b: ByteArray, off: Int, len: Int) {
+                        ctx.ensureActive()
+                        out.write(b, off, len)
+                        total += len
+                        onBytesProgress?.invoke(total)
+                    }
+                }
+                countingOut.use { fos ->
                     val ok = ftp.retrieveFile(remotePath, fos)
                     if (!ok) {
                         destinationFile.delete()
                         throw IllegalStateException("Download failed: ${ftp.replyString?.trim().orEmpty()}")
                     }
                 }
-                destinationFile
+                Result.success(destinationFile)
+            } catch (ce: CancellationException) {
+                runCatching { destinationFile.delete() }
+                throw ce
+            } catch (err: Exception) {
+                runCatching { destinationFile.delete() }
+                Result.failure(err)
             }
         }
     }
 
-    suspend fun uploadStream(remoteDirPath: String, fileName: String, input: InputStream): Result<Unit> = withContext(Dispatchers.IO) {
+    suspend fun uploadStream(
+        remoteDirPath: String,
+        fileName: String,
+        input: InputStream,
+        onBytesProgress: ((Long) -> Unit)? = null,
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        val ctx = currentCoroutineContext()
         mutex.withLock {
-            runCatching {
+            try {
                 val ftp = ensureConnected()
                 val targetPath = joinRemotePath(remoteDirPath, fileName)
-                input.use { stream ->
+                var total = 0L
+                val countingIn = object : FilterInputStream(input) {
+                    override fun read(): Int {
+                        ctx.ensureActive()
+                        val v = super.read()
+                        if (v >= 0) {
+                            total++
+                            onBytesProgress?.invoke(total)
+                        }
+                        return v
+                    }
+                    override fun read(b: ByteArray, off: Int, len: Int): Int {
+                        ctx.ensureActive()
+                        val count = super.read(b, off, len)
+                        if (count > 0) {
+                            total += count
+                            onBytesProgress?.invoke(total)
+                        }
+                        return count
+                    }
+                }
+                countingIn.use { stream ->
                     val ok = ftp.storeFile(targetPath, stream)
                     if (!ok) {
                         throw IllegalStateException("Upload failed: ${ftp.replyString?.trim().orEmpty()}")
                     }
                 }
+                Result.success(Unit)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Exception) {
+                Result.failure(err)
             }
         }
     }

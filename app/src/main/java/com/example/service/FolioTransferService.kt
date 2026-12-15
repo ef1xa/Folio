@@ -127,7 +127,7 @@ class FolioTransferService : Service() {
                 }.onFailure {
                     isRunning = false
                 }
-            } else if (now - lastNotifyUpdateMs >= 450L || progress.progressFraction >= 0.999f) {
+            } else if (now - lastNotifyUpdateMs >= 350L || progress.progressFraction >= 0.999f) {
                 lastNotifyUpdateMs = now
                 runCatching {
                     val nm = appCtx.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
@@ -169,10 +169,20 @@ class FolioTransferService : Service() {
                 "Background File Transfers",
                 NotificationManager.IMPORTANCE_LOW,
             ).apply {
-                description = "Shows live progress for file copy, move, upload, and download operations."
+                description = "Shows live progress, transfer speed, and cancel controls for file transfers."
                 setShowBadge(false)
             }
             nm.createNotificationChannel(channel)
+        }
+
+        private fun formatEta(remainingBytes: Long, speedBytesPerSec: Long): String? {
+            if (remainingBytes <= 0L || speedBytesPerSec <= 0L) return null
+            val secs = (remainingBytes / speedBytesPerSec).coerceAtLeast(1L)
+            return when {
+                secs < 60L -> "${secs}s left"
+                secs < 3600L -> "${secs / 60L}m ${secs % 60L}s left"
+                else -> "${secs / 3600L}h ${(secs % 3600L) / 60L}m left"
+            }
         }
 
         private fun buildNotification(context: Context, progress: TransferProgressState?): Notification {
@@ -195,27 +205,85 @@ class FolioTransferService : Service() {
             }
 
             val percent = ((progress?.progressFraction ?: 0f) * 100f).toInt().coerceIn(0, 100)
-            val contentText = if (progress == null || progress.isPreparing) {
+            val speedText = if (progress != null && !progress.isPreparing && progress.speedBytesPerSec > 0L) {
+                formatTransferSpeed(progress.speedBytesPerSec)
+            } else {
+                null
+            }
+            val remainingBytes = if (progress != null && progress.totalBytes > progress.bytesTransferred) {
+                progress.totalBytes - progress.bytesTransferred
+            } else {
+                0L
+            }
+            val etaText = if (progress != null && !progress.isPreparing) {
+                formatEta(remainingBytes, progress.speedBytesPerSec)
+            } else {
+                null
+            }
+
+            // Always show dynamic transfer speed right in the notification header subText
+            val subText = when {
+                progress == null || progress.isPreparing -> "Preparing…"
+                speedText != null && etaText != null -> "$percent% · $speedText · $etaText"
+                speedText != null -> "$percent% · $speedText"
+                else -> "$percent%"
+            }
+
+            val sizePart = when {
+                progress == null || progress.isPreparing -> ""
+                progress.totalBytes > 0L -> "${formatFileSize(progress.bytesTransferred)} / ${formatFileSize(progress.totalBytes)}"
+                else -> "${progress.completedFiles.coerceAtMost(progress.totalFiles)}/${progress.totalFiles} items"
+            }
+
+            val collapsedText = if (progress == null || progress.isPreparing) {
                 progress?.currentFileName ?: "Preparing file transfer…"
             } else {
-                val sizePart = if (progress.totalBytes > 0L) {
-                    "${formatFileSize(progress.bytesTransferred)} / ${formatFileSize(progress.totalBytes)}"
-                } else {
-                    "${progress.completedFiles}/${progress.totalFiles} items"
+                buildString {
+                    append(sizePart)
+                    if (speedText != null) {
+                        append(" · ")
+                        append(speedText)
+                    }
+                    if (progress.currentFileName.isNotBlank()) {
+                        append(" · ")
+                        append(progress.currentFileName)
+                    }
                 }
-                val speedPart = if (progress.speedBytesPerSec > 0L) {
-                    " · ${formatTransferSpeed(progress.speedBytesPerSec)}"
-                } else {
-                    ""
+            }
+
+            val expandedText = if (progress == null || progress.isPreparing) {
+                collapsedText
+            } else {
+                buildString {
+                    if (progress.currentFileName.isNotBlank()) {
+                        append(progress.currentFileName)
+                        append('\n')
+                    }
+                    append(sizePart)
+                    if (progress.totalFiles > 0) {
+                        append("  •  Item ")
+                        append(progress.completedFiles.coerceAtMost(progress.totalFiles))
+                        append(" of ")
+                        append(progress.totalFiles)
+                    }
+                    if (speedText != null) {
+                        append("\nSpeed: ")
+                        append(speedText)
+                        if (etaText != null) {
+                            append("  •  ")
+                            append(etaText)
+                        }
+                    }
                 }
-                "$sizePart$speedPart · ${progress.currentFileName}"
             }
 
             return NotificationCompat.Builder(context, CHANNEL_ID)
                 .setSmallIcon(R.mipmap.ic_launcher)
                 .setContentTitle(title)
-                .setContentText(contentText)
-                .setSubText(if (progress == null || progress.isPreparing) "Preparing" else "$percent%")
+                .setContentText(collapsedText)
+                .setSubText(subText)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(expandedText))
+                .setCategory(NotificationCompat.CATEGORY_PROGRESS)
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)
                 .setSilent(true)

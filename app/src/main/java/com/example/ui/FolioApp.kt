@@ -316,6 +316,18 @@ fun FolioApp(
 
     LaunchedEffect(state.backgroundFileOpsEnabled) {
         driveViewModel.setBackgroundFileOpsEnabled(state.backgroundFileOpsEnabled)
+        networkViewModel.setBackgroundFileOpsEnabled(state.backgroundFileOpsEnabled)
+    }
+
+    var askedNotificationForTransfer by rememberSaveable { mutableStateOf(false) }
+    val hasAnyActiveTransfer = state.transferProgress != null ||
+        driveState.activeTransfer != null ||
+        networkState.activeTransfer != null
+    LaunchedEffect(hasAnyActiveTransfer, state.backgroundFileOpsEnabled) {
+        if (hasAnyActiveTransfer && state.backgroundFileOpsEnabled && !askedNotificationForTransfer) {
+            askedNotificationForTransfer = true
+            requestNotificationPermissionIfNeeded()
+        }
     }
 
     val usbHostPermissionAction = remember(context.packageName) {
@@ -1576,6 +1588,16 @@ fun FolioApp(
                                             modifier = if (useNavRail) Modifier.navigationBarsPadding() else Modifier,
                                         )
                                     }
+                                    // Backgrounded Network (FTP / SMB) Transfer Pill
+                                    val bgNetworkProgress = networkState.activeTransfer?.takeIf { networkState.isTransferBackgrounded }
+                                    if (bgNetworkProgress != null) {
+                                        BackgroundTransferPill(
+                                            progress = bgNetworkProgress,
+                                            onExpand = networkViewModel::expandBackgroundTransfer,
+                                            onCancel = networkViewModel::cancelConflictTransfer,
+                                            modifier = if (useNavRail) Modifier.navigationBarsPadding() else Modifier,
+                                        )
+                                    }
                                     // Persistent cross-storage clipboard bar (Local/USB <-> Local/USB or Local/USB -> Google Drive)
                                     state.clipboard?.let { clip ->
                                         val destName = state.breadcrumbs.lastOrNull()?.name ?: state.activeRootLabel
@@ -2490,6 +2512,16 @@ fun FolioApp(
             onRunInBackground = {
                 requestNotificationPermissionIfNeeded()
                 driveViewModel.moveTransferToBackground()
+            },
+        )
+    } ?: networkState.activeTransfer?.takeUnless { networkState.isTransferBackgrounded }?.let { netProgress ->
+        TransferProgressDialog(
+            progress = netProgress,
+            onCancel = networkViewModel::cancelConflictTransfer,
+            canRunInBackground = state.backgroundFileOpsEnabled,
+            onRunInBackground = {
+                requestNotificationPermissionIfNeeded()
+                networkViewModel.moveTransferToBackground()
             },
         )
     }

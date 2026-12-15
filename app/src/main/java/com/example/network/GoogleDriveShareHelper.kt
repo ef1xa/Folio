@@ -9,7 +9,10 @@ import android.os.Build
 import com.example.data.AppLogCategory
 import com.example.data.AppLogger
 import com.example.model.inferMimeTypeFromName
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
@@ -114,30 +117,55 @@ object GoogleDriveShareHelper {
     /**
      * Packs folders and files into a clean ZIP archive (preserving the exact folder structure)
      * in app cache and hands it directly to the Google Drive Android app.
+     * Supports live progress callbacks and cooperative coroutine cancellation.
      */
     suspend fun packAndSendAsZipViaDriveApp(
         context: Context,
         targets: List<File>,
         getShareUri: (File) -> Uri,
+        onTotalPlanned: ((totalFiles: Int, totalBytes: Long) -> Unit)? = null,
+        onFileStarted: ((fileName: String, processedBytes: Long) -> Unit)? = null,
+        onBytesProgress: ((fileName: String, processedBytes: Long) -> Unit)? = null,
+        onFileCompleted: ((fileName: String, processedBytes: Long) -> Unit)? = null,
     ): Result<String> = withContext(Dispatchers.IO) {
-        runCatching {
-            val valid = targets.filter { it.exists() }
-            require(valid.isNotEmpty()) { "No local files or folders selected" }
+        val valid = targets.filter { it.exists() }
+        if (valid.isEmpty()) {
+            return@withContext Result.failure(IllegalArgumentException("No local files or folders selected"))
+        }
 
-            val cacheDir = File(context.cacheDir, "drive_share").apply { mkdirs() }
-            val cutoff = System.currentTimeMillis() - 15 * 60_000L
-            cacheDir.listFiles()?.filter { it.lastModified() < cutoff }?.forEach { runCatching { it.delete() } }
+        val cacheDir = File(context.cacheDir, "drive_share").apply { mkdirs() }
+        val cutoff = System.currentTimeMillis() - 15 * 60_000L
+        cacheDir.listFiles()?.filter { it.lastModified() < cutoff }?.forEach { runCatching { it.delete() } }
 
-            val baseName = if (valid.size == 1) {
-                valid.first().name.replace(Regex("[^a-zA-Z0-9._ -]"), "_").ifBlank { "Folio_Folder" }
-            } else {
-                "Folio_Bundle_${valid.size}_items"
+        val baseName = if (valid.size == 1) {
+            valid.first().name.replace(Regex("[^a-zA-Z0-9._ -]"), "_").ifBlank { "Folio_Folder" }
+        } else {
+            "Folio_Bundle_${valid.size}_items"
+        }
+        val zipFile = File(cacheDir, "$baseName.zip")
+
+        try {
+            var totalFiles = 0
+            var totalBytes = 0L
+            fun scan(node: File) {
+                if (!node.exists() || node.name == ".folio_trash") return
+                if (node.isDirectory) {
+                    node.listFiles()?.forEach { scan(it) }
+                } else if (node.isFile) {
+                    totalFiles++
+                    totalBytes += node.length().coerceAtLeast(0L)
+                }
             }
-            val zipFile = File(cacheDir, "$baseName.zip")
+            valid.forEach { scan(it) }
+            onTotalPlanned?.invoke(totalFiles.coerceAtLeast(1), totalBytes)
+
+            var processedBytes = 0L
+            val ctx = currentCoroutineContext()
 
             ZipOutputStream(BufferedOutputStream(FileOutputStream(zipFile))).use { zos ->
                 val buffer = ByteArray(64 * 1024)
                 fun addEntry(file: File, entryPath: String) {
+                    ctx.ensureActive()
                     if (!file.exists() || file.name == ".folio_trash") return
                     if (file.isDirectory) {
                         val dirPath = if (entryPath.endsWith("/")) entryPath else "$entryPath/"
@@ -149,15 +177,20 @@ object GoogleDriveShareHelper {
                                 addEntry(child, "$dirPath${child.name}")
                             }
                     } else if (file.isFile) {
+                        onFileStarted?.invoke(file.name, processedBytes)
                         zos.putNextEntry(ZipEntry(entryPath))
                         BufferedInputStream(FileInputStream(file), 64 * 1024).use { bis ->
                             while (true) {
+                                ctx.ensureActive()
                                 val read = bis.read(buffer)
                                 if (read <= 0) break
                                 zos.write(buffer, 0, read)
+                                processedBytes += read
+                                onBytesProgress?.invoke(file.name, processedBytes)
                             }
                         }
                         zos.closeEntry()
+                        onFileCompleted?.invoke(file.name, processedBytes)
                     }
                 }
 
@@ -166,6 +199,7 @@ object GoogleDriveShareHelper {
                 }
             }
 
+            ctx.ensureActive()
             val zipUri = getShareUri(zipFile)
             withContext(Dispatchers.Main) {
                 launchDriveSendIntent(
@@ -179,7 +213,13 @@ object GoogleDriveShareHelper {
                 AppLogCategory.DRIVE,
                 "Packed ${valid.size} item(s) into ZIP (${zipFile.length()} bytes) and launched Google Drive app",
             )
-            "Packed \"${zipFile.name}\" and opened Google Drive"
+            Result.success("Packed \"${zipFile.name}\" and opened Google Drive")
+        } catch (ce: CancellationException) {
+            runCatching { zipFile.delete() }
+            throw ce
+        } catch (err: Exception) {
+            runCatching { zipFile.delete() }
+            Result.failure(err)
         }
     }
 

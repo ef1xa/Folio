@@ -51,6 +51,7 @@ private val LATEST_CHANGELOG_RELEASES = listOf(
         title = "Latest Release",
         tag = "NEW",
         highlights = listOf(
+            "Live transfer notifications across local/USB, Google Drive imports & ZIP packing, and FTP/SMB transfers—with dynamic transfer speed, remaining time, Background mode, Cancel, and Skip / Skip All / Overwrite / Overwrite All conflict handling.",
             "Zero-setup Google Drive: import files, send local files or folder ZIPs, and open Drive documents directly in Folio's built-in viewer using your phone's Google account—no developer setup or sign-in errors.",
             "Privacy-safe diagnostic logs: file names, folder paths, emails, IPs, Wi-Fi names, and usernames are automatically excluded and redacted before saving or sharing.",
             "Expanded file printing across PDF, images (JPG, PNG, WebP, HEIC/HEIF, AVIF, GIF, BMP, SVG), HTML pages, Office documents, Markdown, CSV, text, and source code—shown only when a printable file or photo batch is selected.",

@@ -29,8 +29,8 @@
     <string name="action_paste_here">Paste Here</string>
     <string name="action_skip">Skip</string>
     <string name="action_skip_all">Skip All</string>
-    <string name="action_replace">Replace</string>
-    <string name="action_replace_all">Replace All</string>
+    <string name="action_replace">Overwrite</string>
+    <string name="action_replace_all">Overwrite All</string>
     <string name="conflict_dialog_title">File Already Exists</string>
     <string name="action_print">Print</string>
     <string name="action_install_apk">Install APK</string>

@@ -13,10 +13,13 @@ import com.hierynomus.smbj.auth.AuthenticationContext
 import com.hierynomus.smbj.connection.Connection
 import com.hierynomus.smbj.session.Session
 import com.hierynomus.smbj.share.DiskShare
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
@@ -127,9 +130,14 @@ class SmbClientManager {
         }
     }
 
-    suspend fun downloadFile(remotePath: String, destinationFile: File): Result<File> = withContext(Dispatchers.IO) {
+    suspend fun downloadFile(
+        remotePath: String,
+        destinationFile: File,
+        onBytesProgress: ((Long) -> Unit)? = null,
+    ): Result<File> = withContext(Dispatchers.IO) {
+        val ctx = currentCoroutineContext()
         mutex.withLock {
-            runCatching {
+            try {
                 val share = diskShare ?: throw IllegalStateException("Not connected to any SMB share")
                 destinationFile.parentFile?.mkdirs()
                 share.openFile(
@@ -142,18 +150,39 @@ class SmbClientManager {
                 ).use { smbFile ->
                     smbFile.inputStream.use { input ->
                         FileOutputStream(destinationFile).use { output ->
-                            input.copyTo(output, bufferSize = 64 * 1024)
+                            val buffer = ByteArray(64 * 1024)
+                            var total = 0L
+                            while (true) {
+                                ctx.ensureActive()
+                                val read = input.read(buffer)
+                                if (read <= 0) break
+                                output.write(buffer, 0, read)
+                                total += read
+                                onBytesProgress?.invoke(total)
+                            }
                         }
                     }
                 }
-                destinationFile
+                Result.success(destinationFile)
+            } catch (ce: CancellationException) {
+                runCatching { destinationFile.delete() }
+                throw ce
+            } catch (err: Exception) {
+                runCatching { destinationFile.delete() }
+                Result.failure(err)
             }
         }
     }
 
-    suspend fun uploadStream(remoteDirPath: String, fileName: String, input: InputStream): Result<Unit> = withContext(Dispatchers.IO) {
+    suspend fun uploadStream(
+        remoteDirPath: String,
+        fileName: String,
+        input: InputStream,
+        onBytesProgress: ((Long) -> Unit)? = null,
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        val ctx = currentCoroutineContext()
         mutex.withLock {
-            runCatching {
+            try {
                 val share = diskShare ?: throw IllegalStateException("Not connected to any SMB share")
                 val targetPath = joinSmbPath(remoteDirPath, fileName)
                 share.openFile(
@@ -166,11 +195,24 @@ class SmbClientManager {
                 ).use { smbFile ->
                     input.use { src ->
                         smbFile.outputStream.use { dst ->
-                            src.copyTo(dst, bufferSize = 64 * 1024)
+                            val buffer = ByteArray(64 * 1024)
+                            var total = 0L
+                            while (true) {
+                                ctx.ensureActive()
+                                val read = src.read(buffer)
+                                if (read <= 0) break
+                                dst.write(buffer, 0, read)
+                                total += read
+                                onBytesProgress?.invoke(total)
+                            }
                         }
                     }
                 }
-                Unit
+                Result.success(Unit)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Exception) {
+                Result.failure(err)
             }
         }
     }
