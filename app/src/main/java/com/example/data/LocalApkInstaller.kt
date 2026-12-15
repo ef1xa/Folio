@@ -7,9 +7,11 @@ import android.content.Intent
 import android.content.pm.PackageInfo
 import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import androidx.core.content.IntentCompat
 import androidx.core.content.pm.PackageInfoCompat
+import com.example.model.FileItem
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -66,9 +68,53 @@ object LocalApkInstaller {
         _events.tryEmit(event)
     }
 
+    suspend fun stageAndCommitApkItem(
+        context: Context,
+        item: FileItem,
+        rootShell: RootShellManager? = null,
+    ): ApkStageResult = withContext(Dispatchers.IO) {
+        val appContext = context.applicationContext
+        var tempStagedFile: File? = null
+        try {
+            val resolvedFile: File = when {
+                item.isSafUri -> {
+                    val stageDir = File(appContext.cacheDir, "apk_install_stage").apply { mkdirs() }
+                    val dest = File(stageDir, "saf_${System.currentTimeMillis()}.apk")
+                    val copied = runCatching {
+                        appContext.contentResolver.openInputStream(Uri.parse(item.path))?.use { input ->
+                            dest.outputStream().use { output -> input.copyTo(output, 256 * 1024) }
+                            true
+                        } ?: false
+                    }.getOrDefault(false)
+                    if (!copied || !dest.exists() || dest.length() <= 0L) {
+                        dest.delete()
+                        return@withContext ApkStageResult.Blocked("Unable to read APK from external storage.")
+                    }
+                    tempStagedFile = dest
+                    dest
+                }
+                item.isRootItem -> {
+                    val shell = rootShell ?: RootShellManager(appContext)
+                    val cached = shell.materializeToCache(item).getOrElse { err ->
+                        return@withContext ApkStageResult.Blocked(
+                            err.message ?: "Unable to read APK from root storage."
+                        )
+                    }
+                    tempStagedFile = cached
+                    cached
+                }
+                else -> item.file
+            }
+            stageAndCommitApk(appContext, resolvedFile, originalPath = item.path)
+        } finally {
+            tempStagedFile?.let { runCatching { it.delete() } }
+        }
+    }
+
     suspend fun stageAndCommitApk(
         context: Context,
         apkFile: File,
+        originalPath: String = apkFile.absolutePath,
     ): ApkStageResult = withContext(Dispatchers.IO) {
         val appContext = context.applicationContext
         val logger = AppLogger.getInstance(appContext)
@@ -119,7 +165,7 @@ object LocalApkInstaller {
         }
 
         val packageInstaller = pm.packageInstaller
-        abandonStaleSessions(packageInstaller)
+        abandonStaleSessions(packageInstaller, archivePackageName)
 
         val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
             setSize(apkFile.length())
@@ -148,7 +194,7 @@ object LocalApkInstaller {
                 val callbackIntent = Intent(appContext, ApkInstallResultReceiver::class.java).apply {
                     action = ApkInstallResultReceiver.ACTION_INSTALL_STATUS
                     setPackage(appContext.packageName)
-                    putExtra(ApkInstallResultReceiver.EXTRA_APK_PATH, apkFile.absolutePath)
+                    putExtra(ApkInstallResultReceiver.EXTRA_APK_PATH, originalPath)
                     putExtra(ApkInstallResultReceiver.EXTRA_APP_LABEL, appLabel)
                     putExtra(ApkInstallResultReceiver.EXTRA_IS_SELF_UPDATE, isSelfUpdate)
                 }
@@ -180,20 +226,30 @@ object LocalApkInstaller {
                 runCatching { packageInstaller.abandonSession(sessionId) }
             }
             logger.logError(AppLogCategory.APP, "PackageInstaller session failed for ${apkFile.name}", t)
-            ApkStageResult.FallbackRequired(t.message ?: "PackageInstaller unavailable")
+            if (isSelfUpdate) {
+                ApkStageResult.Blocked(
+                    "Unable to stage update for $appLabel (${t.message ?: "PackageInstaller unavailable"})."
+                )
+            } else {
+                ApkStageResult.FallbackRequired(t.message ?: "PackageInstaller unavailable")
+            }
         }
     }
 
-    private fun abandonStaleSessions(packageInstaller: PackageInstaller) {
+    private fun abandonStaleSessions(
+        packageInstaller: PackageInstaller,
+        targetPackageName: String,
+    ) {
         runCatching {
             val sessions = packageInstaller.mySessions
-            if (sessions.size >= 4) {
-                sessions
-                    .filter { !it.isActive }
-                    .forEach { info ->
-                        runCatching { packageInstaller.abandonSession(info.sessionId) }
-                    }
-            }
+            sessions
+                .filter { info ->
+                    !info.isActive ||
+                        (targetPackageName.isNotBlank() && info.appPackageName == targetPackageName)
+                }
+                .forEach { info ->
+                    runCatching { packageInstaller.abandonSession(info.sessionId) }
+                }
         }
     }
 
@@ -306,24 +362,27 @@ class ApkInstallResultReceiver : BroadcastReceiver() {
                     return
                 }
 
-                // Launch in its own independent task so self-updating Folio never tears down the installer UI.
-                confirmIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 logger.log(
                     AppLogCategory.APP,
                     "PackageInstaller requesting confirmation for $appLabel (selfUpdate=$isSelfUpdate)",
                 )
 
                 if (LocalApkInstaller.isForegroundCollectorActive) {
+                    // Preserve foreground Activity launch semantics (no FLAG_ACTIVITY_NEW_TASK)
+                    // so Android 14–17 / ColorOS PackageInstaller keeps the caller token valid.
                     LocalApkInstaller.dispatchEvent(
                         ApkInstallEvent.RequireUserAction(
-                            confirmIntent = confirmIntent,
+                            confirmIntent = Intent(confirmIntent),
                             apkPath = apkPath,
                             appLabel = appLabel,
                             isSelfUpdate = isSelfUpdate,
                         )
                     )
                 } else {
-                    runCatching { context.startActivity(confirmIntent) }
+                    val backgroundIntent = Intent(confirmIntent).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    runCatching { context.startActivity(backgroundIntent) }
                         .onFailure { err ->
                             logger.logError(AppLogCategory.APP, "Failed to open confirmation prompt", err)
                         }

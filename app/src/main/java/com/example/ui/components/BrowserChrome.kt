@@ -96,7 +96,7 @@ fun DriveSelectorBar(
     isGoogleDriveMounted: Boolean = false,
     googleDriveFreeBytes: Long = 0L,
     googleDriveFolderName: String = "My Drive",
-    dragAndDropEnabled: Boolean = true,
+    dragAndDropEnabled: Boolean = false,
     onOpenGoogleDriveDisk: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {

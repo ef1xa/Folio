@@ -929,28 +929,6 @@ class RootShellManager(private val context: Context) {
         }
     }
 
-    suspend fun duplicate(item: FileItem): Result<String> = withContext(Dispatchers.IO) {
-        val normOld = normalizePath(item.path)
-        val parent = parentPath(normOld) ?: return@withContext Result.failure(IllegalArgumentException("Cannot duplicate /"))
-        val base = item.name.substringBeforeLast('.', item.name)
-        val ext = if (!item.isDirectory && item.name.contains('.')) ".${item.name.substringAfterLast('.')}" else ""
-        var candidateName = "${base}_copy$ext"
-        var index = 2
-        while (statPath(joinPath(parent, candidateName)) != null && index < 50) {
-            candidateName = "${base}_copy_$index$ext"
-            index++
-        }
-        val destPath = joinPath(parent, candidateName)
-        val qSrc = shellQuote(normOld)
-        val qDst = shellQuote(destPath)
-        val res = runSu("cp -a $qSrc $qDst", timeoutSec = 60L)
-        if (res.isSuccess) {
-            Result.success(candidateName)
-        } else {
-            Result.failure(IllegalStateException(res.stderr.trim().ifBlank { "Duplicate failed" }))
-        }
-    }
-
     suspend fun deleteItems(items: List<FileItem>): Result<Int> = withContext(Dispatchers.IO) {
         val safePaths = items.map { normalizePath(it.path) }.filter { it.isNotBlank() && it != "/" }
         if (safePaths.isEmpty()) {

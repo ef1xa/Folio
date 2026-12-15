@@ -26,19 +26,24 @@ else
   exit 1
 fi
 
-# Compute a strictly increasing monotonic versionCode (10-second UTC ticks since 2025-01-01)
+# Compute a strictly increasing monotonic versionCode (1-second UTC ticks since 2025-01-01)
 # matching app/build.gradle.kts so every build updates cleanly over the previous one.
 if [ -z "${VERSION_CODE:-}" ]; then
   NOW_UTC="$(date -u +%s)"
-  COMPUTED_CODE=$(( (NOW_UTC - 1735689600) / 10 ))
-  if [ "$COMPUTED_CODE" -lt 3 ]; then
-    COMPUTED_CODE=3
+  COMPUTED_CODE=$(( NOW_UTC - 1735689600 ))
+  if [ "$COMPUTED_CODE" -lt 10000000 ]; then
+    COMPUTED_CODE=10000000
   fi
   VERSION_CODE="$COMPUTED_CODE"
 fi
 export VERSION_CODE
 
-GRADLE_FLAGS=(--no-daemon --stacktrace -Dorg.gradle.jvmargs="-Xmx3g -Dfile.encoding=UTF-8" "-PVERSION_CODE=${VERSION_CODE}")
+if [ -z "${VERSION_NAME:-}" ]; then
+  VERSION_NAME="1.2.$(( VERSION_CODE % 100000 ))"
+fi
+export VERSION_NAME
+
+GRADLE_FLAGS=(--no-daemon --stacktrace -Dorg.gradle.jvmargs="-Xmx3g -Dfile.encoding=UTF-8" "-PVERSION_CODE=${VERSION_CODE}" "-PVERSION_NAME=${VERSION_NAME}")
 
 ensure_debug_keystore() {
   if [ ! -f "$SCRIPT_DIR/debug.keystore" ]; then
@@ -62,7 +67,7 @@ ensure_debug_keystore() {
 
 build_debug() {
   ensure_debug_keystore
-  echo "Building Folio Debug APK..."
+  echo "Building Folio v${VERSION_NAME} Debug APK..."
   "$GRADLE_CMD" :app:assembleDebug "${GRADLE_FLAGS[@]}"
 
   local apk
@@ -71,8 +76,8 @@ build_debug() {
     echo "Error: Debug APK was not found in app/build/outputs/apk/debug." >&2
     exit 1
   fi
-  cp -f "$apk" "$OUTPUT_DIR/Folio-debug.apk"
-  echo "Debug APK ready: $OUTPUT_DIR/Folio-debug.apk"
+  cp -f "$apk" "$OUTPUT_DIR/Folio-v${VERSION_NAME}.apk"
+  echo "Debug APK ready: $OUTPUT_DIR/Folio-v${VERSION_NAME}.apk"
 }
 
 build_release() {
@@ -83,7 +88,7 @@ build_release() {
     exit 1
   fi
 
-  echo "Building Folio Signed Release APK..."
+  echo "Building Folio v${VERSION_NAME} Signed Release APK..."
   "$GRADLE_CMD" :app:assembleRelease "${GRADLE_FLAGS[@]}"
 
   local apk
@@ -92,8 +97,8 @@ build_release() {
     echo "Error: Release APK was not found in app/build/outputs/apk/release." >&2
     exit 1
   fi
-  cp -f "$apk" "$OUTPUT_DIR/Folio-release.apk"
-  echo "Release APK ready: $OUTPUT_DIR/Folio-release.apk"
+  cp -f "$apk" "$OUTPUT_DIR/Folio-v${VERSION_NAME}-release.apk"
+  echo "Release APK ready: $OUTPUT_DIR/Folio-v${VERSION_NAME}-release.apk"
 }
 
 case "$BUILD_MODE" in

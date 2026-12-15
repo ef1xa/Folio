@@ -529,8 +529,8 @@ fun DraggableFileGridCard(
                     }
                 }
 
-                // Top-right selection badge (always tappable on image thumbnails or when checkboxes/multiselect active)
-                if (showingImageThumbnail || filesTabConfig.showSelectionCheckboxes || isMultiSelectMode) {
+                // Top-right selection badge (only when checkboxes setting is enabled or multi-select is active)
+                if (filesTabConfig.showSelectionCheckboxes || isMultiSelectMode) {
                     Box(
                         modifier = Modifier
                             .align(Alignment.TopEnd)

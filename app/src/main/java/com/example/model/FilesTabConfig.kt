@@ -50,7 +50,7 @@ data class FilesTabConfig(
     val showToolbarSort: Boolean = true,
 
     // Item Row & Card Details
-    val showSelectionCheckboxes: Boolean = true,
+    val showSelectionCheckboxes: Boolean = false,
     val showFileExtensions: Boolean = true,
     val showFileTypeBadge: Boolean = true,
     val showFileSizes: Boolean = true,

@@ -222,6 +222,9 @@ fun SettingsTab(
                 rootStatus = rootStatus,
                 isCheckingRoot = isCheckingRoot,
                 onToggleDragAndDrop = onToggleDragAndDrop,
+                onToggleSelectionCheckboxes = { checked ->
+                    onUpdateFilesTab { it.copy(showSelectionCheckboxes = checked) }
+                },
                 onToggleQuickShelf = onToggleQuickShelf,
                 onToggleRecycleBin = onToggleRecycleBin,
                 onToggleBackgroundFileOps = onToggleBackgroundFileOps,
@@ -261,6 +264,7 @@ private fun SettingsMainMenu(
     rootStatus: RootStatus,
     isCheckingRoot: Boolean,
     onToggleDragAndDrop: (Boolean) -> Unit,
+    onToggleSelectionCheckboxes: (Boolean) -> Unit,
     onToggleQuickShelf: () -> Unit,
     onToggleRecycleBin: (Boolean) -> Unit,
     onToggleBackgroundFileOps: (Boolean) -> Unit,
@@ -804,19 +808,33 @@ private fun SettingsMainMenu(
         item(key = "gestures_navigation_card") {
             SettingsSectionCard(
                 icon = Icons.Rounded.TouchApp,
-                title = "Gestures & Navigation",
-                subtitle = "Configure drag-and-drop gestures and quick shelves",
+                title = "Gestures & Selection",
+                subtitle = "Configure drag-and-drop gestures, selection checkboxes & quick shelves",
             ) {
                 SettingsSwitchRow(
                     title = "Drag and Drop Files",
                     subtitle = if (dragAndDropEnabled) {
                         "Long-press and drag files across folders, USB storage, and Google Drive"
                     } else {
-                        "Disabled. Long-press drag gestures and the Quick Drop Shelf are turned off."
+                        "Disabled by default. Turn on to drag files onto folders and quick docks."
                     },
                     checked = dragAndDropEnabled,
                     onCheckedChange = onToggleDragAndDrop,
                     testTagName = "settings_drag_and_drop_switch",
+                )
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                SettingsSwitchRow(
+                    title = "File Selection Checkboxes",
+                    subtitle = if (filesTabConfig.showSelectionCheckboxes) {
+                        "Show checkboxes on every file and folder row for one-tap multi-select"
+                    } else {
+                        "Hidden by default. Tap any file icon to select, or turn on to show checkboxes."
+                    },
+                    checked = filesTabConfig.showSelectionCheckboxes,
+                    onCheckedChange = onToggleSelectionCheckboxes,
+                    testTagName = "settings_selection_checkboxes_switch",
                 )
 
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
@@ -904,7 +922,7 @@ private fun SettingsMainMenu(
             SettingsSectionCard(
                 icon = Icons.Rounded.BugReport,
                 title = "Diagnostics",
-                subtitle = "Record and inspect whole-app activity logs",
+                subtitle = "Privacy-safe technical logs (personal data redacted)",
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -916,12 +934,12 @@ private fun SettingsMainMenu(
                         verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
                         Text(
-                            text = "App Activity Logging",
+                            text = "Diagnostic Activity Logging",
                             style = MaterialTheme.typography.titleSmall,
                         )
                         Text(
                             text = if (appLoggingEnabled) {
-                                "Recording · $appLogCount event(s)"
+                                "Recording (redacted) · $appLogCount event(s)"
                             } else {
                                 "Off · $appLogCount saved event(s)"
                             },
@@ -944,9 +962,14 @@ private fun SettingsMainMenu(
                 ) {
                     Icon(Icons.Rounded.ReceiptLong, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text("Open Activity Logs")
+                    Text("Open Diagnostic Logs")
                 }
             }
+        }
+
+        // 8. About Folio (Creator, Changelog & Copyright)
+        item(key = "about_card") {
+            SettingsAboutSection()
         }
     }
 }

@@ -1,4 +1,15 @@
 import com.google.gms.googleservices.GoogleServicesPlugin.MissingGoogleServicesStrategy
+import org.gradle.api.provider.ValueSource
+import org.gradle.api.provider.ValueSourceParameters
+
+abstract class MonotonicVersionCodeSource : ValueSource<Int, ValueSourceParameters.None> {
+  override fun obtain(): Int {
+    // 1-second UTC ticks since 2025-01-01 (1_735_689_600L).
+    // Configuration-cache safe so every build receives a strictly higher versionCode.
+    val secondsSince2025 = (System.currentTimeMillis() / 1_000L) - 1_735_689_600L
+    return secondsSince2025.coerceIn(10_000_000L, 2_000_000_000L).toInt()
+  }
+}
 
 plugins {
   alias(libs.plugins.android.application)
@@ -12,23 +23,25 @@ android {
   namespace = "com.example"
   compileSdk { version = release(36) { minorApiLevel = 1 } }
 
+  val autoVersionCode = providers.of(MonotonicVersionCodeSource::class) {}.get()
+  val resolvedVersionCode = (providers.gradleProperty("VERSION_CODE").orNull?.toIntOrNull()
+    ?: providers.environmentVariable("VERSION_CODE").orNull?.toIntOrNull()
+    ?: autoVersionCode)
+  val resolvedVersionName = (providers.gradleProperty("VERSION_NAME").orNull?.takeIf { it.isNotBlank() }
+    ?: providers.environmentVariable("VERSION_NAME").orNull?.takeIf { it.isNotBlank() }
+    ?: "1.2.${resolvedVersionCode % 100_000}")
+
   defaultConfig {
     applicationId = "com.aistudio.foliofiles.kxmpzr"
     minSdk = 24
     targetSdk = 36
-    // Strictly increasing versionCode (10-second UTC ticks since 2025-01-01) so every
-    // subsequent APK/AAB build upgrades cleanly in-place without manual version bumps.
-    val autoVersionCode = (((System.currentTimeMillis() / 10_000L) - 173_568_960L)
-      .coerceIn(3L, 2_000_000_000L)).toInt()
-    versionCode = (providers.gradleProperty("VERSION_CODE").orNull?.toIntOrNull()
-      ?: providers.environmentVariable("VERSION_CODE").orNull?.toIntOrNull()
-      ?: autoVersionCode)
-    versionName = (providers.gradleProperty("VERSION_NAME").orNull?.takeIf { it.isNotBlank() }
-      ?: providers.environmentVariable("VERSION_NAME").orNull?.takeIf { it.isNotBlank() }
-      ?: "1.1.0")
+    versionCode = resolvedVersionCode
+    versionName = resolvedVersionName
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
+
+  base.archivesName.set("Folio-v$resolvedVersionName")
 
   // Do not remove or modify these signingConfigs. They are necessary for building, installing,
   // and updating Android apps in AI Studio.

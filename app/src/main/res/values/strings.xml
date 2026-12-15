@@ -23,7 +23,6 @@
     <string name="action_import_photos">Import Photos</string>
     <string name="action_import_files">Import Documents</string>
     <string name="action_rename">Rename</string>
-    <string name="action_duplicate">Duplicate</string>
     <string name="action_move">Move to…</string>
     <string name="action_copy">Copy to…</string>
     <string name="action_cut">Cut to…</string>
@@ -85,9 +84,17 @@
     <string name="recycle_bin_toggle_title">Keep Deleted Files in Recycle Bin</string>
     <string name="recycle_bin_toggle_subtitle_on">Deleted files are kept for 30 days, then automatically deleted forever.</string>
     <string name="recycle_bin_toggle_subtitle_off">Recycle Bin is off. Deleted files will be permanently erased right away.</string>
-    <string name="app_logging_title">App Logging</string>
-    <string name="app_logging_subtitle">Record activity, file transfers, archives, USB events &amp; errors across the entire app</string>
+    <string name="app_logging_title">Diagnostic Logging</string>
+    <string name="app_logging_subtitle">Record privacy-safe technical events &amp; errors (personal data automatically redacted)</string>
+    <string name="app_logging_privacy_banner">Privacy-safe diagnostics: file &amp; folder names, paths, emails, IPs, Wi-Fi names, and usernames are automatically excluded and redacted before saving or sharing.</string>
     <string name="action_view_app_logs">View Logs</string>
+    <string name="about_section_title">About Folio</string>
+    <string name="about_section_subtitle">Changelog, app creator, and copyright information</string>
+    <string name="about_maker_label">App Creator &amp; Maintainer</string>
+    <string name="about_maker_name">ef1x</string>
+    <string name="about_maker_role">Designed, developed, and maintained by ef1x</string>
+    <string name="about_changelog_title">Latest Updates Changelog</string>
+    <string name="about_copyright_notice">© 2026 ef1x. All rights reserved. Created and maintained by ef1x.</string>
     <string name="quick_folders_label">Quick Drop Shelf</string>
     <string name="viewer_page_indicator">Page %1$d of %2$d</string>
     <string name="viewer_unsaved_changes">Unsaved edits</string>

@@ -203,7 +203,6 @@ object FolioNotificationClassifier {
                 lower.contains("created folder") -> "Folder Created"
                 lower.contains("created") -> "File Created"
                 lower.contains("renamed") -> "Renamed"
-                lower.contains("duplicated") -> "Duplicated"
                 lower.contains("imported") -> "Import Complete"
                 lower.contains("exported") -> "Export Complete"
                 lower.contains("pinned") -> "Pinned Folders"

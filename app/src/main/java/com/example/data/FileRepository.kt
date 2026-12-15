@@ -295,21 +295,6 @@ class FileRepository(private val context: Context) {
         }
     }
 
-    suspend fun duplicateFile(file: File): Result<File> = withContext(Dispatchers.IO) {
-        runCatching {
-            require(hasAllFilesAccess()) { "Storage access is required." }
-            require(isInsideAllowedStorage(file) && file.exists()) { "File not found." }
-            val parent = file.parentFile ?: internalStorageRoot
-            val target = resolveUniqueTarget(parent, file.name)
-            if (file.isDirectory) {
-                file.copyRecursively(target, overwrite = false)
-            } else {
-                file.copyTo(target, overwrite = false)
-            }
-            target
-        }
-    }
-
     suspend fun transferFiles(
         files: List<File>,
         targetDir: File,

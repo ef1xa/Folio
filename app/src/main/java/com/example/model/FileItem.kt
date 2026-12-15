@@ -216,15 +216,15 @@ fun classifyFileType(name: String, isDirectory: Boolean): FileType {
 
 fun classifyExtension(extension: String): FileType {
     return when (extension.lowercase(Locale.ROOT)) {
-        "png", "jpg", "jpeg", "webp", "gif", "bmp", "heic" -> FileType.IMAGE
+        "png", "jpg", "jpeg", "webp", "gif", "bmp", "heic", "heif", "avif", "svg" -> FileType.IMAGE
         "pdf" -> FileType.PDF
         "docx", "doc", "rtf", "odt" -> FileType.WORD
         "xlsx", "xls", "ods" -> FileType.EXCEL
         "pptx", "ppt", "odp" -> FileType.POWERPOINT
         "md", "markdown" -> FileType.MARKDOWN
-        "kt", "kts", "java", "json", "xml", "py", "js", "ts", "tsx", "html", "css", "yaml", "yml", "gradle", "sh", "sql" -> FileType.CODE
+        "kt", "kts", "java", "json", "xml", "py", "js", "ts", "tsx", "html", "htm", "xhtml", "css", "yaml", "yml", "gradle", "sh", "sql", "c", "cpp", "h", "hpp", "cs", "go", "rs", "php", "rb", "swift", "toml" -> FileType.CODE
         "csv", "tsv" -> FileType.CSV
-        "txt", "log", "ini", "cfg", "conf", "prop", "rc", "properties" -> FileType.TEXT
+        "txt", "log", "ini", "cfg", "conf", "prop", "rc", "properties", "env" -> FileType.TEXT
         "mp4", "mkv", "webm", "mov", "avi", "3gp", "m4v", "ts", "flv", "wmv", "mpg", "mpeg" -> FileType.VIDEO
         "wav", "mp3", "m4a", "ogg", "aac", "flac", "opus", "wma", "amr", "mid", "midi", "aiff" -> FileType.AUDIO
         "apk" -> FileType.APK
@@ -296,6 +296,32 @@ fun isPrintableFileType(type: FileType): Boolean = when (type) {
     FileType.CSV,
     -> true
     FileType.FOLDER, FileType.VIDEO, FileType.AUDIO, FileType.APK, FileType.ARCHIVE, FileType.OTHER -> false
+}
+
+fun isPrintableFile(item: FileItem): Boolean = !item.isDirectory && isPrintableFileType(item.type)
+
+fun canPrintSelection(items: List<FileItem>): Boolean {
+    if (items.isEmpty()) return false
+    if (items.size == 1) return isPrintableFile(items.first())
+    return items.all { !it.isDirectory && it.type == FileType.IMAGE }
+}
+
+fun printableFormatSubtitle(item: FileItem): String {
+    val ext = item.extension
+    return when {
+        ext in setOf("html", "htm", "xhtml") -> "Print formatted HTML page"
+        ext == "svg" -> "Print vector graphic"
+        item.type == FileType.PDF -> "Print PDF via Android Print"
+        item.type == FileType.IMAGE -> "Print image fitted to page"
+        item.type == FileType.WORD -> "Print Word / rich document"
+        item.type == FileType.EXCEL -> "Print spreadsheet workbook"
+        item.type == FileType.POWERPOINT -> "Print presentation slides"
+        item.type == FileType.MARKDOWN -> "Print Markdown document"
+        item.type == FileType.CSV -> "Print CSV / table data"
+        item.type == FileType.CODE -> "Print source code"
+        item.type == FileType.TEXT -> "Print plain text document"
+        else -> "Send to Android Print Service"
+    }
 }
 
 fun formatFileSize(bytes: Long): String {

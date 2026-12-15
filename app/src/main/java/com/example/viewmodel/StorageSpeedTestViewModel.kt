@@ -5,6 +5,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.AppLogCategory
 import com.example.data.AppLogLevel
+import com.example.data.AppLogSanitizer
 import com.example.data.AppLogger
 import com.example.data.StorageSpeedTestEngine
 import com.example.model.SpeedTestProgress
@@ -178,9 +179,10 @@ class StorageSpeedTestViewModel(application: Application) : AndroidViewModel(app
                 progress = null,
             )
         }
+        val safeDriveLabel = AppLogSanitizer.describeDrive(drive)
         appLogger.log(
             AppLogCategory.STORAGE,
-            "Starting storage speed test on ${drive.label} (${formatFileSize(testBytes)}, 4K=${snapshot.includeRandom4k}, fsync=${snapshot.flushWriteCache})",
+            "Starting storage speed test on $safeDriveLabel (${formatFileSize(testBytes)}, 4K=${snapshot.includeRandom4k}, fsync=${snapshot.flushWriteCache})",
         )
 
         benchmarkJob?.cancel()
@@ -207,7 +209,7 @@ class StorageSpeedTestViewModel(application: Application) : AndroidViewModel(app
                 }
                 appLogger.log(
                     AppLogCategory.STORAGE,
-                    "Speed test finished on ${result.driveLabel} [${result.accessModeLabel}]: " +
+                    "Speed test finished on $safeDriveLabel [${result.accessModeLabel}]: " +
                         "Write=${formatSpeedMBps(result.seqWriteMBps)}, Read=${formatSpeedMBps(result.seqReadMBps)}" +
                         "${if (result.readCacheAffected) " (RAM-cached)" else ""} · ${result.ioMethodDetail}",
                 )
@@ -222,7 +224,7 @@ class StorageSpeedTestViewModel(application: Application) : AndroidViewModel(app
                 throw ce
             } catch (err: Throwable) {
                 val msg = err.message ?: "Speed test failed on ${drive.label}"
-                appLogger.log(AppLogCategory.STORAGE, "Speed test failed (${drive.label}): $msg", level = AppLogLevel.ERROR)
+                appLogger.logError(AppLogCategory.STORAGE, "Speed test failed ($safeDriveLabel)", err)
                 _uiState.update {
                     it.copy(
                         isRunning = false,
@@ -268,7 +270,7 @@ class StorageSpeedTestViewModel(application: Application) : AndroidViewModel(app
         }
         appLogger.log(
             AppLogCategory.STORAGE,
-            "Starting batch storage speed test (${formatFileSize(testBytes)}) across ${testable.size} drive(s): ${testable.joinToString { it.label }}",
+            "Starting batch storage speed test (${formatFileSize(testBytes)}) across ${testable.size} drive(s)",
         )
 
         benchmarkJob?.cancel()
@@ -278,6 +280,7 @@ class StorageSpeedTestViewModel(application: Application) : AndroidViewModel(app
             try {
                 testable.forEachIndexed { idx, drive ->
                     _uiState.update { it.copy(selectedDriveId = drive.id) }
+                    val safeDriveLabel = AppLogSanitizer.describeDrive(drive)
                     try {
                         val result = engine.runBenchmark(
                             drive = drive,
@@ -294,7 +297,7 @@ class StorageSpeedTestViewModel(application: Application) : AndroidViewModel(app
                         completed++
                         appLogger.log(
                             AppLogCategory.STORAGE,
-                            "Batch speed test [${result.driveLabel} · ${result.accessModeLabel}]: " +
+                            "Batch speed test [$safeDriveLabel · ${result.accessModeLabel}]: " +
                                 "Write=${formatSpeedMBps(result.seqWriteMBps)}, Read=${formatSpeedMBps(result.seqReadMBps)}" +
                                 "${if (result.readCacheAffected) " (RAM-cached)" else ""} · ${result.ioMethodDetail}",
                         )
@@ -303,7 +306,7 @@ class StorageSpeedTestViewModel(application: Application) : AndroidViewModel(app
                     } catch (err: Throwable) {
                         val msg = "${drive.label}: ${err.message ?: "Failed"}"
                         errors.add(msg)
-                        appLogger.log(AppLogCategory.STORAGE, "Batch speed test error: $msg", level = AppLogLevel.ERROR)
+                        appLogger.logError(AppLogCategory.STORAGE, "Batch speed test error ($safeDriveLabel)", err)
                     }
                 }
                 _uiState.update {

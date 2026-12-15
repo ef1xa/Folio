@@ -9,6 +9,7 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.AppLogCategory
 import com.example.data.AppLogEntry
 import com.example.data.AppLogLevel
+import com.example.data.AppLogSanitizer
 import com.example.data.AppLogger
 import com.example.data.ArchiveManager
 import com.example.data.FileRepository
@@ -107,7 +108,7 @@ data class FileManagerUiState(
     val quickShelfSizeLocked: Boolean = false,
     val recentTabsHeightDp: Float = 56f,
     val recentTabsSizeLocked: Boolean = false,
-    val dragAndDropEnabled: Boolean = true,
+    val dragAndDropEnabled: Boolean = false,
     val searchQuery: String = "",
     val isSearchActive: Boolean = false,
     val recentFilter: FileType? = null,
@@ -663,7 +664,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
             val nowPinned = preferences.togglePinnedFolder(item.path)
             appLogger.log(
                 AppLogCategory.FILES,
-                if (nowPinned) "Pinned folder: ${item.name}" else "Unpinned folder: ${item.name}",
+                if (nowPinned) "Pinned folder to Quick Access" else "Unpinned folder from Quick Access",
             )
             showFeedback(if (nowPinned) "Pinned \"${item.name}\"" else "Unpinned \"${item.name}\"")
         }
@@ -707,7 +708,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun requestSafUnlockForDrive(drive: StorageDrive) {
-        appLogger.log(AppLogCategory.USB, "Prompting SAF unlock for ${drive.label} (uuid=${drive.volumeUuid})")
+        appLogger.log(AppLogCategory.USB, "Prompting SAF unlock for ${AppLogSanitizer.describeDrive(drive)}")
         _uiState.update { it.copy(pendingSafGrantDrive = drive) }
     }
 
@@ -732,7 +733,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                 )
                 appLogger.log(
                     AppLogCategory.FILES,
-                    "Cleaner scan finished (${drive.label}): ${report.duplicateGroups.size} dup groups, ${report.largeFiles.size} large files, ${report.emptyFolders.size} empty folders",
+                    "Cleaner scan finished (${AppLogSanitizer.describeDrive(drive)}): ${report.duplicateGroups.size} dup groups, ${report.largeFiles.size} large files, ${report.emptyFolders.size} empty folders",
                 )
                 _uiState.update {
                     it.copy(
@@ -1004,12 +1005,19 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
             rootShell.applyPermissions(item.path, octalMode, owner, group, recursive)
                 .onSuccess {
                     val recSuffix = if (recursive) " (recursive)" else ""
-                    appLogger.log(AppLogCategory.FILES, "Updated permissions on ${item.path}: $octalMode $owner:$group$recSuffix")
+                    appLogger.log(
+                        AppLogCategory.FILES,
+                        "Updated root permissions (${AppLogSanitizer.describeRootArea(item.path)}): mode=$octalMode$recSuffix",
+                    )
                     showFeedback("Updated permissions on \"${item.name}\" ($octalMode)")
                     refreshAll()
                 }
                 .onFailure { err ->
-                    appLogger.logError(AppLogCategory.FILES, "chmod/chown failed on ${item.path}", err)
+                    appLogger.logError(
+                        AppLogCategory.FILES,
+                        "chmod/chown failed (${AppLogSanitizer.describeRootArea(item.path)})",
+                        err,
+                    )
                     showFeedback(err.message ?: "Failed to update permissions")
                 }
         }
@@ -1039,7 +1047,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         val resolver = getApplication<Application>().contentResolver
         val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
         runCatching { resolver.takePersistableUriPermission(treeUri, flags) }
-        appLogger.log(AppLogCategory.USB, "SAF USB unlocked: $treeUri")
+        appLogger.log(AppLogCategory.USB, "SAF USB permission granted")
 
         val drives = repository.listStorageDrives()
         val matched = drives.firstOrNull {
@@ -1141,7 +1149,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun onUsbEventReceived(action: String? = null, dataPath: String? = null) {
-        appLogger.log(AppLogCategory.USB, "Broadcast action=$action path=$dataPath")
+        appLogger.log(AppLogCategory.USB, "USB broadcast received: action=${action ?: "none"}, hasPath=${!dataPath.isNullOrBlank()}")
         when (action) {
             Intent.ACTION_MEDIA_MOUNTED -> {
                 if (!dataPath.isNullOrBlank()) {
@@ -1156,7 +1164,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                             File(drive.rootPath).name.equals(File(dataPath).name, ignoreCase = true))
                 }
                 if (matched != null) {
-                    appLogger.log(AppLogCategory.USB, "Auto-opened mounted USB: ${matched.label} (${matched.rootPath})")
+                    appLogger.log(AppLogCategory.USB, "Auto-opened mounted ${AppLogSanitizer.describeDrive(matched)}")
                     openMountedDrive(matched, mountedDrives)
                     showFeedback("Mounted ${matched.label}")
                     return
@@ -1222,7 +1230,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun onExternalFolderOpenIntent(hintPathOrUuid: String?) {
-        appLogger.log(AppLogCategory.NAV, "External folder intent hint=$hintPathOrUuid")
+        appLogger.log(AppLogCategory.NAV, "External folder intent received (hasHint=${!hintPathOrUuid.isNullOrBlank()})")
         if (hintPathOrUuid.isNullOrBlank()) {
             onExternalUsbAttachIntent()
             return
@@ -1270,7 +1278,10 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun selectDrive(drive: StorageDrive) {
-        appLogger.log(AppLogCategory.NAV, "Select drive: ${drive.label} (id=${drive.id}, state=${drive.stateLabel}, mounted=${drive.isMounted})")
+        appLogger.log(
+            AppLogCategory.NAV,
+            "Select drive: ${AppLogSanitizer.describeDrive(drive)} (state=${drive.stateLabel}, mounted=${drive.isMounted})",
+        )
         val latestDrives = listAllDrives()
         if (drive.isRoot) {
             val rootDrive = latestDrives.firstOrNull { it.isRoot }
@@ -1297,7 +1308,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         }
 
         if (resolved.needsSafGrant) {
-            appLogger.log(AppLogCategory.USB, "Prompting SAF unlock for ${resolved.label} (uuid=${resolved.volumeUuid})")
+            appLogger.log(AppLogCategory.USB, "Prompting SAF unlock for ${AppLogSanitizer.describeDrive(resolved)}")
             _uiState.update { it.copy(drives = latestDrives, pendingSafGrantDrive = resolved) }
             return
         }
@@ -1647,7 +1658,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     fun navigateToDirectory(path: String) {
         if (_uiState.value.isRootDriveActive && !path.startsWith("content://")) {
             val norm = rootShell.normalizePath(path)
-            appLogger.log(AppLogCategory.NAV, "Opened root folder: $norm")
+            appLogger.log(AppLogCategory.NAV, "Opened root directory (${AppLogSanitizer.describeRootArea(norm)})")
             rememberDriveLocation(ROOT_DRIVE_ID, norm)
             _uiState.update {
                 it.copy(
@@ -1710,7 +1721,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         val rootPath = runCatching { rootDir.canonicalPath }.getOrDefault(rootDir.absolutePath)
         val rootLabel = matchingDrive?.label ?: _uiState.value.activeRootLabel
 
-        appLogger.log(AppLogCategory.NAV, "Opened folder: $canonicalDir")
+        appLogger.log(AppLogCategory.NAV, "Opened directory (${AppLogSanitizer.describeStorageTier(canonicalDir)})")
         rememberDriveLocation(targetDriveId, canonicalDir)
         _uiState.update {
             it.copy(
@@ -1767,7 +1778,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                         viewingSafOrigin = null
                         viewingRootOrigin = cachedFile.absolutePath to item.path
                         notificationAutoDismissJob?.cancel()
-                        appLogger.log(AppLogCategory.VIEWER, "Opened root file: ${item.path}")
+                        appLogger.log(AppLogCategory.VIEWER, "Opened root file (${AppLogSanitizer.describeFile(item)})")
                         _uiState.update {
                             it.copy(
                                 viewingFile = localPreviewItem,
@@ -1779,7 +1790,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                         }
                     }
                     .onFailure { err ->
-                        appLogger.logError(AppLogCategory.VIEWER, "Failed to open root file ${item.path}", err)
+                        appLogger.logError(AppLogCategory.VIEWER, "Failed to open root file (${AppLogSanitizer.describeFile(item)})", err)
                         showFeedback(err.message ?: "Could not open \"${item.name}\" as root")
                     }
             }
@@ -1817,7 +1828,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
 
         viewingSafOrigin = null
         viewingRootOrigin = null
-        appLogger.log(AppLogCategory.VIEWER, "Opened file: ${item.name} (${item.type.label}, ${formatFileSize(item.sizeBytes)})")
+        appLogger.log(AppLogCategory.VIEWER, "Opened file (${AppLogSanitizer.describeFile(item)})")
         // Open viewer IMMEDIATELY on single tap — no async delay, cannot be clobbered by DataStore refresh!
         val immediateSiblings = if (item.type == FileType.IMAGE) {
             val fromCurrentList = _uiState.value.items.filter { it.type == FileType.IMAGE }
@@ -1883,21 +1894,36 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun printFile(context: Context, item: FileItem) {
-        appLogger.log(AppLogCategory.VIEWER, "Print requested: ${item.name}")
+        appLogger.log(AppLogCategory.VIEWER, "Print requested (${AppLogSanitizer.describeFile(item)})")
         viewModelScope.launch {
-            FilePrintService.printFile(context, item)
+            FilePrintService.printFile(context, item, rootShell)
                 .onFailure { err ->
-                    appLogger.logError(AppLogCategory.VIEWER, "Print failed for ${item.name}", err)
+                    appLogger.logError(AppLogCategory.VIEWER, "Print failed (${AppLogSanitizer.describeFile(item)})", err)
                     showFeedback(err.message ?: "Unable to print \"${item.name}\"")
+                }
+        }
+    }
+
+    fun printItems(context: Context, items: List<FileItem>) {
+        if (items.isEmpty()) return
+        if (items.size == 1) {
+            printFile(context, items.first())
+            return
+        }
+        appLogger.log(AppLogCategory.VIEWER, "Batch print requested (${items.size} items)")
+        viewModelScope.launch {
+            FilePrintService.printImages(context, items, rootShell)
+                .onFailure { err ->
+                    appLogger.logError(AppLogCategory.VIEWER, "Batch print failed (${items.size} items)", err)
+                    showFeedback(err.message ?: "Unable to print selected files")
                 }
         }
     }
 
     fun stageClipboard(items: List<FileItem>, mode: ClipboardMode) {
         if (items.isEmpty()) return
-        val label = if (items.size == 1) "\"${items.first().name}\"" else "${items.size} items"
         val verb = if (mode == ClipboardMode.CUT) "Cut" else "Copied"
-        appLogger.log(AppLogCategory.TRANSFER, "$verb $label to clipboard")
+        appLogger.log(AppLogCategory.TRANSFER, "$verb ${items.size} item(s) to clipboard")
         _uiState.update {
             it.copy(
                 currentTab = AppTab.FILES,
@@ -1919,12 +1945,17 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         }
         val destPath = _uiState.value.currentDirPath
         val destName = _uiState.value.breadcrumbs.lastOrNull()?.name ?: _uiState.value.activeRootLabel
+        pasteClipboardToFolder(destPath, destName)
+    }
+
+    fun pasteClipboardToFolder(targetFolderPath: String, targetFolderName: String) {
+        val clip = _uiState.value.clipboard ?: return
         val isMove = clip.mode == ClipboardMode.CUT
         val opLabel = if (isMove) "Moving" else "Copying"
         executeTransfer(
             items = clip.items,
-            targetFolderPath = destPath,
-            targetFolderName = destName,
+            targetFolderPath = targetFolderPath,
+            targetFolderName = targetFolderName,
             isMove = isMove,
             operationLabel = opLabel,
             clearClipboardOnSuccess = true,
@@ -2040,10 +2071,10 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
             viewModelScope.launch {
                 rootShell.writeCacheBackToRoot(File(localCachePath), rootFilePath)
                     .onSuccess {
-                        appLogger.log(AppLogCategory.FILES, "Saved root file edits to $rootFilePath")
+                        appLogger.log(AppLogCategory.FILES, "Saved root file edits (${AppLogSanitizer.describeRootArea(rootFilePath)})")
                     }
                     .onFailure { err ->
-                        appLogger.logError(AppLogCategory.FILES, "Failed to save root edits to $rootFilePath", err)
+                        appLogger.logError(AppLogCategory.FILES, "Failed to save root edits (${AppLogSanitizer.describeRootArea(rootFilePath)})", err)
                         showFeedback(err.message ?: "Could not save edits back to root filesystem")
                     }
                 refreshAll()
@@ -2069,7 +2100,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
             if (_uiState.value.isRootDriveActive) {
                 rootShell.createDirectory(currentPath, name)
                     .onSuccess { createdName ->
-                        appLogger.log(AppLogCategory.FILES, "Created root folder \"$createdName\" in $currentPath")
+                        appLogger.log(AppLogCategory.FILES, "Created folder (root-fs, ${AppLogSanitizer.describeRootArea(currentPath)})")
                         showFeedback("Created folder \"$createdName\"")
                         refreshAll()
                     }
@@ -2083,12 +2114,12 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
             if (currentPath.startsWith("content://") && !safTree.isNullOrBlank()) {
                 safUsb.createFolder(Uri.parse(safTree), currentPath, name)
                     .onSuccess { createdName ->
-                        appLogger.log(AppLogCategory.FILES, "Created USB folder \"$createdName\"")
+                        appLogger.log(AppLogCategory.FILES, "Created folder (usb-saf)")
                         showFeedback("Created folder \"$createdName\"")
                         refreshAll()
                     }
                     .onFailure { err ->
-                        appLogger.logError(AppLogCategory.FILES, "Create folder failed", err)
+                        appLogger.logError(AppLogCategory.FILES, "Create folder failed (usb-saf)", err)
                         showFeedback(err.message ?: "Could not create folder")
                     }
                 return@launch
@@ -2096,7 +2127,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
             val dir = File(currentPath)
             repository.createFolder(dir, name)
                 .onSuccess { created ->
-                    appLogger.log(AppLogCategory.FILES, "Created folder \"${created.name}\"")
+                    appLogger.log(AppLogCategory.FILES, "Created folder (${AppLogSanitizer.describeStorageTier(currentPath)})")
                     showFeedback("Created folder \"${created.name}\"")
                     refreshAll()
                 }
@@ -2145,7 +2176,10 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                     rootShell.createTextFile(currentPath, cleanName, content)
                         .onSuccess { createdName ->
                             val verb = if (existing != null) "Replaced" else "Created"
-                            appLogger.log(AppLogCategory.FILES, "$verb root file \"$createdName\" in $currentPath")
+                            appLogger.log(
+                                AppLogCategory.FILES,
+                                "$verb file (root-fs, ${AppLogSanitizer.describeFileExtension(createdName)}, ${formatFileSize(contentBytes)})",
+                            )
                             showFeedback("$verb \"$createdName\"")
                             refreshAll()
                         }
@@ -2185,12 +2219,15 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                     safUsb.createTextFile(treeUri, currentPath, name, content, overwriteExistingUri = existing?.path)
                         .onSuccess { createdName ->
                             val verb = if (existing != null) "Replaced" else "Created"
-                            appLogger.log(AppLogCategory.FILES, "$verb USB file \"$createdName\"")
+                            appLogger.log(
+                                AppLogCategory.FILES,
+                                "$verb file (usb-saf, ${AppLogSanitizer.describeFileExtension(createdName)}, ${formatFileSize(contentBytes)})",
+                            )
                             showFeedback("$verb \"$createdName\"")
                             refreshAll()
                         }
                         .onFailure { err ->
-                            appLogger.logError(AppLogCategory.FILES, "Create file failed", err)
+                            appLogger.logError(AppLogCategory.FILES, "Create file failed (usb-saf)", err)
                             showFeedback(err.message ?: "Could not create file")
                         }
                     return@launch
@@ -2224,7 +2261,10 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                 repository.createTextFile(dir, name, content, overwrite = existed)
                     .onSuccess { created ->
                         val verb = if (existed) "Replaced" else "Created"
-                        appLogger.log(AppLogCategory.FILES, "$verb file \"${created.name}\"")
+                        appLogger.log(
+                            AppLogCategory.FILES,
+                            "$verb file (${AppLogSanitizer.describeStorageTier(currentPath)}, ${AppLogSanitizer.describeFileExtension(created.name)}, ${formatFileSize(contentBytes)})",
+                        )
                         showFeedback("$verb \"${created.name}\"")
                         refreshAll()
                     }
@@ -2245,7 +2285,10 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
             if (item.isRootItem) {
                 rootShell.rename(item.path, newName)
                     .onSuccess {
-                        appLogger.log(AppLogCategory.FILES, "Renamed root item \"${item.name}\" to \"$newName\"")
+                        appLogger.log(
+                            AppLogCategory.FILES,
+                            "Renamed item (root-fs, ${if (item.isDirectory) "folder" else AppLogSanitizer.describeFileExtension(newName)})",
+                        )
                         showFeedback("Renamed to \"$newName\"")
                         refreshAll()
                     }
@@ -2258,12 +2301,15 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
             if (item.isSafUri) {
                 safUsb.renameItem(item.path, newName)
                     .onSuccess {
-                        appLogger.log(AppLogCategory.FILES, "Renamed \"${item.name}\" to \"$newName\"")
+                        appLogger.log(
+                            AppLogCategory.FILES,
+                            "Renamed item (usb-saf, ${if (item.isDirectory) "folder" else AppLogSanitizer.describeFileExtension(newName)})",
+                        )
                         showFeedback("Renamed to \"$newName\"")
                         refreshAll()
                     }
                     .onFailure { err ->
-                        appLogger.logError(AppLogCategory.FILES, "Rename failed", err)
+                        appLogger.logError(AppLogCategory.FILES, "Rename failed (usb-saf)", err)
                         showFeedback(err.message ?: "Rename failed")
                     }
                 return@launch
@@ -2271,41 +2317,16 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
             repository.renameFile(item.file, newName)
                 .onSuccess { pair ->
                     preferences.remapPaths(listOf(pair))
-                    appLogger.log(AppLogCategory.FILES, "Renamed \"${item.name}\" to \"$newName\"")
+                    appLogger.log(
+                        AppLogCategory.FILES,
+                        "Renamed item (local, ${if (item.isDirectory) "folder" else AppLogSanitizer.describeFileExtension(newName)})",
+                    )
                     showFeedback("Renamed to \"$newName\"")
                     refreshAll()
                 }
                 .onFailure { err ->
                     appLogger.logError(AppLogCategory.FILES, "Rename failed", err)
                     showFeedback(err.message ?: "Rename failed")
-                }
-        }
-    }
-
-    fun duplicateItem(item: FileItem) {
-        viewModelScope.launch {
-            if (item.isRootItem) {
-                rootShell.duplicate(item)
-                    .onSuccess { copyName ->
-                        appLogger.log(AppLogCategory.FILES, "Duplicated root item \"${item.name}\" as \"$copyName\"")
-                        showFeedback("Duplicated as \"$copyName\"")
-                        refreshAll()
-                    }
-                    .onFailure { err ->
-                        appLogger.logError(AppLogCategory.FILES, "Root duplicate failed", err)
-                        showFeedback(err.message ?: "Duplicate failed")
-                    }
-                return@launch
-            }
-            repository.duplicateFile(item.file)
-                .onSuccess { copy ->
-                    appLogger.log(AppLogCategory.FILES, "Duplicated \"${item.name}\" as \"${copy.name}\"")
-                    showFeedback("Duplicated as \"${copy.name}\"")
-                    refreshAll()
-                }
-                .onFailure { err ->
-                    appLogger.logError(AppLogCategory.FILES, "Duplicate failed", err)
-                    showFeedback(err.message ?: "Duplicate failed")
                 }
         }
     }
@@ -2466,7 +2487,10 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                         append("Nothing to transfer")
                     }
                 }
-                appLogger.log(AppLogCategory.TRANSFER, message)
+                appLogger.log(
+                    AppLogCategory.TRANSFER,
+                    "$verbPast ${summary.completedCount} item(s) (replaced=${summary.replacedCount}, skipped=${summary.skippedCount}, dest=${AppLogSanitizer.describeStorageTier(targetFolderPath, isRoot = _uiState.value.isRootDriveActive)})",
+                )
                 val undo = if (isMove && summary.movedAbsolutePairs.isNotEmpty() && summary.replacedCount == 0) {
                     UndoAction.ReverseMove(summary.movedAbsolutePairs)
                 } else {
@@ -2475,7 +2499,11 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                 showFeedback(message, undo)
                 refreshAll()
             }.onFailure { err ->
-                appLogger.logError(AppLogCategory.TRANSFER, "Transfer to $targetFolderName failed", err)
+                appLogger.logError(
+                    AppLogCategory.TRANSFER,
+                    "Transfer failed (dest=${AppLogSanitizer.describeStorageTier(targetFolderPath, isRoot = _uiState.value.isRootDriveActive)})",
+                    err,
+                )
                 showFeedback(err.message ?: "File transfer failed")
                 refreshAll()
             }
@@ -2552,11 +2580,14 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                 _uiState.update { it.copy(transferProgress = null, isTransferBackgrounded = false, activeConflict = null) }
 
                 result.onSuccess { created ->
-                    appLogger.log(AppLogCategory.ARCHIVE, "Packed ${items.size} item(s) into \"${created.name}\" (${formatFileSize(created.length())})")
+                    appLogger.log(
+                        AppLogCategory.ARCHIVE,
+                        "Packed ${items.size} item(s) into .${format.extension} (${formatFileSize(created.length())})",
+                    )
                     showFeedback("Packed \"${created.name}\" (${formatFileSize(created.length())})")
                     refreshAll()
                 }.onFailure { err ->
-                    appLogger.logError(AppLogCategory.ARCHIVE, "Archive packing failed", err)
+                    appLogger.logError(AppLogCategory.ARCHIVE, "Archive packing failed (.${format.extension})", err)
                     showFeedback(err.message ?: "Could not create archive")
                     refreshAll()
                 }
@@ -2623,7 +2654,10 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                 if (wasViewingThis) {
                     _uiState.update { it.copy(viewingFile = null, viewerSiblingImages = emptyList(), viewerSiblingAudio = emptyList()) }
                 }
-                appLogger.log(AppLogCategory.ARCHIVE, message)
+                appLogger.log(
+                    AppLogCategory.ARCHIVE,
+                    "Extracted ${summary.completedCount} item(s) (replaced=${summary.replacedCount}, skipped=${summary.skippedCount}, subfolder=$extractToSubfolder)",
+                )
                 showFeedback(message)
                 if (extractToSubfolder && destDir.exists() && destDir.isDirectory && repository.isInsideAllowedStorage(destDir)) {
                     navigateToDirectory(destDir.absolutePath)
@@ -2631,7 +2665,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                     refreshAll()
                 }
             }.onFailure { err ->
-                appLogger.logError(AppLogCategory.ARCHIVE, "Extraction of ${item.name} failed", err)
+                appLogger.logError(AppLogCategory.ARCHIVE, "Archive extraction failed (${AppLogSanitizer.describeFile(item)})", err)
                 showFeedback(err.message ?: "Extraction failed")
                 refreshAll()
             }
@@ -2691,7 +2725,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                         } else {
                             "Deleted $deleted item(s) permanently as root"
                         }
-                        appLogger.log(AppLogCategory.FILES, label)
+                        appLogger.log(AppLogCategory.FILES, "Deleted $deleted item(s) permanently (root-fs)")
                         _uiState.update { state ->
                             val closeViewer = state.viewingFile?.path in items.map { it.path }
                             state.copy(
@@ -2712,7 +2746,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
             if (safItems.isNotEmpty() && localItems.isEmpty()) {
                 safUsb.deleteItems(safItems)
                     .onSuccess { deleted ->
-                        appLogger.log(AppLogCategory.FILES, "Deleted $deleted item(s) permanently from USB drive")
+                        appLogger.log(AppLogCategory.FILES, "Deleted $deleted item(s) permanently (usb-saf)")
                         _uiState.update { state ->
                             val closeViewer = state.viewingFile?.path in items.map { it.path }
                             state.copy(
@@ -2745,7 +2779,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                             } else {
                                 "Deleted $totalDeleted item(s) permanently"
                             }
-                            appLogger.log(AppLogCategory.FILES, label)
+                            appLogger.log(AppLogCategory.FILES, "Deleted $totalDeleted item(s) permanently (local)")
                             _uiState.update { state ->
                                 val closeViewer = state.viewingFile?.path in items.map { it.path }
                                 state.copy(
@@ -2775,7 +2809,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                         } else {
                             "Moved ${entries.size} items to Recycle Bin"
                         }
-                        appLogger.log(AppLogCategory.FILES, label)
+                        appLogger.log(AppLogCategory.FILES, "Moved ${entries.size} item(s) to Recycle Bin")
                         _uiState.update { state ->
                             val closeViewer = state.viewingFile?.path in items.map { it.path }
                             state.copy(

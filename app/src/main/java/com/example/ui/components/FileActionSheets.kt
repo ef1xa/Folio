@@ -27,11 +27,10 @@ import androidx.compose.material.icons.rounded.AdminPanelSettings
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ContentCut
+import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.CreateNewFolder
-import androidx.compose.material.icons.rounded.DeleteForever
-import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.DriveFileRenameOutline
-import androidx.compose.material.icons.rounded.FileCopy
 import androidx.compose.material.icons.rounded.FileDownload
 import androidx.compose.material.icons.rounded.FileUpload
 import androidx.compose.material.icons.rounded.FolderOpen
@@ -70,7 +69,8 @@ import com.example.model.FileItem
 import com.example.model.FileType
 import com.example.model.formatFileSize
 import com.example.model.formatTimestamp
-import com.example.model.isPrintableFileType
+import com.example.model.isPrintableFile
+import com.example.model.printableFormatSubtitle
 import com.example.ui.theme.FolderAmber
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -280,7 +280,7 @@ private fun CreateActionGridTile(
 @Composable
 fun FileOptionsSheet(
     item: FileItem,
-    recycleBinEnabled: Boolean = true,
+    canPaste: Boolean = false,
     pinnedFoldersEnabled: Boolean = true,
     isPinned: Boolean = false,
     fileInspectorEnabled: Boolean = true,
@@ -293,8 +293,8 @@ fun FileOptionsSheet(
     onMoveTo: () -> Unit,
     onCopyTo: () -> Unit,
     onCutTo: () -> Unit,
+    onPaste: () -> Unit = {},
     onRename: () -> Unit,
-    onDuplicate: () -> Unit,
     onInstallApk: () -> Unit,
     onExtractHere: () -> Unit,
     onExtractToFolder: () -> Unit,
@@ -304,7 +304,6 @@ fun FileOptionsSheet(
     onSendToGoogleDrive: () -> Unit = {},
     onExport: () -> Unit,
     onDelete: () -> Unit,
-    onDeletePermanently: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(
@@ -401,19 +400,21 @@ fun FileOptionsSheet(
                 }
             }
 
-            // Quick Transfer Dock: Move · Copy · Cut
+            // Screen-wide single-row Quick Action Bar: Cut · Copy · Paste · Delete
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("sheet_quick_action_bar"),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 QuickTransferTile(
-                    icon = Icons.AutoMirrored.Rounded.DriveFileMove,
-                    label = "Move",
-                    accent = MaterialTheme.colorScheme.primary,
-                    onClick = { onDismiss(); onMoveTo() },
+                    icon = Icons.Rounded.ContentCut,
+                    label = "Cut",
+                    accent = MaterialTheme.colorScheme.tertiary,
+                    onClick = { onDismiss(); onCutTo() },
                     modifier = Modifier
                         .weight(1f)
-                        .testTag("sheet_move_to"),
+                        .testTag("sheet_cut_to"),
                 )
                 QuickTransferTile(
                     icon = Icons.Rounded.ContentCopy,
@@ -425,13 +426,24 @@ fun FileOptionsSheet(
                         .testTag("sheet_copy_to"),
                 )
                 QuickTransferTile(
-                    icon = Icons.Rounded.ContentCut,
-                    label = "Cut",
-                    accent = MaterialTheme.colorScheme.tertiary,
-                    onClick = { onDismiss(); onCutTo() },
+                    icon = Icons.Rounded.ContentPaste,
+                    label = "Paste",
+                    accent = MaterialTheme.colorScheme.primary,
+                    enabled = canPaste,
+                    onClick = { onDismiss(); onPaste() },
                     modifier = Modifier
                         .weight(1f)
-                        .testTag("sheet_cut_to"),
+                        .testTag("sheet_paste_to"),
+                )
+                QuickTransferTile(
+                    icon = Icons.Rounded.Delete,
+                    label = "Delete",
+                    accent = MaterialTheme.colorScheme.error,
+                    labelColor = MaterialTheme.colorScheme.error,
+                    onClick = { onDismiss(); onDelete() },
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("sheet_delete_action"),
                 )
             }
 
@@ -468,6 +480,7 @@ fun FileOptionsSheet(
                         onDismiss(); onExtractHere()
                     }
                 }
+                val canPrint = isPrintableFile(item)
                 SheetActionRow(
                     icon = Icons.Rounded.Visibility,
                     label = when {
@@ -483,9 +496,21 @@ fun FileOptionsSheet(
                         else -> "Preview or edit in built-in viewer"
                     },
                     accent = MaterialTheme.colorScheme.primary,
-                    showDivider = false,
+                    showDivider = canPrint,
                 ) {
                     onDismiss(); onOpen()
+                }
+                if (canPrint) {
+                    SheetActionRow(
+                        icon = Icons.Rounded.Print,
+                        label = stringResource(R.string.action_print),
+                        subtitle = printableFormatSubtitle(item),
+                        accent = MaterialTheme.colorScheme.secondary,
+                        showDivider = false,
+                        modifier = Modifier.testTag("sheet_print_action"),
+                    ) {
+                        onDismiss(); onPrint()
+                    }
                 }
             }
 
@@ -529,6 +554,15 @@ fun FileOptionsSheet(
                     }
                 }
                 SheetActionRow(
+                    icon = Icons.AutoMirrored.Rounded.DriveFileMove,
+                    label = stringResource(R.string.action_move),
+                    accent = MaterialTheme.colorScheme.primary,
+                    showDivider = true,
+                    modifier = Modifier.testTag("sheet_move_to"),
+                ) {
+                    onDismiss(); onMoveTo()
+                }
+                SheetActionRow(
                     icon = Icons.Rounded.FolderZip,
                     label = stringResource(R.string.action_compress),
                     accent = MaterialTheme.colorScheme.secondary,
@@ -540,17 +574,9 @@ fun FileOptionsSheet(
                     icon = Icons.Rounded.DriveFileRenameOutline,
                     label = stringResource(R.string.action_rename),
                     accent = MaterialTheme.colorScheme.onSurface,
-                    showDivider = true,
-                ) {
-                    onDismiss(); onRename()
-                }
-                SheetActionRow(
-                    icon = Icons.Rounded.FileCopy,
-                    label = stringResource(R.string.action_duplicate),
-                    accent = MaterialTheme.colorScheme.onSurface,
                     showDivider = false,
                 ) {
-                    onDismiss(); onDuplicate()
+                    onDismiss(); onRename()
                 }
             }
 
@@ -571,16 +597,6 @@ fun FileOptionsSheet(
                         }
                     }
                     if (hasFileExports) {
-                        if (isPrintableFileType(item.type)) {
-                            SheetActionRow(
-                                icon = Icons.Rounded.Print,
-                                label = stringResource(R.string.action_print),
-                                accent = MaterialTheme.colorScheme.onSurface,
-                                showDivider = true,
-                            ) {
-                                onDismiss(); onPrint()
-                            }
-                        }
                         SheetActionRow(
                             icon = Icons.Rounded.Share,
                             label = stringResource(R.string.action_share),
@@ -600,39 +616,6 @@ fun FileOptionsSheet(
                     }
                 }
             }
-
-            // Section: Danger Zone
-            val canUseRecycleBin = recycleBinEnabled && !item.isSafUri
-            SheetActionGroup(
-                title = "Remove",
-                titleColor = MaterialTheme.colorScheme.error,
-                containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.16f),
-                borderColor = MaterialTheme.colorScheme.error.copy(alpha = 0.24f),
-            ) {
-                if (canUseRecycleBin) {
-                    SheetActionRow(
-                        icon = Icons.Rounded.DeleteOutline,
-                        label = stringResource(R.string.action_move_to_recycle_bin),
-                        subtitle = "Recoverable for 30 days",
-                        accent = MaterialTheme.colorScheme.onSurface,
-                        showDivider = true,
-                        modifier = Modifier.testTag("sheet_move_to_recycle_bin"),
-                    ) {
-                        onDismiss(); onDelete()
-                    }
-                }
-                SheetActionRow(
-                    icon = Icons.Rounded.DeleteForever,
-                    label = stringResource(R.string.action_delete_permanently),
-                    subtitle = "Erase immediately without Recycle Bin",
-                    accent = MaterialTheme.colorScheme.error,
-                    labelColor = MaterialTheme.colorScheme.error,
-                    showDivider = false,
-                    modifier = Modifier.testTag("sheet_delete_permanently"),
-                ) {
-                    onDismiss(); onDeletePermanently()
-                }
-            }
         }
     }
 }
@@ -642,44 +625,53 @@ private fun QuickTransferTile(
     icon: ImageVector,
     label: String,
     accent: Color,
+    labelColor: Color = MaterialTheme.colorScheme.onSurface,
+    enabled: Boolean = true,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val effectiveAccent = if (enabled) accent else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
+    val effectiveLabelColor = if (enabled) labelColor else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
     Surface(
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(14.dp),
         color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, accent.copy(alpha = 0.26f)),
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (enabled) accent.copy(alpha = 0.28f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+        ),
         modifier = modifier
-            .clip(RoundedCornerShape(16.dp))
-            .clickable(onClick = onClick),
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(enabled = enabled, onClick = onClick),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(vertical = 11.dp, horizontal = 8.dp),
+                .padding(vertical = 10.dp, horizontal = 4.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp),
         ) {
             Box(
                 modifier = Modifier
-                    .size(34.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(accent.copy(alpha = 0.15f)),
+                    .size(32.dp)
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(effectiveAccent.copy(alpha = if (enabled) 0.15f else 0.08f)),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
                     imageVector = icon,
                     contentDescription = label,
-                    tint = accent,
+                    tint = effectiveAccent,
                     modifier = Modifier.size(18.dp),
                 )
             }
             Text(
                 text = label,
-                style = MaterialTheme.typography.labelLarge,
+                style = MaterialTheme.typography.labelMedium,
                 fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onSurface,
+                color = effectiveLabelColor,
                 maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
             )
         }
     }

@@ -333,7 +333,10 @@ class NetworkViewModel(application: Application) : AndroidViewModel(application)
                         ),
                     )
                 }
-                appLogger.log(AppLogCategory.NETWORK, "Wi-Fi Transfer started at $url (root=${rootDir.absolutePath}, readOnly=${cfg.readOnly})")
+                appLogger.log(
+                    AppLogCategory.NETWORK,
+                    "Wi-Fi Transfer started (port=${cfg.port}, readOnly=${cfg.readOnly}, pinProtected=${cfg.pinCode.isNotBlank()})",
+                )
                 emitFeedback("Wi-Fi Transfer active at $url")
             }.onFailure { err ->
                 val msg = err.message ?: "Could not start local Wi-Fi server"
@@ -415,7 +418,7 @@ class NetworkViewModel(application: Application) : AndroidViewModel(application)
     fun connectFtp(profile: FtpServerProfile) {
         viewModelScope.launch {
             _uiState.update { it.copy(isFtpBusy = true, ftpError = null) }
-            appLogger.log(AppLogCategory.NETWORK, "FTP connecting to ${profile.host}:${profile.port} (${profile.protocol.name})")
+            appLogger.log(AppLogCategory.NETWORK, "FTP connecting (protocol=${profile.protocol.name}, port=${profile.port})")
             val connResult = ftpManager.connect(profile)
             connResult.onSuccess { initialPath ->
                 val listResult = ftpManager.listDirectory(initialPath)
@@ -429,7 +432,7 @@ class NetworkViewModel(application: Application) : AndroidViewModel(application)
                             ftpError = null,
                         )
                     }
-                    appLogger.log(AppLogCategory.NETWORK, "FTP connected to ${profile.name} ($pwd, ${entries.size} entries)")
+                    appLogger.log(AppLogCategory.NETWORK, "FTP connected (protocol=${profile.protocol.name}, entries=${entries.size})")
                     emitFeedback("Connected to ${profile.name}")
                 }.onFailure { err ->
                     ftpManager.disconnect()
@@ -440,7 +443,7 @@ class NetworkViewModel(application: Application) : AndroidViewModel(application)
                 }
             }.onFailure { err ->
                 val msg = err.message ?: "FTP connection failed"
-                appLogger.logError(AppLogCategory.NETWORK, "FTP connect failed (${profile.host}:${profile.port})", err)
+                appLogger.logError(AppLogCategory.NETWORK, "FTP connect failed (protocol=${profile.protocol.name}, port=${profile.port})", err)
                 _uiState.update { it.copy(isFtpBusy = false, ftpError = msg) }
                 emitFeedback(msg)
             }
@@ -770,7 +773,7 @@ class NetworkViewModel(application: Application) : AndroidViewModel(application)
                 emitFeedback("Connect to Wi-Fi to scan your local network")
                 return@launch
             }
-            appLogger.log(AppLogCategory.NETWORK, "Started LAN SMB/FTP scan on subnet of $ip")
+            appLogger.log(AppLogCategory.NETWORK, "Started LAN SMB/FTP subnet scan")
             _uiState.update {
                 it.copy(
                     detectedLocalIp = ip,
@@ -808,14 +811,13 @@ class NetworkViewModel(application: Application) : AndroidViewModel(application)
     fun connectSmb(profile: SmbServerProfile) {
         viewModelScope.launch {
             _uiState.update { it.copy(isSmbBusy = true, smbError = null) }
-            val authSummary = if (profile.guest) {
-                "guest"
-            } else {
-                val dom = profile.domain.trim().ifBlank { "<blank>" }
-                val usr = profile.username.trim().ifBlank { "<anonymous>" }
-                "user=$usr, domain=$dom"
+            val authMode = when {
+                profile.guest -> "guest"
+                profile.username.isBlank() -> "anonymous"
+                profile.domain.isNotBlank() -> "domain-credentials"
+                else -> "credentials"
             }
-            appLogger.log(AppLogCategory.NETWORK, "SMB connecting to \\\\${profile.host}\\${profile.shareName} ($authSummary)")
+            appLogger.log(AppLogCategory.NETWORK, "SMB connecting (auth=$authMode)")
             val connRes = smbManager.connect(profile)
             connRes.onSuccess { initialPath ->
                 smbManager.listDirectory(initialPath).onSuccess { (pwd, entries) ->
@@ -828,18 +830,18 @@ class NetworkViewModel(application: Application) : AndroidViewModel(application)
                             smbError = null,
                         )
                     }
-                    appLogger.log(AppLogCategory.NETWORK, "SMB connected to \\\\${profile.host}\\${profile.shareName} (${entries.size} entries)")
+                    appLogger.log(AppLogCategory.NETWORK, "SMB connected (entries=${entries.size})")
                     emitFeedback("Connected to \\\\${profile.host}\\${profile.shareName}")
                 }.onFailure { err ->
                     smbManager.disconnect()
                     val msg = SmbClientManager.formatSmbError(err, profile)
-                    appLogger.logError(AppLogCategory.NETWORK, "SMB list failed ($msg)", err)
+                    appLogger.logError(AppLogCategory.NETWORK, "SMB list failed", err)
                     _uiState.update { it.copy(isSmbBusy = false, smbError = msg) }
                     emitFeedback(msg)
                 }
             }.onFailure { err ->
                 val msg = SmbClientManager.formatSmbError(err, profile)
-                appLogger.logError(AppLogCategory.NETWORK, "SMB connect failed (\\\\${profile.host}\\${profile.shareName}): $msg", err)
+                appLogger.logError(AppLogCategory.NETWORK, "SMB connect failed (auth=$authMode)", err)
                 _uiState.update { it.copy(isSmbBusy = false, smbError = msg) }
                 emitFeedback(msg)
             }
@@ -1171,7 +1173,7 @@ class NetworkViewModel(application: Application) : AndroidViewModel(application)
             if (triggerActiveScan) {
                 appLogger.log(
                     AppLogCategory.NETWORK,
-                    "Wi-Fi Analyzer scan: ssid=${result.second.ssid}, rssi=${result.second.rssiDbm} dBm, aps=${result.third.size}, locPerm=${result.first}",
+                    "Wi-Fi Analyzer scan: rssi=${result.second.rssiDbm} dBm, aps=${result.third.size}, locPerm=${result.first}",
                 )
             }
         }

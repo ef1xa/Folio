@@ -63,6 +63,7 @@ import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.PieChart
+import androidx.compose.material.icons.rounded.Print
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.RestoreFromTrash
 import androidx.compose.material.icons.rounded.Search
@@ -132,6 +133,7 @@ import com.example.model.FileTransferOperation
 import com.example.model.SortOption
 import com.example.model.StorageDrive
 import com.example.model.ViewMode
+import com.example.model.canPrintSelection
 import com.example.model.inferMimeTypeFromName
 import com.example.network.DriveDiskEntry
 import com.example.network.DriveSection
@@ -519,6 +521,11 @@ fun FolioApp(
     var activeInstallingApkPath by remember { mutableStateOf<String?>(null) }
     var isStagingApk by remember { mutableStateOf(false) }
 
+    val apkConfirmLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult(),
+        onResult = { /* Final status arrives via ApkInstallResultReceiver */ },
+    )
+
     DisposableEffect(Unit) {
         LocalApkInstaller.isForegroundCollectorActive = true
         onDispose {
@@ -532,10 +539,17 @@ fun FolioApp(
                 is ApkInstallEvent.RequireUserAction -> {
                     viewModel.dismissActiveNotification()
                     runCatching {
-                        context.startActivity(event.confirmIntent)
+                        apkConfirmLauncher.launch(event.confirmIntent)
                     }.onFailure {
-                        activeInstallingApkPath = null
-                        viewModel.notifyFeedback("Unable to open Android package installer confirmation")
+                        runCatching {
+                            val fallback = Intent(event.confirmIntent).apply {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            context.startActivity(fallback)
+                        }.onFailure {
+                            activeInstallingApkPath = null
+                            viewModel.notifyFeedback("Unable to open Android package installer confirmation")
+                        }
                     }
                 }
                 is ApkInstallEvent.Completed -> {
@@ -556,7 +570,11 @@ fun FolioApp(
 
     fun launchFallbackActionViewInstaller(item: FileItem) {
         runCatching {
-            val apkUri = viewModel.repository.getShareUri(item.file)
+            val apkUri = if (item.isSafUri) {
+                Uri.parse(item.path)
+            } else {
+                viewModel.repository.getShareUri(item.file)
+            }
             val fallbackIntent = Intent(Intent.ACTION_VIEW).apply {
                 setDataAndType(apkUri, "application/vnd.android.package-archive")
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -578,7 +596,11 @@ fun FolioApp(
         viewModel.notifyFeedback("Preparing installer for ${item.name}…")
         apkInstallScope.launch {
             val result = try {
-                LocalApkInstaller.stageAndCommitApk(context, item.file)
+                LocalApkInstaller.stageAndCommitApkItem(
+                    context = context,
+                    item = item,
+                    rootShell = viewModel.rootShell,
+                )
             } finally {
                 isStagingApk = false
             }
@@ -629,7 +651,8 @@ fun FolioApp(
     )
 
     fun installApk(item: FileItem) {
-        if (item.isDirectory || !item.file.exists()) return
+        if (item.isDirectory) return
+        if (!item.isSafUri && !item.isRootItem && !item.file.exists()) return
         viewModel.dismissActiveNotification()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !context.packageManager.canRequestPackageInstalls()) {
             pendingInstallApkItem = item
@@ -1216,6 +1239,26 @@ fun FolioApp(
                                                     },
                                                     modifier = Modifier.testTag("multiselect_compress_button"),
                                                 )
+                                                if (canPrintSelection(selectedItems)) {
+                                                    DropdownMenuItem(
+                                                        text = {
+                                                            Text(
+                                                                if (selectedItems.size > 1) {
+                                                                    "Print (${selectedItems.size} photos)"
+                                                                } else {
+                                                                    stringResource(R.string.action_print)
+                                                                },
+                                                            )
+                                                        },
+                                                        leadingIcon = { Icon(Icons.Rounded.Print, contentDescription = null) },
+                                                        onClick = {
+                                                            showSelectionMenu = false
+                                                            viewModel.printItems(context, selectedItems)
+                                                            viewModel.clearSelection()
+                                                        },
+                                                        modifier = Modifier.testTag("multiselect_print_button"),
+                                                    )
+                                                }
                                                 if (selectedItems.isNotEmpty()) {
                                                     DropdownMenuItem(
                                                         text = { Text("Send to Google Drive") },
@@ -2097,9 +2140,10 @@ fun FolioApp(
     }
 
     optionsSheetItem?.let { item ->
+        val canPasteInSheet = state.clipboard != null || driveState.clipboard != null
         FileOptionsSheet(
             item = item,
-            recycleBinEnabled = state.recycleBinEnabled && !item.isRootItem,
+            canPaste = canPasteInSheet,
             pinnedFoldersEnabled = state.pinnedFoldersEnabled && !item.isRootItem,
             isPinned = item.path in state.pinnedFolderPaths,
             fileInspectorEnabled = state.fileInspectorEnabled,
@@ -2118,8 +2162,25 @@ fun FolioApp(
                 driveViewModel.clearDriveClipboard()
                 viewModel.stageClipboard(listOf(item), ClipboardMode.CUT)
             },
+            onPaste = {
+                val targetPath = if (item.isDirectory) item.path else activeLocalDestPath
+                val targetLabel = if (item.isDirectory) item.name else activeLocalDestLabel
+                val targetSafTree = if (targetPath.startsWith("content://")) {
+                    state.activeDrive?.safTreeUri
+                } else {
+                    null
+                }
+                if (state.clipboard != null) {
+                    viewModel.pasteClipboardToFolder(targetPath, targetLabel)
+                } else if (driveState.clipboard != null) {
+                    driveViewModel.pasteDriveClipboardToLocal(
+                        destinationDirPath = targetPath,
+                        destinationSafTreeUri = targetSafTree,
+                        destinationLabelOverride = targetLabel,
+                    )
+                }
+            },
             onRename = { renameDialogItem = item },
-            onDuplicate = { viewModel.duplicateItem(item) },
             onInstallApk = { installApk(item) },
             onExtractHere = { viewModel.extractArchive(item, extractToSubfolder = false) },
             onExtractToFolder = { viewModel.extractArchive(item, extractToSubfolder = true) },
@@ -2129,7 +2190,6 @@ fun FolioApp(
             onSendToGoogleDrive = { pendingDriveSendItems = listOf(item) },
             onExport = { exportFile(item) },
             onDelete = { pendingDeleteRequest = PendingDeleteRequest(listOf(item), forcePermanent = item.isRootItem) },
-            onDeletePermanently = { pendingDeleteRequest = PendingDeleteRequest(listOf(item), forcePermanent = true) },
         )
     }
 

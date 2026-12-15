@@ -13,6 +13,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.AppLogCategory
 import com.example.data.AppLogLevel
+import com.example.data.AppLogSanitizer
 import com.example.data.AppLogger
 import com.example.model.ClipboardMode
 import com.example.model.ConflictResolution
@@ -335,7 +336,7 @@ class GoogleDriveViewModel(application: Application) : AndroidViewModel(applicat
             }
             appLogger.log(
                 AppLogCategory.DRIVE,
-                "Mounted Google Drive online disk (${account.emailAddress.ifBlank { account.displayName }}, ${formatFileSize(quota.freeBytes)} free)",
+                "Mounted Google Drive online disk (${formatFileSize(quota.freeBytes)} free, entries=${entries.size})",
             )
             if (!silent) {
                 notify("Google Drive mounted as online disk")
@@ -823,7 +824,10 @@ class GoogleDriveViewModel(application: Application) : AndroidViewModel(applicat
                             append("Nothing to transfer")
                         }
                     }
-                    appLogger.log(AppLogCategory.DRIVE, summary)
+                    appLogger.log(
+                        AppLogCategory.DRIVE,
+                        "Drive ${if (isMove) "move" else "copy"} finished: processed=$processedCount, replaced=$replacedCount, skipped=$skippedCount",
+                    )
                     _uiState.update {
                         it.copy(
                             isBusy = false,
@@ -896,7 +900,7 @@ class GoogleDriveViewModel(application: Application) : AndroidViewModel(applicat
                 },
             ) { token ->
                 diskClient.createFolder(token, parentId, trimmed)
-                appLogger.log(AppLogCategory.DRIVE, "Created Google Drive folder \"$trimmed\"")
+                appLogger.log(AppLogCategory.DRIVE, "Created Google Drive folder")
                 _uiState.update { it.copy(isBusy = false, busyLabel = null) }
                 notify("Created folder \"$trimmed\" on Google Drive")
                 refreshCurrentFolder(refreshQuota = false)
@@ -964,7 +968,10 @@ class GoogleDriveViewModel(application: Application) : AndroidViewModel(applicat
                         )
                     }
                     val verb = if (existing != null) "Replaced" else "Created"
-                    appLogger.log(AppLogCategory.DRIVE, "$verb Google Drive file \"$trimmed\"")
+                    appLogger.log(
+                        AppLogCategory.DRIVE,
+                        "$verb Google Drive file (${AppLogSanitizer.describeFileExtension(trimmed)}, ${formatFileSize(payload.size.toLong())})",
+                    )
                     _uiState.update { it.copy(isBusy = false, busyLabel = null, activeConflict = null) }
                     notify("$verb \"$trimmed\" on Google Drive")
                     refreshCurrentFolder(refreshQuota = true)
@@ -1129,7 +1136,10 @@ class GoogleDriveViewModel(application: Application) : AndroidViewModel(applicat
                             direction = DriveTransferDirection.SENT,
                         )
                     }
-                    appLogger.log(AppLogCategory.DRIVE, summary)
+                    appLogger.log(
+                        AppLogCategory.DRIVE,
+                        "Uploaded to Drive: files=${uploadedNames.size}, replaced=$replacedCount, skipped=$skippedCount",
+                    )
                     _uiState.update {
                         it.copy(
                             isBusy = false,
@@ -1695,7 +1705,10 @@ class GoogleDriveViewModel(application: Application) : AndroidViewModel(applicat
                             direction = DriveTransferDirection.SENT,
                         )
                     }
-                    appLogger.log(AppLogCategory.DRIVE, summary)
+                    appLogger.log(
+                        AppLogCategory.DRIVE,
+                        "Drive ${if (deleteLocalAfterUpload) "move-upload" else "upload"} finished: files=$uploadedFileCount, folders=$createdFolderCount, replaced=$replacedCount, skipped=$skippedCount",
+                    )
                     _uiState.update {
                         it.copy(
                             isBusy = false,
@@ -2116,7 +2129,10 @@ class GoogleDriveViewModel(application: Application) : AndroidViewModel(applicat
                             direction = DriveTransferDirection.IMPORTED,
                         )
                     }
-                    appLogger.log(AppLogCategory.DRIVE, summary)
+                    appLogger.log(
+                        AppLogCategory.DRIVE,
+                        "Drive ${if (moveFromDrive) "move-download" else "download"} finished: files=$downloadedFileCount, folders=$createdFolderCount, replaced=$replacedCount, skipped=$skippedCount",
+                    )
                     _uiState.update {
                         it.copy(
                             isBusy = false,
@@ -2221,7 +2237,10 @@ class GoogleDriveViewModel(application: Application) : AndroidViewModel(applicat
                         type = resolveLocalFileType(cachedFile.name, entry.fileType),
                         childCount = 0,
                     )
-                    appLogger.log(AppLogCategory.DRIVE, "Opened \"${entry.name}\" from Google Drive in Folio viewer")
+                    appLogger.log(
+                        AppLogCategory.DRIVE,
+                        "Opened Google Drive file in viewer (${fileItem.type.label}, ${AppLogSanitizer.describeFileExtension(cachedFile.name)}, ${formatFileSize(cachedFile.length())})",
+                    )
                     _uiState.update {
                         it.copy(
                             isBusy = false,
@@ -2360,7 +2379,10 @@ class GoogleDriveViewModel(application: Application) : AndroidViewModel(applicat
                 },
             ) { token ->
                 diskClient.renameFile(token, entry.id, trimmed)
-                appLogger.log(AppLogCategory.DRIVE, "Renamed Drive item \"${entry.name}\" -> \"$trimmed\"")
+                appLogger.log(
+                    AppLogCategory.DRIVE,
+                    "Renamed Google Drive ${if (entry.isFolder) "folder" else "file"} (${AppLogSanitizer.describeFileExtension(trimmed)})",
+                )
                 _uiState.update { it.copy(isBusy = false, busyLabel = null) }
                 notify("Renamed to \"$trimmed\"")
                 refreshCurrentFolder(refreshQuota = false)
@@ -2406,7 +2428,7 @@ class GoogleDriveViewModel(application: Application) : AndroidViewModel(applicat
                 entries.forEach { entry ->
                     diskClient.setTrashed(token, entry.id, trashed = true)
                 }
-                appLogger.log(AppLogCategory.DRIVE, "Moved $label to Google Drive Trash")
+                appLogger.log(AppLogCategory.DRIVE, "Moved ${entries.size} item(s) to Google Drive Trash")
                 _uiState.update { it.copy(isBusy = false, busyLabel = null, selectedEntryIds = emptySet()) }
                 notify("Moved $label to Drive Trash")
                 refreshCurrentFolder(refreshQuota = true)
@@ -2432,7 +2454,7 @@ class GoogleDriveViewModel(application: Application) : AndroidViewModel(applicat
                 entries.forEach { entry ->
                     diskClient.setTrashed(token, entry.id, trashed = false)
                 }
-                appLogger.log(AppLogCategory.DRIVE, "Restored $label from Google Drive Trash")
+                appLogger.log(AppLogCategory.DRIVE, "Restored ${entries.size} item(s) from Google Drive Trash")
                 _uiState.update { it.copy(isBusy = false, busyLabel = null, selectedEntryIds = emptySet()) }
                 notify("Restored $label")
                 refreshCurrentFolder(refreshQuota = true)
@@ -2458,7 +2480,7 @@ class GoogleDriveViewModel(application: Application) : AndroidViewModel(applicat
                 entries.forEach { entry ->
                     diskClient.deletePermanently(token, entry.id)
                 }
-                appLogger.log(AppLogCategory.DRIVE, "Permanently deleted $label from Google Drive")
+                appLogger.log(AppLogCategory.DRIVE, "Permanently deleted ${entries.size} item(s) from Google Drive")
                 _uiState.update { it.copy(isBusy = false, busyLabel = null, selectedEntryIds = emptySet()) }
                 notify("Deleted $label permanently")
                 refreshCurrentFolder(refreshQuota = true)
@@ -2687,7 +2709,10 @@ class GoogleDriveViewModel(application: Application) : AndroidViewModel(applicat
                         }
                     }
                 }
-                appLogger.log(AppLogCategory.DRIVE, summary)
+                appLogger.log(
+                    AppLogCategory.DRIVE,
+                    "Imported from Drive: files=$count, replaced=$replacedCount, skipped=$skippedCount",
+                )
                 if (count > 0) {
                     recordTransfer(
                         title = if (count == 1) "Imported \"${importedNames.first()}\"" else "Imported $count files from Drive",
